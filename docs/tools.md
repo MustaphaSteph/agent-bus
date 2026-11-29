@@ -244,6 +244,12 @@ At-most-once delivery.
 live. You **must** call `ack(message_id)` per message. If the claim
 expires, the message becomes visible again.
 
+Each claimed message also carries its own `claim_token` receipt and a
+`claimed_at` lease start. Pass the token to `ack` to make sure you are
+acknowledging your current lease. Acknowledge only the messages you
+actually handled: in a batch, unacknowledged messages return after their
+own claim expires.
+
 **Errors**: `INVALID_INPUT`, `UNKNOWN_AGENT`.
 
 ```js
@@ -280,6 +286,15 @@ inbox_status({
   delivered_recent: Message[],
   last_message: Message | null,
   next_claim_deadline: number | null,
+  claims: Array<{              // live leases, soonest expiry first, max 50
+    message_id: number,
+    claimed_by: string | null,
+    claimed_at: number | null, // null for claims made before this field existed
+    claim_deadline: number,
+    claim_age_ms: number | null,
+    claim_expires_in_ms: number,
+  }>,
+  server_now: number,          // compare claim times against this, not your clock
   summary: string,
 }
 ```
@@ -468,14 +483,57 @@ the claim.
 ack({
   agent: string,               // must equal message's to_agent
   message_id: number,
+  claim_token?: string,        // receipt from inbox(claim_s) or ack_and_wait
 }) → Message
 ```
 
+Acknowledging an already acknowledged message is a no-op. Without
+`claim_token` the behaviour is unchanged from earlier versions.
+
 **Errors**: `MESSAGE_NOT_FOUND` (id doesn't exist), `INVALID_INPUT` (wrong
-agent for that message).
+agent for that message), `CLAIM_RECEIPT_INVALID` (the token is not the
+current lease, for example it was redelivered), `CLAIM_EXPIRED` (your
+lease ran out; read the message again before acknowledging).
 
 ```js
-ack({ agent: "alpha", message_id: 42 })
+ack({ agent: "alpha", message_id: 42, claim_token: "…" })
+```
+
+## ack_and_wait
+
+One call per listener step: acknowledge the message you just handled,
+then wait for the next one under a new claim. The newly returned
+message is **not** acknowledged; handle it, then pass it as `ack` on the
+next call. `inbox` and `ack` remain available separately.
+
+```ts
+ack_and_wait({
+  agent: string,
+  ack?: { message_id: number, claim_token?: string },
+  request_id: string,          // 1-128 chars; new per step, reuse only to retry that step
+  claim_s: number,             // 1-3600
+  wait_s?: number,             // max 110
+  limit?: number,              // default 1, max 25; each message has its own claim_token
+  project?: string, area?: string, team?: string, thread_id?: string,
+}) → {
+  completed: { message_id: number, acknowledged_at: number | null } | null,
+  messages: Message[],         // claimed, with claim_token
+  replayed: boolean,           // true when a retry returned the original leases
+  server_now: number,
+}
+```
+
+If a response is lost, call again with the same `request_id`. While its
+leases are live and unacknowledged you get the same messages and
+receipts back, and the repeated `ack` is a no-op. Once those leases
+expire, the same `request_id` claims fresh work. Request records are
+pruned after an hour.
+
+```js
+let step = await ack_and_wait({ agent: "alpha", request_id: "s1", claim_s: 300, wait_s: 110 })
+// handle step.messages[0], then:
+step = await ack_and_wait({ agent: "alpha", request_id: "s2", claim_s: 300, wait_s: 110,
+  ack: { message_id: step.messages[0].id, claim_token: step.messages[0].claim_token } })
 ```
 
 ## ask

@@ -226,6 +226,10 @@ export interface Message {
   thread_id: string;
   claim_deadline: number | null;
   claimed_by: string | null;
+  /** When the current lease started; null for unclaimed or legacy claims. */
+  claimed_at: number | null;
+  /** Per-message receipt; returned only to the claimer by inbox/ack_and_wait. */
+  claim_token?: string;
   channel: string | null;
   project: string | null;
   area: string | null;
@@ -279,6 +283,8 @@ interface MessageRow {
   thread_id: string | null;
   claim_deadline: number | null;
   claimed_by: string | null;
+  claim_token?: string | null;
+  claimed_at?: number | null;
   channel: string | null;
   project: string | null;
   area: string | null;
@@ -323,6 +329,7 @@ function toMessage(row: MessageRow): Message {
     thread_id: row.thread_id ?? "",
     claim_deadline: row.claim_deadline,
     claimed_by: row.claimed_by,
+    claimed_at: row.claimed_at ?? null,
     channel: row.channel,
     project: row.project,
     area: row.area,
@@ -1213,7 +1220,7 @@ export function wakeAck(opts: { agent: string; message_id: number; claim_token: 
     const { row, receipt } = requireWakeReceipt(opts.agent, opts.message_id, opts.claim_token);
     if (receipt.reply_id === null) throw new BusError("INVALID_INPUT", "Handle and reply before acknowledgement");
     if (row.status === "pending") getDb().prepare(`UPDATE messages SET status = ?, delivered_at = ?,
-      claim_deadline = NULL, claimed_by = NULL WHERE id = ?`).run(row.kind === "ask" ? "answered" : "delivered", now(), row.id);
+      claim_deadline = NULL, claimed_by = NULL, claim_token = NULL WHERE id = ?`).run(row.kind === "ask" ? "answered" : "delivered", now(), row.id);
     getDb().prepare(`UPDATE receiver_checks SET acknowledged_at=? WHERE message_id=? AND agent=? AND target_generation=?
       AND reply_id=? AND replied_at IS NOT NULL AND acknowledged_at IS NULL`)
       .run(now(), row.id, opts.agent, receipt.binding_generation, receipt.reply_id);
@@ -1272,6 +1279,13 @@ export async function inboxPreviews(opts: InboxPreviewOptions): Promise<MessageP
 
 function readInbox(opts: InboxOptions): Message[] {
   const db = getDb();
+  // Select and lease under one write lock so two processes cannot claim the same row.
+  const run = () => readInboxLocked(opts);
+  return opts.claim_s && opts.claim_s > 0 && !db.inTransaction ? db.transaction(run).immediate() : run();
+}
+
+function readInboxLocked(opts: InboxOptions): Message[] {
+  const db = getDb();
   const limit = Math.min(Math.max(opts.limit ?? 50, 1), 500);
   const since = opts.since_id ?? 0;
   const ts = now();
@@ -1321,15 +1335,21 @@ function readInbox(opts: InboxOptions): Message[] {
 
   if (opts.claim_s && opts.claim_s > 0) {
     const claimDeadline = ts + opts.claim_s * 1000;
-    db.prepare(
+    const lease = db.prepare(
       `UPDATE messages
-         SET claim_deadline = ?, claimed_by = ?
-         WHERE id IN (${placeholders})`,
-    ).run(claimDeadline, opts.agent, ...ids);
+         SET claim_deadline = ?, claimed_by = ?, claim_token = ?, claimed_at = ?
+         WHERE id = ?`,
+    );
+    const leased: Message[] = [];
     for (const row of rows) {
+      const token = randomUUID();
+      lease.run(claimDeadline, opts.agent, token, ts, row.id);
       row.claim_deadline = claimDeadline;
       row.claimed_by = opts.agent;
+      row.claimed_at = ts;
+      leased.push({ ...toMessage(row), claim_token: token });
     }
+    return leased;
   } else if (opts.mark_delivered !== false) {
     db.prepare(
       `UPDATE messages
@@ -1464,32 +1484,135 @@ function assertMessageInScope(
 export interface AckOptions {
   agent: string;
   message_id: number;
+  /** Optional receipt from inbox(claim_s) / ack_and_wait. When given it must match the live lease. */
+  claim_token?: string;
 }
 
 export function ack(opts: AckOptions): Message {
   validateName(opts.agent);
   requireAgent(opts.agent);
-
-  const db = getDb();
-  const row = getMessageRow(opts.message_id);
-  if (row.to_agent !== opts.agent) {
-    throw new BusError(
-      "INVALID_INPUT",
-      `message ${opts.message_id} is addressed to '${row.to_agent}', not '${opts.agent}'`,
-    );
+  if (opts.claim_token !== undefined && (typeof opts.claim_token !== "string" || !opts.claim_token || opts.claim_token.length > 128)) {
+    throw new BusError("INVALID_INPUT", "claim_token must be a non-empty string of at most 128 characters");
   }
 
-  const ts = now();
-  db.prepare(
-    `UPDATE messages
-       SET status = 'delivered', delivered_at = ?, claim_deadline = NULL, claimed_by = NULL
-       WHERE id = ? AND status = 'pending'`,
-  ).run(ts, opts.message_id);
+  const db = getDb();
+  return db.transaction(() => {
+    const row = getMessageRow(opts.message_id);
+    if (row.to_agent !== opts.agent) {
+      throw new BusError(
+        "INVALID_INPUT",
+        `message ${opts.message_id} is addressed to '${row.to_agent}', not '${opts.agent}'`,
+      );
+    }
+    // Already finalized: acknowledging again is a no-op, with or without the old receipt.
+    if (row.status === "pending" && opts.claim_token !== undefined) {
+      if (row.claim_token !== opts.claim_token || row.claimed_by !== opts.agent) {
+        throw new BusError("CLAIM_RECEIPT_INVALID", `claim_token does not match the current lease on message ${row.id}; read it again from inbox`);
+      }
+      if ((row.claim_deadline ?? 0) < now()) {
+        throw new BusError("CLAIM_EXPIRED", `the lease on message ${row.id} expired; it may be redelivered, so read it again before acknowledging`);
+      }
+    }
 
-  const updated = db
-    .prepare("SELECT * FROM messages WHERE id = ?")
-    .get(opts.message_id) as MessageRow;
-  return toMessage(updated);
+    db.prepare(
+      `UPDATE messages
+         SET status = 'delivered', delivered_at = ?, claim_deadline = NULL, claimed_by = NULL, claim_token = NULL
+         WHERE id = ? AND status = 'pending'`,
+    ).run(now(), opts.message_id);
+
+    return toMessage(getMessageRow(opts.message_id));
+  }).immediate();
+}
+
+export interface AckAndWaitOptions {
+  agent: string;
+  /** The message you just handled. Acknowledged idempotently before waiting. */
+  ack?: { message_id: number; claim_token?: string };
+  /** Caller-chosen id for this call. Reuse it when retrying after a lost response. */
+  request_id: string;
+  claim_s: number;
+  wait_s?: number;
+  limit?: number;
+  project?: string;
+  area?: string;
+  team?: string;
+  thread_id?: string;
+}
+
+export interface AckAndWaitResult {
+  completed: { message_id: number; acknowledged_at: number | null } | null;
+  messages: Message[];
+  /** True when a retried request_id returned the leases from the original call. */
+  replayed: boolean;
+  server_now: number;
+}
+
+const INBOX_REQUEST_TTL_MS = 60 * 60 * 1000;
+
+/**
+ * Acknowledge the previous message, then long-poll for the next one under a new lease.
+ * New messages are never acknowledged here. Retrying with the same request_id while
+ * its leases are live returns the same messages and receipts instead of claiming more.
+ */
+export async function ackAndWait(opts: AckAndWaitOptions): Promise<AckAndWaitResult> {
+  validateName(opts.agent);
+  validateProject(opts.project);
+  validateArea(opts.area);
+  if (opts.team !== undefined && opts.team !== TEAM_WILDCARD) validateTeam(opts.team);
+  if (typeof opts.request_id !== "string" || !opts.request_id.trim() || opts.request_id.length > 128) {
+    throw new BusError("INVALID_INPUT", "request_id must be 1-128 characters");
+  }
+  if (!Number.isSafeInteger(opts.claim_s) || opts.claim_s < 1 || opts.claim_s > 3600) throw new BusError("INVALID_INPUT", "claim_s must be an integer from 1 to 3600");
+  const limit = opts.limit ?? 1;
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 25) throw new BusError("INVALID_INPUT", "limit must be an integer from 1 to 25");
+  if (opts.wait_s !== undefined && (!Number.isFinite(opts.wait_s) || opts.wait_s < 0)) throw new BusError("INVALID_INPUT", "Invalid wait_s");
+  const agent = requireAgent(opts.agent);
+  heartbeat(opts.agent);
+  const db = getDb();
+  db.prepare("DELETE FROM inbox_requests WHERE created_at < ?").run(now() - INBOX_REQUEST_TTL_MS);
+
+  let completed: AckAndWaitResult["completed"] = null;
+  if (opts.ack) {
+    const done = ack({ agent: opts.agent, message_id: opts.ack.message_id, claim_token: opts.ack.claim_token });
+    completed = { message_id: done.id, acknowledged_at: done.delivered_at };
+  }
+
+  const replay = () => {
+    const prior = db.prepare("SELECT message_ids FROM inbox_requests WHERE agent = ? AND request_id = ?")
+      .get(opts.agent, opts.request_id) as { message_ids: string } | undefined;
+    if (!prior) return null;
+    const ids = (JSON.parse(prior.message_ids) as unknown[]).filter((id): id is number => Number.isSafeInteger(id));
+    const live = ids.map((id) => db.prepare("SELECT * FROM messages WHERE id = ?").get(id) as MessageRow | undefined)
+      .filter((row): row is MessageRow => Boolean(row && row.status === "pending" && row.claimed_by === opts.agent &&
+        row.claim_token && (row.claim_deadline ?? 0) >= now()));
+    return live.length ? live.map((row) => ({ ...toMessage(row), claim_token: row.claim_token! })) : null;
+  };
+  const replayed = replay();
+  if (replayed) return { completed, messages: replayed, replayed: true, server_now: now() };
+  if (agent.paused) return { completed, messages: [], replayed: false, server_now: now() };
+
+  const inboxOpts: InboxOptions = { agent: opts.agent, project: opts.project, area: opts.area, team: opts.team,
+    thread_id: opts.thread_id, since_id: 0, limit, claim_s: opts.claim_s };
+  // Lease and record the request id atomically, so a retry can always find its leases.
+  const leaseAndRecord = () => db.transaction(() => {
+    const messages = readInbox(inboxOpts);
+    db.prepare(`INSERT INTO inbox_requests(agent, request_id, message_ids, created_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT(agent, request_id) DO UPDATE SET message_ids = excluded.message_ids, created_at = excluded.created_at`)
+      .run(opts.agent, opts.request_id, JSON.stringify(messages.map((m) => m.id)), now());
+    return messages;
+  }).immediate();
+
+  let messages = leaseAndRecord();
+  if (!messages.length && opts.wait_s) {
+    const deadline = now() + Math.min(opts.wait_s, MAX_INBOX_WAIT_S) * 1000;
+    markAgentListening(opts.agent, deadline);
+    while (!messages.length && now() < deadline) {
+      await sleep(POLL_INTERVAL_MS);
+      markAgentListening(opts.agent, deadline);
+      messages = leaseAndRecord();
+    }
+  }
+  return { completed, messages, replayed: false, server_now: now() };
 }
 
 export interface InboxStatusOptions {
@@ -1516,7 +1639,19 @@ export interface InboxStatus {
   delivered_recent: StatusMessage[];
   last_message: StatusMessage | null;
   next_claim_deadline: number | null;
+  /** Live leases, soonest expiry first (max 50). Ages use server_now. */
+  claims: InboxClaim[];
+  server_now: number;
   summary: string;
+}
+
+export interface InboxClaim {
+  message_id: number;
+  claimed_by: string | null;
+  claimed_at: number | null;
+  claim_deadline: number;
+  claim_age_ms: number | null;
+  claim_expires_in_ms: number;
 }
 
 export function inboxStatus(opts: InboxStatusOptions): InboxStatus {
@@ -1590,6 +1725,26 @@ export function inboxStatus(opts: InboxStatusOptions): InboxStatus {
   const last = getDb()
     .prepare(`SELECT * FROM messages WHERE to_agent = ?${filterWhere} ORDER BY id DESC LIMIT 1`)
     .get(...lastParams) as MessageRow | undefined;
+  const claimRows = getDb()
+    .prepare(
+      `SELECT id, claimed_by, claimed_at, claim_deadline FROM messages
+        WHERE to_agent = ?
+          AND status = 'pending'
+          AND claim_deadline IS NOT NULL
+          AND claim_deadline >= ?
+          ${filterWhere}
+        ORDER BY claim_deadline ASC, id ASC
+        LIMIT 50`,
+    )
+    .all(opts.agent, ts, ...filterParams) as { id: number; claimed_by: string | null; claimed_at: number | null; claim_deadline: number }[];
+  const claims: InboxClaim[] = claimRows.map((row) => ({
+    message_id: row.id,
+    claimed_by: row.claimed_by,
+    claimed_at: row.claimed_at,
+    claim_deadline: row.claim_deadline,
+    claim_age_ms: row.claimed_at === null ? null : Math.max(0, ts - row.claimed_at),
+    claim_expires_in_ms: Math.max(0, row.claim_deadline - ts),
+  }));
   const nextClaim = inFlight.reduce<number | null>(
     (best, row) => row.claim_deadline !== null && (best === null || row.claim_deadline < best) ? row.claim_deadline : best,
     null,
@@ -1611,6 +1766,8 @@ export function inboxStatus(opts: InboxStatusOptions): InboxStatus {
     delivered_recent: delivered.reverse().map(toStatusMessage),
     last_message: last ? toStatusMessage(last) : null,
     next_claim_deadline: nextClaim,
+    claims,
+    server_now: ts,
     summary,
   };
 }
@@ -3697,6 +3854,19 @@ export function listTasks(opts: ListTasksOptions = {}): Task[] {
   const rows = db.prepare(sql).all(...params, limit) as TaskRow[];
   const seen = lastSeenMap();
   return rows.map((r) => toTask(r, seen));
+}
+
+/** Exact project/team task listing (null team means IS NULL), newest first, plus any required IDs in that scope. */
+export function listTasksInExactScope(project: string, team: string | null, limit = 100, includeIds: number[] = []): { tasks: Task[]; total: number } {
+  validateProject(project); if (team !== null) validateTeam(team);
+  const db = getDb(), seen = lastSeenMap(), bounded = Math.min(Math.max(Math.trunc(limit), 1), 500);
+  const rows = db.prepare("SELECT * FROM tasks WHERE project = ? AND team IS ? ORDER BY id DESC LIMIT ?").all(project, team, bounded) as TaskRow[];
+  const present = new Set(rows.map(row => row.id));
+  const extra = [...new Set(includeIds)].filter(id => Number.isSafeInteger(id) && id > 0 && !present.has(id)).slice(0, 25);
+  const required = extra.length ? db.prepare(`SELECT * FROM tasks WHERE project = ? AND team IS ? AND id IN (${extra.map(() => "?").join(",")}) ORDER BY id DESC`)
+    .all(project, team, ...extra) as TaskRow[] : [];
+  const total = (db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE project = ? AND team IS ?").get(project, team) as { n: number }).n;
+  return { tasks: [...required, ...rows].map(row => toTask(row, seen)), total };
 }
 
 export interface AssignTaskOptions {

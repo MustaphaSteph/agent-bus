@@ -62,6 +62,24 @@ complete task declaration and effects before separately confirming approval.
 Successors must retain every previously enrolled task. Messages, goal cards and
 active knowledge never imply approval.
 
+The page also helps you choose and compare, without changing anything:
+
+- **Plans in this scope** lists the newest proposed and active plan revisions in
+  the exact scope. A plan is marked **Approved**, or **Changed since approval
+  (vA to vB)** when a newer version exists. Choosing one fills the key and
+  version and inspects it.
+- **Changes since approval #N** compares the inspected revision with the
+  approved one: changed title, summary, status or linked task, and a line diff
+  of the plan text. Very large plans fall back to reading both in full.
+- **Tasks in this scope** lists tasks in the exact project and team (no team
+  means tasks with no team). Declared tasks stay checked and locked. Checking a
+  task fills the task-ID field; IDs you type that aren't listed are kept.
+
+These lists come from read-only `GET /api/approved-plans/plans` and
+`GET /api/approved-plans/tasks`, with the same loopback, same-origin and UI
+header checks as the other reads. Approval still needs the full preview and
+confirmation above.
+
 **Inspect prior effects** is a separate task-specific read. It shows task state,
 prior attempt reports, Git citations and work events in
 the current task scope. Inspect actual files and external effects too. Unresolved

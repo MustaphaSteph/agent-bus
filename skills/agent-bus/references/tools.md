@@ -128,11 +128,24 @@ inbox_status({
   delivered_recent: Message[],
   last_message: Message | null,
   next_claim_deadline: number | null,
+  claims: { message_id, claimed_at, claim_deadline, claim_age_ms, claim_expires_in_ms }[],
+  server_now: number,
   summary: string,
 }
 
-ack({ agent: string, message_id: number }) -> Message
+ack({ agent: string, message_id: number, claim_token?: string }) -> Message
+
+ack_and_wait({
+  agent: string,
+  ack?: { message_id: number, claim_token?: string },  // the message you just handled
+  request_id: string,    // new per step; reuse only to retry a lost response
+  claim_s: number,
+  wait_s?: number,
+  limit?: number,        // default 1, max 25
+}) -> { completed, messages, replayed, server_now }
 ```
+`ack_and_wait` never acknowledges the message it returns. Each claimed
+message has its own `claim_token`; pass it back when you acknowledge.
 Use `wait_s: 110` for listener loops. A blocking wait stamps the agent
 as `listening` until the wait window expires. Use `claim_s` for work
 that must not be lost; skipped ack means redelivery after the claim

@@ -285,6 +285,7 @@ Behavior:
 - With `thread_id`: only matching thread messages are returned; other
   pending messages stay queued.
 - With `claim_s`: returned rows stay `pending` with a claim_deadline. You must `ack` each one or it'll redeliver after the claim expires.
+- Each claimed row has its own `claim_token` and `claimed_at`. Ack only what you handled; the rest redelivers individually.
 
 ### ack
 
@@ -293,10 +294,21 @@ Acknowledge a claimed message (used with `inbox(claim_s)`).
 Input:
 - `agent: string` — must equal the message's `to_agent`
 - `message_id: number`
+- `claim_token?: string` — receipt from the claim; when given, the ack must match your live lease
 
-Returns the updated `Message` (now `delivered`).
+Returns the updated `Message` (now `delivered`). Re-acknowledging is a no-op.
 
-Errors: `MESSAGE_NOT_FOUND`, `INVALID_INPUT`.
+Errors: `MESSAGE_NOT_FOUND`, `INVALID_INPUT`, `CLAIM_RECEIPT_INVALID`, `CLAIM_EXPIRED`.
+
+### ack_and_wait
+
+Listener step in one call: ack the message you handled (optional `ack: {message_id, claim_token}`), then wait for
+the next one under a new claim. Input: `agent`, `request_id` (1-128 chars), `claim_s` (1-3600), optional `wait_s`
+(max 110), `limit` (default 1, max 25), `project`/`area`/`team`/`thread_id`. Returns
+`{ completed, messages, replayed, server_now }`. The returned message is claimed, never acknowledged. Retry a lost
+response with the same `request_id` to get the same messages and receipts back.
+
+`inbox_status` also returns `server_now` and `claims` (live leases with `claim_age_ms` and `claim_expires_in_ms`).
 
 ### inbox_status
 

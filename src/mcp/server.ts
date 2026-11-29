@@ -10,6 +10,7 @@ import { messageWorkJsonSchema, messageWorkSchema } from "../core/message-work.j
 import { EditReservationRef, editReservationRefJson } from "../core/edit-reservations.js";
 import {
   ack,
+  ackAndWait,
   acknowledgeTask,
   activityTimeline,
   agentNow,
@@ -171,6 +172,20 @@ const InboxPreviewsInput = z.object({
 const AckInput = z.object({
   agent: z.string().min(1),
   message_id: z.number().int().positive(),
+  claim_token: z.string().min(1).max(128).optional(),
+});
+
+const AckAndWaitInput = z.object({
+  agent: z.string().min(1),
+  ack: z.object({ message_id: z.number().int().positive(), claim_token: z.string().min(1).max(128).optional() }).strict().optional(),
+  request_id: z.string().trim().min(1).max(128),
+  claim_s: z.number().int().positive().max(3600),
+  wait_s: z.number().int().nonnegative().max(110).optional(),
+  limit: z.number().int().positive().max(25).optional(),
+  project: ProjectFilterField,
+  area: AreaFilterField,
+  team: TeamFilterField,
+  thread_id: z.string().min(1).optional(),
 });
 
 const GetMessageInput = z.object({
@@ -735,7 +750,8 @@ const TOOLS = [
           type: "number",
           description:
             "At-least-once mode: claim returned messages for N seconds. Other readers see them as in-flight. " +
-            "You MUST call ack() per message after success, or they become available again after the claim expires.",
+            "You MUST call ack() per message after success, or they become available again after the claim expires. " +
+            "Each returned message carries its own claim_token; pass it to ack to detect an expired or replaced lease.",
         },
       },
       required: ["agent"],
@@ -818,8 +834,43 @@ const TOOLS = [
       properties: {
         agent: { type: "string", description: "Your agent name (must be the recipient)" },
         message_id: { type: "number", description: "id of the message to acknowledge" },
+        claim_token: {
+          type: "string",
+          description: "Optional receipt returned with the message by inbox(claim_s) or ack_and_wait. When given, the ack fails if your lease expired or was replaced.",
+        },
       },
       required: ["agent", "message_id"],
+    },
+  },
+  {
+    name: "ack_and_wait",
+    description:
+      "Listener loop in one call: acknowledge the message you just handled (optional), then wait for the next one under a new claim. " +
+      "The new message is NOT acknowledged; pass it as ack on your next call once handled. Reuse request_id when retrying after a dropped response " +
+      "so you get the same leased message back instead of a new one. inbox and ack remain available separately.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        agent: { type: "string", description: "Your registered agent name" },
+        ack: {
+          type: "object",
+          description: "The previous message you finished handling. Acknowledging an already acknowledged message is a no-op.",
+          properties: {
+            message_id: { type: "number" },
+            claim_token: { type: "string", description: "Receipt from the previous call (recommended)" },
+          },
+          required: ["message_id"],
+        },
+        request_id: { type: "string", description: "Unique id for this call (1-128 chars). Use a new one per loop step; reuse it only to retry the same step." },
+        claim_s: { type: "number", description: "Claim the next message(s) for N seconds (1-3600). Unacknowledged messages return after the claim expires." },
+        wait_s: { type: "number", description: "Block up to N seconds for the next message (max 110)" },
+        limit: { type: "number", description: "Max messages to claim (default 1, cap 25). Each comes with its own claim_token." },
+        project: { type: "string", description: "Optional project filter; pass '*' for all projects" },
+        area: { type: "string", description: "Optional area filter; pass '*' for all areas" },
+        team: { type: "string", description: "Optional team filter; pass '*' for all teams" },
+        thread_id: { type: "string", description: "Optional thread filter" },
+      },
+      required: ["agent", "request_id", "claim_s"],
     },
   },
   {
@@ -1879,6 +1930,8 @@ async function dispatch(tool: string, raw: unknown): Promise<unknown> {
       return getMessage(GetMessageInput.parse(raw));
     case "ack":
       return ack(AckInput.parse(raw));
+    case "ack_and_wait":
+      return ackAndWait(AckAndWaitInput.parse(raw));
     case "ask":
       return ask(AskInput.parse(raw));
     case "ask_async":

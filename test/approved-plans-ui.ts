@@ -146,6 +146,48 @@ try {
   assert.equal((await get("effects", me)).status, 400, "old-scope effects read rejects");
   console.log("PASS HTTP: exact scope/full source, origin/token/header guards, strict fields, read-only preview, signed confirmation, stale version/head/moved task, separate effects reconciliation, no fake agent");
 
+  // Editor lists are read-only, exact-scope and use the same read guards as current/source/effects.
+  {
+    const e = fixture(), before = durable();
+    e.write(1, { content: "Second revision" });
+    bus.writeKnowledge({ ...e.scope, repo_id: "other", key: "other-repo-plan", kind: "plan", status: "proposed", title: "Other repo", summary: "x", content: "x", by_agent: e.owner, expected_version: 0 });
+    bus.writeKnowledge({ project: e.scope.project, team: e.scope.team, key: "project-level-plan", kind: "plan", status: "active", title: "Project level", summary: "x", content: "x", by_agent: e.owner, expected_version: 0 });
+    bus.writeKnowledge({ ...e.scope, key: "not-a-plan", kind: "lesson", status: "active", title: "Lesson", summary: "x", content: "x", by_agent: e.owner, expected_version: 0 });
+    bus.writeKnowledge({ ...e.scope, key: "archived-plan", kind: "plan", status: "archived", title: "Archived", summary: "x", content: "x", by_agent: e.owner, expected_version: 0 });
+    const listed = await get("plans", e.scope);
+    assert.equal(listed.status, 200, JSON.stringify(listed));
+    assert.deepEqual(listed.data.plans.map((p: any) => [p.key, p.version, p.status]), [["release", 2, "proposed"]]);
+    assert.equal(listed.data.truncated, false); assert.equal(listed.data.plans[0].content, undefined, "list is previews only");
+    assert.deepEqual((await get("plans", { ...e.scope, repo_id: null })).data.plans.map((p: any) => p.key), ["project-level-plan"]);
+    assert.deepEqual((await get("plans", { ...e.scope, repo_id: "other" })).data.plans.map((p: any) => p.key), ["other-repo-plan"]);
+    assert.deepEqual((await get("plans", { ...e.scope, team: null })).data.plans, []);
+    const sameTeam = bus.createTask({ ...e.taskScope, area: "other-area", requested_by: e.owner, title: "Same team, other area" });
+    bus.register({ project: e.scope.project, team: "elsewhere", name: "elsewhere-" + e.owner });
+    const otherTeam = bus.createTask({ project: e.scope.project, team: "elsewhere", requested_by: "elsewhere-" + e.owner, title: "Other team" });
+    bus.register({ project: e.scope.project, name: "solo-" + e.owner });
+    const teamless = bus.createTask({ project: e.scope.project, requested_by: "solo-" + e.owner, title: "No team" });
+    assert.equal(teamless.team, null);
+    const scoped = await get("tasks", e.scope);
+    assert.equal(scoped.status, 200, JSON.stringify(scoped));
+    assert.deepEqual(scoped.data.tasks.map((t: any) => t.id), [sameTeam.id, e.task.id]);
+    assert.equal(scoped.data.total, 2); assert.deepEqual(scoped.data.declared_task_ids, []);
+    assert.deepEqual((await get("tasks", { ...e.scope, team: null })).data.tasks.map((t: any) => t.id), [teamless.id], "null team means no team, not all teams");
+    assert(!scoped.data.tasks.some((t: any) => t.id === otherTeam.id));
+    e.approve(2, 0);
+    assert.deepEqual((await get("tasks", e.scope)).data.declared_task_ids, [e.task.id]);
+    for (const action of ["plans", "tasks"]) {
+      assert.equal((await fetch(base + "/api/approved-plans/" + action + "?" + params(e.scope))).status, 403, action + " needs the UI read header");
+      assert.equal((await fetch(base + "/api/approved-plans/" + action + "?" + params(e.scope), { headers: { "x-agent-bus-ui": "read", "sec-fetch-site": "cross-site" } })).status, 403);
+      assert.equal((await fetch(base + "/api/approved-plans/" + action + "?" + params(e.scope), { method: "POST", headers: { "x-agent-bus-ui": "read" } })).status, 405);
+      assert.equal((await get(action, { ...e.scope, unknown: "x" })).status, 400);
+      assert.equal((await get(action, { ...e.scope, project: "*" })).status, 400);
+    }
+    const afterApproval = durable(); await get("plans", e.scope); await get("tasks", e.scope);
+    assert.deepEqual(durable(), afterApproval, "editor reads never write");
+    assert.notDeepEqual(before, afterApproval);
+  }
+  console.log("PASS HTTP editor lists: exact project/team/repository plans (no archived, other kinds or repos), exact-team tasks with null team, declared IDs, read guards, no writes");
+
   if (process.argv.includes("--browser")) {
     const { chromium } = await import(process.env.AGENT_BUS_PLAYWRIGHT_PATH || "playwright");
     const browser = await chromium.launch({ channel: process.env.AGENT_BUS_BROWSER_CHANNEL || "chrome", headless: true });
@@ -262,6 +304,48 @@ try {
           const lostPosts = writes.length; await load(); assert.equal(writes.length, lostPosts);
           assert.deepEqual(errors, []);
           console.log(`PASS Chrome ${width}px: full source, XSS escaping, explicit consent, changed preview invalidation, stale rejection, approval/reconciliation success, stale read/write success+error after navigation, no auto-submit, bounded layout`);
+        } finally { await context.close(); }
+      }
+      // Approval editor: plan list, changes since approval and task picker never submit anything.
+      for (const width of [375, 1440]) {
+        const e = fixture(); e.approve(1, 0); e.write(1, { content: "Second revision" });
+        const extra = bus.createTask({ ...e.taskScope, requested_by: e.owner, title: "Second affected task" });
+        const context = await browser.newContext({ viewport: { width, height: 900 } }), page = await context.newPage();
+        page.setDefaultTimeout(10000);
+        const errors: string[] = [], writes: string[] = [];
+        page.on("pageerror", err => errors.push(err.message));
+        page.on("request", r => { if (r.method() === "POST") writes.push(r.url()); });
+        try {
+          await page.goto(base + "/approved-plans?" + params(e.scope));
+          await page.locator("#planList [data-plan]").first().waitFor();
+          const listed = page.locator("#planList [data-plan]");
+          assert.equal(await listed.count(), 1);
+          assert.match(await listed.textContent() ?? "", /Changed since approval \(v1 to v2\)/);
+          await listed.click();
+          await page.waitForFunction(() => /added, \d+ removed/.test(document.querySelector("#changes")?.textContent || ""));
+          assert.equal(await page.locator('#sourceForm [name="expected_knowledge_version"]').inputValue(), "2");
+          assert.equal(await listed.getAttribute("aria-current"), "true");
+          const changes = await page.locator("#changes").textContent() ?? "";
+          assert(changes.includes("Changes since approval #" + bus.getApprovedPlan(e.scope).current!.id)); assert.match(changes, /release: version 1 to version 2/);
+          assert.deepEqual(await page.locator('#changes [data-diff="add"]').allTextContents(), ["+ Second revision"]);
+          assert.equal(await page.locator('#changes [data-diff="del"]').count(), 4);
+          assert.equal(await page.locator("#source img").count(), 0);
+          assert.equal(await page.evaluate(() => Object.hasOwn(window, "injected")), false);
+          await page.waitForFunction(id => document.querySelector('#taskOptions [data-task="' + id + '"]'), extra.id);
+          const ids = page.locator('#approvalForm [name="task_ids"]');
+          const declared = page.locator('#taskOptions [data-task="' + e.task.id + '"]'), other = page.locator('#taskOptions [data-task="' + extra.id + '"]');
+          assert.equal(await ids.inputValue(), String(e.task.id), "declared tasks are prefilled");
+          assert.equal(await declared.isChecked(), true); assert.equal(await declared.isDisabled(), true); assert.equal(await other.isChecked(), false);
+          await other.check(); assert.equal(await ids.inputValue(), e.task.id + ", " + extra.id);
+          await ids.fill(String(e.task.id)); assert.equal(await other.isChecked(), false);
+          await ids.fill(e.task.id + ", 999999"); await other.check();
+          assert.equal(await ids.inputValue(), e.task.id + ", " + extra.id + ", 999999", "typed IDs outside the list are kept");
+          assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), width + "px editor overflow");
+          await page.locator("#changes").scrollIntoViewIfNeeded(); await page.screenshot({ path: join(screenshots, `editor-${width}.png`), fullPage: true });
+          assert.equal(writes.length, 0, "browsing, comparing and picking never submit");
+          assert.equal(bus.getApprovedPlan(e.scope).current!.approval.plan.version, 1);
+          assert.deepEqual(errors, []);
+          console.log(`PASS Chrome ${width}px editor: plan list badge, changes since approval, task picker sync, no submissions`);
         } finally { await context.close(); }
       }
       console.log("Screenshots: " + screenshots);

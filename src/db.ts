@@ -270,6 +270,24 @@ function migrate(db: Database.Database): void {
   if (!messageCols.has("priority")) {
     db.exec(`ALTER TABLE messages ADD COLUMN priority TEXT NOT NULL DEFAULT 'normal'`);
   }
+  // Per-message claim receipts and lease start. Re-check inside the write lock so
+  // concurrent first-run processes cannot both ALTER the same column.
+  if (!messageCols.has("claim_token") || !messageCols.has("claimed_at")) db.transaction(() => {
+    const current = tableColumns(db, "messages");
+    if (!current.has("claim_token")) db.exec("ALTER TABLE messages ADD COLUMN claim_token TEXT");
+    if (!current.has("claimed_at")) db.exec("ALTER TABLE messages ADD COLUMN claimed_at INTEGER");
+  }).immediate();
+  // ack_and_wait retry records: one row per (agent, request_id), pruned after an hour.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS inbox_requests (
+      agent TEXT NOT NULL,
+      request_id TEXT NOT NULL,
+      message_ids TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (agent, request_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_inbox_requests_created ON inbox_requests(created_at);
+  `);
 
   const agentCols = tableColumns(db, "agents");
   if (!agentCols.has("project")) {

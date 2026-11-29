@@ -109,6 +109,31 @@ function prepare(input: PreviewInput, secret: string) {
     effect: "Clear only this task's plan-change gate. This is not task completion, rollback, or approval of prior effects." };
 }
 
+// Read-only editor lists. Exact scope: null team/repository match only unbound rows.
+function plans(s: PlanScope) {
+  const found: bus.KnowledgePreview[] = [];
+  let truncated = false;
+  for (const status of ["proposed", "active"] as const) {
+    let before_cursor: number | undefined;
+    for (let pages = 0; ; pages++) {
+      const page = bus.searchKnowledge({ project: s.project, team: s.team ?? undefined, ...(s.repo_id === null ? {} : { repo_id: s.repo_id }),
+        kind: "plan", status, limit: 100, preview_chars: 200, budget_chars: 64000, before_cursor });
+      found.push(...page.items.filter(item => item.team === s.team && item.repo_id === s.repo_id));
+      if (!page.has_more || page.next_cursor === null) break;
+      if (pages >= 4 || found.length >= 200) { truncated = true; break; }
+      before_cursor = page.next_cursor;
+    }
+  }
+  found.sort((a, b) => b.id - a.id);
+  return { scope: scopeOf(s), plans: found.slice(0, 100), truncated: truncated || found.length > 100 };
+}
+function tasks(s: PlanScope) {
+  const declared = head(s).current?.approval.affected_task_ids ?? [];
+  const result = bus.listTasksInExactScope(s.project, s.team, 100, declared);
+  return { scope: scopeOf(s), declared_task_ids: declared, tasks: result.tasks.map(task => ({ id: task.id, title: task.title, state: task.state,
+    project: task.project, team: task.team, claimed_by: task.claimed_by })), total: result.total };
+}
+
 export function approvedPlansRead(url: URL, secret: string) {
   const raw: Record<string, unknown> = Object.create(null);
   for (const [key, value] of url.searchParams) {
@@ -118,6 +143,8 @@ export function approvedPlansRead(url: URL, secret: string) {
   }
   raw.team ??= null; raw.repo_id ??= null;
   const operation = url.pathname.split("/").at(-1);
+  if (operation === "plans") return plans(planScopeSchema.parse(raw));
+  if (operation === "tasks") return tasks(planScopeSchema.parse(raw));
   if (operation === "current") {
     const scope = planScopeSchema.parse(raw), result = head(scope);
     const plan = result.current?.approval.plan;
@@ -153,10 +180,12 @@ export const approvedPlansHtml = `<!doctype html><html lang="en"><head><meta cha
 <label>Team (empty means none)<input name="team" maxlength="128"></label><label>Repository (empty means none)<input name="repo_id" maxlength="128"></label></div>
 <button>Read current approval</button></form><p id="status" role="status" aria-live="polite"></p><p id="error" role="alert"></p>
 <div id="workspace" hidden><section><h2>Current approval</h2><div id="current"></div></section>
+<section id="plans" hidden><h2>Plans in this scope</h2><p id="plansNote" role="status"></p><ul id="planList" class="plan-list"></ul></section>
 <section><h2>Approve a revision</h2><form id="sourceForm"><div class="fields"><label>Plan knowledge key<input name="key" required maxlength="128"></label>
 <label>Expected knowledge version<input name="expected_knowledge_version" required type="number" min="1" step="1"></label>
 <label>Expected approval head ID<input name="expected_approval_id" required type="number" min="0" step="1"></label></div><button>Inspect full revision</button></form>
-<div id="source"></div><form id="approvalForm" hidden><label>Declared task IDs (comma-separated, or none)<input name="task_ids" required maxlength="500"></label>
+<div id="source"></div><form id="approvalForm" hidden><fieldset id="taskPicker"><legend>Tasks in this scope</legend><p id="pickerNote" role="status"></p><ul id="taskOptions" class="task-options"></ul></fieldset>
+<label>Declared task IDs (filled from your selection; or type comma-separated IDs, or none)<input name="task_ids" required maxlength="500"></label>
 <label>Approval reason<textarea name="reason" required maxlength="1000"></textarea></label>
 <label class="check"><input name="reviewed" type="checkbox" required>I inspected the full exact revision and declare these affected tasks.</label><button>Preview approval</button></form></section>
 <section><h2>Task effects and reconciliation</h2><form id="effectsForm"><div class="fields"><label>Task ID<input name="task_id" required type="number" min="1" step="1"></label>
@@ -175,17 +204,24 @@ input,textarea{display:block;width:100%;min-width:0;margin-top:6px;padding:10px}
 button:hover{border-color:#69dac0}button:disabled{opacity:.5;cursor:wait}:focus-visible{outline:2px solid #69dac0;outline-offset:3px}.check{display:flex;align-items:flex-start;gap:10px}.check input{width:18px;height:18px;flex:none;margin:1px 0}
 p,pre,dd{overflow-wrap:anywhere}pre{white-space:pre-wrap;font:13px/1.6 ui-monospace,monospace;max-width:100%;margin:12px 0}dl{display:grid;grid-template-columns:minmax(100px,180px) minmax(0,1fr);gap:8px}dt{color:#a9b2bc}dd{margin:0}
 details{border-left:2px solid #69737d;padding:8px 12px;margin:12px 0}summary{cursor:pointer;padding:4px}#error{color:#ffaba9}#status{color:#69dac0}.warning{color:#e8c778}.source-body{line-height:1.65;font-family:inherit;max-height:480px;overflow:auto;padding:12px;border:1px solid #69737d;border-radius:4px}
+fieldset{border:0;padding:0;margin:0 0 14px;min-width:0}legend{font-weight:600;padding:0;margin:0 0 6px}
+.plan-list,.task-options{list-style:none;padding:0;margin:0;display:grid;gap:8px}.plan{display:grid;gap:2px;width:100%;text-align:left;margin:0;padding:10px 12px}
+.plan[aria-current="true"]{border-color:#69dac0}.meta{color:#a9b2bc}.badge{display:inline-block;margin-left:8px;padding:0 7px;border:1px solid currentColor;border-radius:999px;font-size:12px;font-weight:400}
+.badge.approved{color:#7fe0aa}.badge.changed{color:#e8c778}.task-options label{display:flex;align-items:flex-start;gap:10px;margin:0;padding:4px 0}.task-options input{width:18px;height:18px;flex:none;margin:1px 0}
+.changes{border:1px solid #3b4045;border-radius:4px;padding:12px;margin:12px 0}.changes h4{margin:0 0 8px;font-size:14px}.diff{max-height:420px;overflow:auto;border-top:1px solid #3b4045;padding:8px 0;font:13px/1.6 ui-monospace,monospace}
+.diff span{display:block;white-space:pre-wrap;overflow-wrap:anywhere;padding:0 6px}.diff .add{color:#7fe0aa}.diff .del{color:#ffaba9}.diff .same{color:#a9b2bc}
 [hidden]{display:none!important}@media(max-width:480px){header{padding:14px 16px;gap:12px}main{padding:16px}.fields{grid-template-columns:minmax(0,1fr)}dl{grid-template-columns:minmax(0,1fr)}dd{margin-bottom:8px}button{width:100%;margin-right:0}}`;
 
 export const approvedPlansJs = String.raw`(() => {
   'use strict';
   const $=id=>document.getElementById(id), field=(form,name)=>$(form).elements.namedItem(name);
-  let generation=0, scope=null, token=null, sourceRead=null, effectsRead=null, confirmation=null, busy=false;
+  let generation=0, scope=null, token=null, sourceRead=null, effectsRead=null, confirmation=null, busy=false, approved=null, plans=[];
   const text=(tag,value,cls)=>{const el=document.createElement(tag);el.textContent=value;if(cls)el.className=cls;return el;};
   const json=(root,title,value)=>{const details=document.createElement('details');details.append(text('summary',title),text('pre',JSON.stringify(value,null,2)));root.append(details);};
   function clearPreview(){confirmation=null;$('previewSection').hidden=true;$('preview').replaceChildren();$('confirmForm').reset();}
-  function clearReview(){sourceRead=effectsRead=null;clearPreview();for(const id of ['source','effects'])$(id).replaceChildren();for(const id of ['approvalForm','reconcileForm']){$(id).reset();$(id).hidden=true;}}
-  function invalidate(){generation++;scope=token=null;busy=false;clearReview();$('workspace').hidden=true;$('current').replaceChildren();$('status').textContent='';$('error').textContent='';document.querySelectorAll('button').forEach(b=>b.disabled=false);}
+  function clearPicker(){$('taskOptions').replaceChildren();$('pickerNote').textContent='';}
+  function clearReview(){sourceRead=effectsRead=null;clearPreview();clearPicker();for(const id of ['source','effects'])$(id).replaceChildren();for(const id of ['approvalForm','reconcileForm']){$(id).reset();$(id).hidden=true;}}
+  function invalidate(){generation++;scope=token=null;busy=false;approved=null;plans=[];$('plans').hidden=true;$('planList').replaceChildren();$('plansNote').textContent='';clearReview();$('workspace').hidden=true;$('current').replaceChildren();$('status').textContent='';$('error').textContent='';document.querySelectorAll('button').forEach(b=>b.disabled=false);}
   function params(input){const p=new URLSearchParams();for(const [k,v] of Object.entries(input))if(v!==null)p.set(k,String(v));return p;}
   const sameScope=s=>s&&scope&&['project','team','repo_id'].every(k=>s[k]===scope[k]);
   function positive(form,name,zero=false){const value=field(form,name).value;if(!/^(0|[1-9][0-9]*)$/.test(value)||!Number.isSafeInteger(Number(value))||Number(value)<(zero?0:1))throw Error('Expected a safe decimal integer.');return Number(value);}
@@ -207,12 +243,77 @@ export const approvedPlansJs = String.raw`(() => {
       if(data.approved_source){const details=document.createElement('details');details.append(text('summary','Approved full source revision'));showSource(details,data.approved_source);root.append(details);}}
     root.append(text('p','Declared tasks only. Messages and active knowledge are not human approval. Local operator attribution is reported, not authenticated identity.','warning'));
     field('sourceForm','expected_approval_id').value=data.current?.id??0;field('effectsForm','expected_approval_id').value=data.current?.id??'';
+    approved={id:data.current?.id??0,plan:data.current?.approval.plan??null,source:data.approved_source??null,tasks:data.current?.approval.affected_task_ids??[]};
+    loadPlans(scope);
+  }
+  // Editor helpers are read-only: they fill the existing forms and never approve or mutate.
+  async function loadPlans(ticket){
+    $('plans').hidden=false;$('planList').replaceChildren();$('plansNote').textContent='Loading plans...';
+    try{const data=await request('plans',{...ticket});if(scope!==ticket)return;
+      if(!sameScope(data.scope)||!Array.isArray(data.plans)||!data.plans.every(p=>sameScope(p)&&p.kind==='plan'))throw Error('Invalid plan list response.');
+      plans=data.plans;renderPlans(data.truncated===true);
+    }catch(e){if(scope===ticket)$('plansNote').textContent=(e.message||'Plans could not be listed.')+' Enter a plan key below instead.';}
+  }
+  function planBadge(p){const a=approved?.plan;if(!a||a.key!==p.key)return null;if(a.version===p.version)return ['approved','Approved'];return p.version>a.version?['changed','Changed since approval (v'+a.version+' to v'+p.version+')']:null;}
+  function renderPlans(truncated){const list=$('planList');list.replaceChildren();
+    plans.forEach((p,index)=>{const button=document.createElement('button');button.type='button';button.className='plan';button.dataset.plan=String(index);button.setAttribute('aria-current',String(sourceRead?.input.key===p.key&&sourceRead?.input.expected_knowledge_version===p.version));
+      const title=text('strong',p.title||p.key),badge=planBadge(p);if(badge)title.append(text('span',badge[1],'badge '+badge[0]));
+      button.append(title,text('span',p.key+' / version '+p.version+' / '+p.status+' / by '+p.by_agent,'meta'));if(p.summary)button.append(text('span',p.summary,'meta'));
+      const item=document.createElement('li');item.append(button);list.append(item);});
+    $('plansNote').textContent=!plans.length?'No proposed or active plans in this exact scope.':plans.length+' plan'+(plans.length===1?'':'s')+'. Choose one to inspect.'+(truncated?' Only the newest plans are listed; enter a key for older ones.':'');
+  }
+  function markPlan(){$('planList').querySelectorAll('[data-plan]').forEach(b=>{const p=plans[Number(b.dataset.plan)];b.setAttribute('aria-current',String(!!p&&sourceRead?.input.key===p.key&&sourceRead?.input.expected_knowledge_version===p.version));});}
+  // Line diff (LCS) with unchanged runs collapsed; null when too large to compare here.
+  function lineDiff(before,after){const x=before.split('\n'),y=after.split('\n'),n=x.length,m=y.length;if(n*m>400000)return null;
+    const w=m+1,t=new Uint32Array((n+1)*w);for(let i=n-1;i>=0;i--)for(let j=m-1;j>=0;j--)t[i*w+j]=x[i]===y[j]?t[(i+1)*w+j+1]+1:Math.max(t[(i+1)*w+j],t[i*w+j+1]);
+    const out=[];let i=0,j=0;while(i<n&&j<m){if(x[i]===y[j]){out.push(['same',x[i]]);i++;j++;}else if(t[(i+1)*w+j]>=t[i*w+j+1])out.push(['del',x[i++]]);else out.push(['add',y[j++]]);}
+    while(i<n)out.push(['del',x[i++]]);while(j<m)out.push(['add',y[j++]]);
+    const near=k=>out.slice(Math.max(0,k-2),k+3).some(l=>l[0]!=='same'),result=[];let skipped=0;
+    const flush=()=>{if(skipped)result.push(['skip',skipped+' unchanged line'+(skipped===1?'':'s')]);skipped=0;};
+    out.forEach((l,k)=>{if(l[0]!=='same'||near(k)){flush();result.push(l);}else skipped++;});flush();return result;}
+  function renderChanges(data){const root=document.createElement('section');root.id='changes';root.className='changes';root.setAttribute('aria-label','Changes since approval');
+    const src=$('source');src.insertBefore(root,src.children[3]||null);
+    const head=data.current.current,plan=head?.approval.plan,record=data.source;
+    if(!head){root.append(text('p','No plan is approved in this scope yet. Approving this revision makes it the first approved head.'));return;}
+    if(plan.revision_id===record.id){root.append(text('p','This is the approved revision (approval #'+head.id+').'));return;}
+    const before=approved&&approved.id===head.id&&approved.source&&approved.source.id===plan.revision_id?approved.source:null;
+    if(!before||typeof before.content!=='string'){root.append(text('p','The approved revision is not available for comparison. Read the current approval again.'));return;}
+    root.append(text('h4','Changes since approval #'+head.id),text('p',before.key===record.key?record.key+': version '+before.version+' to version '+record.version+'.':'Replaces approved plan '+before.key+' (version '+before.version+') with '+record.key+' (version '+record.version+').'));
+    const list=document.createElement('dl');let changed=0;
+    for(const [name,label] of [['title','Title'],['summary','Summary'],['status','Status'],['task_id','Linked task']]){const was=String(before[name]??'none'),now=String(record[name]??'none');if(was===now)continue;changed++;
+      const value=document.createElement('dd');value.append(text('del',was),document.createTextNode(' to '),text('ins',now));list.append(text('dt',label),value);}
+    if(changed)root.append(list);
+    const lines=lineDiff(before.content,record.content);
+    if(lines===null){root.append(text('p','The plan text is too long to compare line by line here. Read both revisions in full.'));return;}
+    const added=lines.filter(l=>l[0]==='add').length,removed=lines.filter(l=>l[0]==='del').length;
+    if(!added&&!removed){root.append(text('p',changed?'The plan text itself is unchanged.':'No differences in title, summary, status or plan text.'));return;}
+    const diff=document.createElement('div');diff.className='diff';diff.setAttribute('role','group');diff.setAttribute('aria-label','Plan text changes');
+    for(const [kind,value] of lines){const line=text('span',(kind==='add'?'+ ':kind==='del'?'- ':kind==='skip'?'... ':'  ')+value,kind==='skip'?'same':kind);line.dataset.diff=kind;
+      if(kind==='add'||kind==='del')line.setAttribute('aria-label',(kind==='add'?'Added: ':'Removed: ')+value);diff.append(line);}
+    root.append(text('p',added+' line'+(added===1?'':'s')+' added, '+removed+' removed.'),diff);
+  }
+  const typedIds=()=>field('approvalForm','task_ids').value.split(',').map(v=>v.trim()).filter(v=>v&&v!=='none');
+  function syncBoxes(){const ids=new Set(typedIds());$('taskOptions').querySelectorAll('[data-task]').forEach(b=>{if(!b.disabled)b.checked=ids.has(b.value);});}
+  function syncInput(){const boxes=[...$('taskOptions').querySelectorAll('[data-task]')],listed=new Set(boxes.map(b=>b.value));field('approvalForm','task_ids').value=[...boxes.filter(b=>b.checked).map(b=>b.value),...typedIds().filter(v=>!listed.has(v))].join(', ');}
+  async function loadTasks(read){const ticket=scope;clearPicker();$('pickerNote').textContent='Loading tasks in this scope...';
+    try{const data=await request('tasks',{...ticket});if(scope!==ticket||sourceRead!==read)return;
+      if(!sameScope(data.scope)||!Array.isArray(data.tasks))throw Error('Invalid task list response.');
+      const declared=new Set(approved?.tasks||[]),active=['backlog','open','claimed','working','blocked'],rank=t=>declared.has(t.id)?0:active.includes(t.state)?1:2;
+      const all=data.tasks.filter(t=>t.project===ticket.project&&t.team===ticket.team).sort((a,b)=>rank(a)-rank(b)||b.id-a.id),shown=all.slice(0,100);
+      for(const t of shown){const item=document.createElement('li'),label=document.createElement('label'),box=document.createElement('input'),body=document.createElement('span');
+        box.type='checkbox';box.value=String(t.id);box.dataset.task=String(t.id);if(declared.has(t.id)){box.checked=true;box.disabled=true;}
+        body.append(text('strong','#'+t.id+' '+t.title),text('span',' / '+t.state+(declared.has(t.id)?' / already declared':''),'meta'));label.append(box,body);item.append(label);$('taskOptions').append(item);}
+      syncBoxes();const total=Math.max(Number(data.total)||0,all.length);
+      $('pickerNote').textContent=!all.length?'No tasks in this exact project and team. Type none to approve without tasks.':total>shown.length?'Showing '+shown.length+' of '+total+' tasks. Type other IDs below.':'Select the tasks this plan affects. Declared tasks stay selected.';
+    }catch(e){if(scope===ticket&&sourceRead===read)$('pickerNote').textContent=(e.message||'Tasks could not be listed.')+' Type task IDs below instead.';}
   }
   $('scope').addEventListener('input',invalidate);
   $('scope').onsubmit=e=>{e.preventDefault();invalidate();scope={project:field('scope','project').value,team:field('scope','team').value||null,repo_id:field('scope','repo_id').value||null};const selected={...scope};history.replaceState(null,'','/approved-plans?'+params(selected));run(async valid=>{const data=await request('current',selected);if(!valid())return;showCurrent(data);$('workspace').hidden=false;});};
-  $('sourceForm').addEventListener('input',()=>{generation++;busy=false;sourceRead=null;clearPreview();$('source').replaceChildren();$('approvalForm').hidden=true;document.querySelectorAll('button').forEach(b=>b.disabled=false);});
+  $('sourceForm').addEventListener('input',()=>{generation++;busy=false;sourceRead=null;clearPreview();clearPicker();markPlan();$('source').replaceChildren();$('approvalForm').hidden=true;document.querySelectorAll('button').forEach(b=>b.disabled=false);});
   $('effectsForm').addEventListener('input',()=>{generation++;busy=false;effectsRead=null;clearPreview();$('effects').replaceChildren();$('reconcileForm').hidden=true;document.querySelectorAll('button').forEach(b=>b.disabled=false);});
-  $('sourceForm').onsubmit=e=>{e.preventDefault();clearPreview();sourceRead=null;$('approvalForm').hidden=true;$('source').replaceChildren();run(async valid=>{const input={...scope,key:field('sourceForm','key').value,expected_knowledge_version:positive('sourceForm','expected_knowledge_version'),expected_approval_id:positive('sourceForm','expected_approval_id',true)};const data=await request('source',input);if(!valid())return;if(!sameScope(data.scope)||!sameScope(data.source)||data.source.key!==input.key||data.source.version!==input.expected_knowledge_version||(data.current.current?.id??0)!==input.expected_approval_id||typeof data.inspection!=='string')throw Error('Invalid source inspection response.');showSource($('source'),data.source);sourceRead={input,inspection:data.inspection};$('approvalForm').reset();$('approvalForm').hidden=false;});};
+  $('sourceForm').onsubmit=e=>{e.preventDefault();clearPreview();sourceRead=null;$('approvalForm').hidden=true;$('source').replaceChildren();run(async valid=>{const input={...scope,key:field('sourceForm','key').value,expected_knowledge_version:positive('sourceForm','expected_knowledge_version'),expected_approval_id:positive('sourceForm','expected_approval_id',true)};const data=await request('source',input);if(!valid())return;if(!sameScope(data.scope)||!sameScope(data.source)||data.source.key!==input.key||data.source.version!==input.expected_knowledge_version||(data.current.current?.id??0)!==input.expected_approval_id||typeof data.inspection!=='string')throw Error('Invalid source inspection response.');showSource($('source'),data.source);sourceRead={input,inspection:data.inspection};$('approvalForm').reset();$('approvalForm').hidden=false;
+    const read=sourceRead,declared=data.current.current?.approval.affected_task_ids??[];if(declared.length)field('approvalForm','task_ids').value=declared.join(', ');
+    renderChanges(data);markPlan();loadTasks(read);});};
   $('effectsForm').onsubmit=e=>{e.preventDefault();clearPreview();effectsRead=null;$('effects').replaceChildren();$('reconcileForm').hidden=true;run(async valid=>{const input={...scope,task_id:positive('effectsForm','task_id'),expected_approval_id:positive('effectsForm','expected_approval_id')};const data=await request('effects',input);if(!valid())return;if(!sameScope(data.scope)||data.task.id!==input.task_id||data.task.project!==scope.project||data.task.team!==scope.team||data.current.current?.id!==input.expected_approval_id||typeof data.inspection!=='string')throw Error('Invalid effects inspection response.');
     const root=$('effects');root.append(text('h3','Task #'+data.task.id+' / '+data.task.title),text('p','Inspect actual files, external effects and the owner reports separately. Approval does not stop a process or undo effects.','warning'));json(root,'Task snapshot',data.task);
     root.append(text('h3','Prior attempts'));for(const a of data.attempts){root.append(text('p','Attempt #'+a.id+' / '+a.state+' / '+(a.summary||'No outcome reported')));json(root,'Attempt #'+a.id+' evidence',a);}if(!data.attempts.length)root.append(text('p','No attempts in the current task scope.'));
@@ -226,6 +327,9 @@ export const approvedPlansJs = String.raw`(() => {
   $('reconcileForm').onsubmit=e=>{e.preventDefault();if(!effectsRead||busy)return;preview({action:'reconcile',...effectsRead.input,inspection:effectsRead.inspection,reason:field('reconcileForm','reason').value,confirmed_effects_reviewed:field('reconcileForm','reviewed').checked});};
   for(const id of ['approvalForm','reconcileForm'])$(id).addEventListener('input',()=>{clearPreview();if(busy){generation++;busy=false;document.querySelectorAll('button').forEach(b=>b.disabled=false);}});
   $('cancel').onclick=clearPreview;
+  $('planList').addEventListener('click',e=>{const b=e.target.closest('[data-plan]'),p=b&&plans[Number(b.dataset.plan)];if(!p||busy)return;field('sourceForm','key').value=p.key;field('sourceForm','expected_knowledge_version').value=String(p.version);$('sourceForm').requestSubmit();});
+  $('taskOptions').addEventListener('change',e=>{if(e.target.matches('[data-task]'))syncInput();});
+  field('approvalForm','task_ids').addEventListener('input',syncBoxes);
   $('confirmForm').onsubmit=e=>{e.preventDefault();if(!confirmation||busy)return;const saved=confirmation;run(async valid=>{await request('confirm',{confirmation:saved,confirmed:field('confirmForm','confirmed').checked},true);if(!valid())return;clearReview();$('status').textContent='Change recorded. Read current approval to inspect the latest state.';const data=await request('current',scope);if(valid())showCurrent(data);});};
   addEventListener('popstate',invalidate);addEventListener('hashchange',invalidate);addEventListener('pagehide',invalidate);
   const initial=new URLSearchParams(location.search);for(const key of ['project','team','repo_id'])field('scope',key).value=initial.get(key)||'';

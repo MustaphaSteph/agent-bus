@@ -91,6 +91,7 @@ import { teamChat } from "./team-chat.js";
 import { tasks } from "./tasks.js";
 import { startUi } from "./ui.js";
 import { watch } from "./watch.js";
+import { describeClaim, runLocalListener } from "./local-listen.js";
 import { decisionSourceSchema } from "../core/decisions.js";
 import { messageWorkSchema, type MessageWorkPreview } from "../core/message-work.js";
 import { compactWork, withWorkPreview } from "./message-work.js";
@@ -593,18 +594,20 @@ program
   .action(async (opts: { agent: string; team?: string; claimS: string; waitS: string }) => {
     const team = normalizeTeamOption(opts.team);
     console.log(kleur.bold(`listening as ${opts.agent}${team ? ` team=${team}` : ""}`));
-    for (;;) {
-      const messages = await inbox({
+    await runLocalListener({
+      receive: () => inbox({
         agent: opts.agent,
         team,
         wait_s: Number(opts.waitS),
         claim_s: Number(opts.claimS),
-      });
-      for (const message of messages) {
+      }),
+      deliver: (message) => {
         console.log(formatMessage(message));
         ack({ agent: opts.agent, message_id: message.id });
-      }
-    }
+      },
+      onError: (error, retryInMs) => console.error(kleur.yellow(
+        `listener error: ${error instanceof Error ? error.message : String(error)}; retrying in ${Math.ceil(retryInMs / 1000)}s`)),
+    });
   });
 
 program
@@ -697,7 +700,7 @@ program
     console.log(kleur.bold("Unread:"));
     console.log(formatList(status.unread.map(oneLine)));
     console.log(kleur.bold("In flight:"));
-    console.log(formatList(status.in_flight.map((message) => `#${message.id} claimed_by=${message.claimed_by ?? "-"} until=${message.claim_deadline ?? "-"}${workSuffix(message.work_preview)}`)));
+    console.log(formatList(status.in_flight.map((message) => `#${message.id} claimed_by=${message.claimed_by ?? "-"} ${describeClaim(message, status.server_now)}${workSuffix(message.work_preview)}`)));
     console.log(kleur.bold("Delivered recent:"));
     console.log(formatList(status.delivered_recent.map((message) => `#${message.id} [${message.status}] ${message.from_agent}: ${previewText(message.content, maxPreview)}${workSuffix(message.work_preview)}`)));
   });

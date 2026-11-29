@@ -1,4 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
+import { reconnectDelayMs } from "./local-listen.js";
 
 export interface Delivery {
   id: number;
@@ -33,8 +34,7 @@ export async function listenDeliveries(options: ListenerOptions): Promise<void> 
   let failures = 0;
   const retry = async () => {
     options.status?.("offline; reconnecting");
-    const base = Math.min(30000, 1000 * 2 ** Math.min(failures++, 5));
-    await wait(Math.round(base * (0.5 + (options.random ?? Math.random)() * 0.5)), signal);
+    await wait(reconnectDelayMs(failures++, options.random ?? Math.random), signal);
   };
   const fatal = (error: unknown) => error instanceof DeliveryError && error.status >= 400 && error.status < 500 && ![408, 429].includes(error.status);
   try {

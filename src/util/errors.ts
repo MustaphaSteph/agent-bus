@@ -49,7 +49,9 @@ export type BusErrorCode =
   | "TASK_QUESTION_BLOCKED"
   | "REVIEW_SELF_FORBIDDEN"
   | "QUESTION_NOT_FOUND"
-  | "QUESTION_CONFLICT";
+  | "QUESTION_CONFLICT"
+  | "CLAIM_RECEIPT_INVALID"
+  | "CLAIM_EXPIRED";
 
 export class BusError extends Error {
   readonly code: BusErrorCode;

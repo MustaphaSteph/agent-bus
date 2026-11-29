@@ -210,7 +210,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse, defaultS
         url.pathname.endsWith(".css") ? "text/css; charset=utf-8" : url.pathname.endsWith(".js") ? "application/javascript; charset=utf-8" : "text/html; charset=utf-8");
       return;
     }
-    if (["current", "source", "effects", "preview", "confirm"].some(action => url.pathname === "/api/approved-plans/" + action)) {
+    if (["current", "source", "effects", "plans", "tasks", "preview", "confirm"].some(action => url.pathname === "/api/approved-plans/" + action)) {
       const operation = url.pathname.split("/").at(-1)!, write = operation === "preview" || operation === "confirm";
       if (req.method !== (write ? "POST" : "GET")) { sendJson(res, { error: { code: "METHOD_NOT_ALLOWED", message: "Unsupported plan method" } }, 405); return; }
       if (!localGoalRequestAllowed(req, writeToken, write) || !localProposalRequestAllowed(req, write)) {
