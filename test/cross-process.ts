@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { createServer as createPortProbe } from "node:net";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -37,7 +38,7 @@ async function waitForUrl(url: string, timeoutMs = 5000): Promise<Response> {
   let lastError: unknown;
   while (Date.now() < deadline) {
     try {
-      const res = await fetch(url);
+      const res = await fetch(url, { signal: AbortSignal.timeout(1000) });
       if (res.ok) return res;
       lastError = new Error(`status ${res.status}`);
     } catch (error) {
@@ -241,12 +242,21 @@ console.log("✓ wait blocks for pending messages without consuming them");
 await run(["register", "--name", "ui-clean-pm", "--team", "ui-clean", "--project", "ui-clean", "--capabilities", "coordination", "--replace"]);
 await run(["register", "--name", "ui-clean-worker", "--team", "ui-clean", "--project", "ui-clean", "--capabilities", "implementation", "--replace"]);
 
-const uiPort = process.env.AGENT_BUS_TEST_UI_PORT ?? "8791";
+const requestedPort = Number(process.env.AGENT_BUS_TEST_UI_PORT ?? 0);
+assert(Number.isInteger(requestedPort) && requestedPort >= 0 && requestedPort <= 65535, "invalid test UI port");
+const probe = createPortProbe();
+await new Promise<void>((resolve, reject) => { probe.once("error", reject); probe.listen(requestedPort, "127.0.0.1", resolve); });
+const address = probe.address();
+assert(address && typeof address === "object");
+const uiPort = String(address.port);
+await new Promise<void>((resolve, reject) => probe.close(error => error ? reject(error) : resolve()));
 const uiOrigin = `http://127.0.0.1:${uiPort}`;
 const ui = start(["ui", "--no-open", "--port", uiPort, "--project", "all", "--area", "all", "--team", "all"]);
 try {
   const stateRes = await waitForUrl(`${uiOrigin}/api/state`);
-  const state = await stateRes.json() as { version: string; stats: { online: number }; messages: unknown[] };
+  const state = await stateRes.json() as { version: string; db_path: string; stats: { online: number }; messages: unknown[] };
+  // A port can be taken between probe and startup. Fail closed before any mutation.
+  assert.equal(state.db_path, join(tmp, "bus.db"), "UI must use the isolated test database");
   assert.equal(state.version, packageVersion());
   assert.ok(Array.isArray(state.messages));
   assert.ok(state.stats.online >= 0);

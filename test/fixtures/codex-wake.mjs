@@ -1,14 +1,29 @@
 import { createInterface } from 'node:readline';
 const mode = process.argv[2];
+let reads = 0;
 const send = value => process.stdout.write(JSON.stringify(value) + '\n');
 createInterface({ input: process.stdin }).on('line', line => {
   const request = JSON.parse(line);
   const { id, method, params } = request;
   if (!method || id === undefined) return;
   if (method === 'initialize') return send({ id, result: {} });
-  if (method === 'thread/resume' || method === 'thread/read') return send({ id, result: { thread: { id: params.threadId, cwd: mode === 'wrong-cwd' ? '/' : process.cwd(), status: { type: mode === 'busy' ? 'active' : 'idle' } } } });
+  if (method === 'thread/resume' || method === 'thread/read') {
+    if (method === 'thread/read') reads++;
+    const busy = mode === 'busy' || (mode === 'busy-after-start' && reads > 1);
+    const threadId = mode === 'replaced' && method === 'thread/resume' ? 'replacement' : params.threadId;
+    const status = mode === 'unknown' && reads > 1 ? undefined : { type: busy ? 'active' : 'idle' };
+    return send({id,result:{thread:{id:threadId,cwd:mode === 'wrong-cwd' ? '/' : process.cwd(),status}}});
+  }
   if (method === 'turn/interrupt') return send({ id, result: {} });
   if (method !== 'turn/start') return;
+  if (mode === 'expect-context') {
+    const packet = JSON.parse(params.input[0].text.split('\n').at(-1));
+    if (packet.wake_context?.task?.title_preview !== 'Codex fixture task' || packet.wake_context?.authority !== 'context_only' ||
+        packet.work_preview?.requested_action !== 'Read the task' || packet.work_preview?.intent !== 'request' ||
+        /claim_token|claim_deadline|PRIVATE_LONG_BODY|PRIVATE_EVIDENCE/.test(JSON.stringify(packet))) {
+      return send({ id, error: { code: -32602, message: 'Unexpected delivery packet' } });
+    }
+  }
   const turn = { id: 'turn-1', status: 'completed' };
   if (mode === 'approval') {
     send({ id, result: { turn } });
@@ -16,8 +31,10 @@ createInterface({ input: process.stdin }).on('line', line => {
   }
   if (mode === 'hang') return send({ id, result: { turn } });
   // Exercise completion notifications arriving before the request response.
+  const answer = mode === 'receiver-check' ? params.input[0].text.match(/AGENT_BUS_CHECK_[0-9a-f-]{36}/)?.[0] : 'Handled test message.';
+  if (!answer) return send({ id, error: { code: -32602, message: 'Missing diagnostic challenge' } });
   send({ method: 'item/completed', params: { threadId: 'unrelated', turnId: turn.id, item: { type: 'agentMessage', text: 'WRONG' } } });
-  send({ method: 'item/completed', params: { threadId: params.threadId, turnId: turn.id, item: { type: 'agentMessage', text: 'Handled test message.' } } });
+  send({ method: 'item/completed', params: { threadId: params.threadId, turnId: turn.id, item: { type: 'agentMessage', text: answer } } });
   send({ method: 'turn/completed', params: { threadId: params.threadId, turn: { ...turn, status: mode === 'failed' ? 'failed' : 'completed' } } });
   send({ id, result: { turn } });
 });

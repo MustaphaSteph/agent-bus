@@ -26,15 +26,16 @@ await test("failed channel write clears in-flight receipt", async () => {
 });
 const cwd = mkdtempSync(join(tmpdir(), "agent-bus-wake-test-"));
 try {
-  for (const mode of ["success", "wrong-cwd", "busy", "approval", "failed", "hang"]) {
+  for (const mode of ["success", "wrong-cwd", "replaced", "busy", "busy-after-start", "unknown", "approval", "failed", "hang"]) {
     await test(`Codex binding/turn: ${mode}`, async () => {
       const host = new CodexWake({ thread: "test-thread", cwd, sandbox: "read-only", executable: process.execPath,
         args: [new URL("./fixtures/codex-wake.mjs", import.meta.url).pathname, mode] });
       try {
-        if (["wrong-cwd", "busy"].includes(mode)) return await assert.rejects(host.start());
+        if (["wrong-cwd", "busy", "replaced"].includes(mode)) return await assert.rejects(host.start());
         await host.start();
         const result = host.handle({ id: 1, claim_token: "test", claim_deadline: Date.now() + 300000 }, AbortSignal.timeout(mode === "hang" ? 100 : 5000));
         if (mode === "success") assert.equal(await result, "Handled test message.");
+        else if (mode === "busy-after-start" || mode === "unknown") await assert.rejects(result,/busy or readiness is unknown/);
         else await assert.rejects(result);
       } finally { await host.close(); }
     });

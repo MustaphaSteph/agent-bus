@@ -1,12 +1,168 @@
 import { getDb } from "./db.js";
-import { randomUUID } from "node:crypto";
+import { SemanticKnowledgeScope } from "./core/semantic-knowledge.js";
+import { semanticSourceHash, SEMANTIC_LIMITS, type SemanticSourceStore, type SemanticScope } from "./core/semantic-retrieval.js";
+import { createHash, randomUUID } from "node:crypto";
+import { realpathSync, statSync } from "node:fs";
+import { dirname, isAbsolute, parse as parsePath } from "node:path";
+import { z, ZodError } from "zod";
+import { approvePlanChange, knowledgePlanRef, planApprovalSchema, planScopeSchema, type PlanApproval } from "./core/plan-change.js";
+import { parseMemoryProposal, type MemoryProposal } from "./core/memory-proposal.js";
+import { buildMemoryLesson, publicationKey } from "./core/memory-publication.js";
+import { KnowledgeRankCursorError, rankedKnowledgeWindow } from "./core/knowledge-rank.js";
+import { readWorkAttempts, updateWorkAttempt, WorkAttemptError, workAttemptWakeHint } from "./core/work-attempt.js";
+import { threadDigestSchema, readThreadDigestPage, decisionSourceMessageIdSql, exactDecisionSource, type ThreadDigestInput } from "./core/thread-digest.js";
 import { setTimeout as abortableDelay } from "node:timers/promises";
 import { BusError } from "./util/errors.js";
+import { ReserveEdits, ReadEditReservations, UpdateEditReservation, EditReservationRef, type EditReservation, type EditReservationConflict } from "./core/edit-reservations.js";
+import type { AttemptEditGuard, EditReservationCitation, TaskEditGuard } from "./core/task-edit-guard.js";
+import { GitDeliveryRecordInput, GitDeliveryReadInput, GitDeliverySource, type GitDeliveryRecord } from "./core/git-delivery.js";
+import { ReceiverCheckStart, ReceiverCheckGet, ReceiverCheckOperatorForm, ReceiverCheckOperatorStart, LOCAL_RECEIVER_OPERATOR, type ReceiverCheck } from "./core/receiver-check.js";
+export type { ReceiverCheck } from "./core/receiver-check.js";
+import { GitAttentionInput, GIT_ATTENTION_REASONS, GIT_ATTENTION_NEXT_STEPS,
+  type GitAttentionItem, type GitAttentionObservation, type GitAttentionDeliveryPointer, type GitAttentionResult } from "./core/git-attention.js";
+export type * from "./core/git-attention.js";
+import { assessKnowledgeSchema, assessKnowledgeAsOperatorSchema, knowledgeAssessmentsSchema, knowledgeAssessmentChangesSchema,
+  type KnowledgeAssessment, type KnowledgeAssessmentSummary, type KnowledgeAssessmentChange } from "./core/knowledge-assessment.js";
+export type * from "./core/knowledge-assessment.js";
 import { runLocalHook } from "./util/hooks.js";
+import { messageWorkSchema, previewMessageWork, readStoredMessageWork, type MessageWork, type MessageWorkInput, type MessageWorkPreview } from "./core/message-work.js";
+import { historySearchSchema, readHistoryPage, type HistorySearchInput } from "./core/history-search.js";
 import { now, sleep } from "./util/time.js";
 import { TASK_TRANSITIONS, buildFinalReport } from "./core/workflow.js";
+import {
+  parseProjectInput, writeKnowledgeSchema, searchKnowledgeSchema, getKnowledgeSchema,
+  knowledgeChangesSchema, projectContextSchema, recordGitObservationSchema, gitOverviewSchema,
+  type ProjectScope, type WriteKnowledgeOptions, type Knowledge, type KnowledgePreview,
+  type KnowledgeFilters, type SearchKnowledgeOptions, type GetKnowledgeOptions,
+  type KnowledgeChangesOptions, type KnowledgeSearchResult, type KnowledgeChangesResult,
+  type ProjectContextOptions, type ProjectContextResult, type ContextTask, type ContextMemory,
+  type ContextDecision, type ContextGit, type RecordGitObservationOptions, type GitObservation,
+  type GitSnapshot, type GitOverviewOptions, type GitOverviewResult, type GitObservationView,
+  type GitPathConflict,
+} from "./core/project-context.js";
+export type * from "./core/project-context.js";
+import { GOAL_STATUS_PREFIX, LOCAL_GOAL_OPERATOR, goalIdSchema, goalStatusDataSchema, writeGoalStatusSchema, writeLocalGoalStatusSchema, getGoalStatusSchema, goalStatusSummary,
+  type GoalStatusData, type GoalStatusResult, type WriteGoalStatusOptions, type GetGoalStatusOptions } from "./core/goal-status.js";
+export type * from "./core/goal-status.js";
+import { decisionFieldsSchema, decisionFiltersSchema, type DecisionFields, type DecisionFilters, type DecisionSource } from "./core/decisions.js";
+import { openQuestionSchema, getQuestionSchema, listQuestionsSchema, followQuestionSchema, updateQuestionSchema, writeLocalQuestionSchema,
+  type QuestionScope, type OpenQuestionOptions, type GetQuestionOptions, type ListQuestionsOptions,
+  type FollowQuestionOptions, type UpdateQuestionOptions } from "./core/owner-questions.js";
+export type * from "./core/owner-questions.js";
 
 export const MAX_ASK_TIMEOUT_S = 110;
+
+const planReadInput = planScopeSchema;
+const planApproveInput = planReadInput.extend({ key: z.string().min(1).max(200),
+  expected_knowledge_version: z.number().int().positive(), expected_approval_id: z.number().int().min(0),
+  task_ids: z.array(z.number().int().positive()).max(25).refine(ids => new Set(ids).size === ids.length),
+  reason: z.string().min(1).max(1000).refine(v => !!v.trim() && !v.includes("\0")),
+}).strict();
+function currentApprovedPlan(scope: z.infer<typeof planReadInput>) {
+  const row = getDb().prepare("SELECT id,approval_json,reason,created_at FROM approved_plan_revisions WHERE project=? AND team=? AND repo_id=? ORDER BY id DESC LIMIT 1")
+    .get(scope.project, scope.team ?? "", scope.repo_id ?? "") as { id: number; approval_json: string; reason: string; created_at: number } | undefined;
+  return row ? { id: row.id, approval: planApprovalSchema.parse(JSON.parse(row.approval_json)), reason: row.reason, created_at: row.created_at } : null;
+}
+export function getApprovedPlan(raw: unknown) {
+  const scope = planReadInput.parse(raw);
+  return getDb().transaction(() => {
+    const current = currentApprovedPlan(scope);
+    const tasks = current ? getDb().prepare("SELECT task_id,needs_reconciliation,reason,reconciled_at FROM approved_plan_tasks WHERE approval_id=? ORDER BY task_id")
+      .all(current.id) : [];
+    return { current, tasks, coverage: "declared_tasks_only" as const };
+  })();
+}
+
+// Local operator surface only. No agent/MCP caller can supply approval identity.
+export function approvePlanAsLocalOperator(raw: unknown) {
+  const s = planApproveInput.parse(raw), db = getDb();
+  return db.transaction(() => {
+    const scope = { project: s.project, team: s.team, repo_id: s.repo_id };
+    const current = currentApprovedPlan(scope);
+    if ((current?.id ?? 0) !== s.expected_approval_id)
+      throw new BusError("INVALID_INPUT", "PLAN_APPROVAL_STALE: read the current approved plan before deciding again.");
+    const record = getKnowledge({ project: s.project, team: s.team ?? undefined, repo_id: s.repo_id ?? undefined, key: s.key });
+    if (!record || record.version !== s.expected_knowledge_version)
+      throw new BusError("INVALID_INPUT", "PLAN_APPROVAL_STALE: inspect the exact current knowledge revision.");
+    const plan = knowledgePlanRef(record);
+    // Previously enrolled tasks cannot disappear silently from a successor plan.
+    const required = current?.approval.affected_task_ids ?? [];
+    if (required.some(id => !s.task_ids.includes(id)))
+      throw new BusError("INVALID_INPUT", "PLAN_TASK_SNAPSHOT_MISMATCH: include previously enrolled tasks in this change.");
+    for (const id of s.task_ids) {
+      const task = getTaskRow(id);
+      if (task.project !== s.project || task.team !== s.team)
+        throw new BusError("TASK_SCOPE_CONFLICT", "Plan tasks must remain in the exact project/team; reconcile scope transfers first.");
+      const other = db.prepare("SELECT a.project,a.team,a.repo_id FROM approved_plan_tasks p JOIN approved_plan_revisions a ON a.id=p.approval_id WHERE p.task_id=?")
+        .get(id) as { project: string; team: string; repo_id: string } | undefined;
+      if (other && (other.project !== s.project || other.team !== (s.team ?? "") || other.repo_id !== (s.repo_id ?? "")))
+        throw new BusError("TASK_SCOPE_CONFLICT", "Task is already bound to another approved plan scope.");
+    }
+    const proposal = { ...scope, proposal_id: record.id, proposal_version: record.version,
+      base_plan: current?.approval.plan ?? null, proposed_plan: plan, proposed_by: record.by_agent,
+      source: { kind: "agent", verification: "agent_reported", author: record.by_agent,
+        text: null, reference: `knowledge:${record.id}`, occurred_at: record.created_at, message_id: null,
+        scope: { project: s.project, team: s.team, area: null } }, affected_task_ids: s.task_ids };
+    const approval = approvePlanChange({ ...scope, proposal_id: record.id, expected_proposal_version: record.version,
+      expected_plan: current?.approval.plan ?? null }, proposal, { ...scope, current_plan: current?.approval.plan ?? null,
+      operator: { kind: "local_operator", actor: "human:local-ui", verification: "local_operator_reported" },
+      verified_proposed_plan: plan, verified_affected_task_ids: s.task_ids }, now());
+    const result = db.prepare("INSERT INTO approved_plan_revisions(project,team,repo_id,approval_json,reason,created_at) VALUES(?,?,?,?,?,?)")
+      .run(s.project, s.team ?? "", s.repo_id ?? "", JSON.stringify(approval), s.reason, now());
+    const approvalId = Number(result.lastInsertRowid);
+    for (const taskId of s.task_ids) {
+      db.prepare("INSERT INTO approved_plan_tasks(task_id,approval_id,needs_reconciliation) VALUES(?,?,1) ON CONFLICT(task_id) DO UPDATE SET approval_id=excluded.approval_id,needs_reconciliation=1,reason=NULL,reconciled_at=NULL")
+        .run(taskId, approvalId);
+      db.prepare("UPDATE execution_attempts SET state='needs_reconciliation',interruption='approved_plan_changed' WHERE task_id=? AND state='running'").run(taskId);
+      db.prepare("DELETE FROM task_review_approvals WHERE task_id=?").run(taskId);
+      db.prepare(`UPDATE tasks SET review_state=CASE WHEN review_required=1 THEN 'pending' ELSE 'none' END,
+        reviewed_by=NULL,review_notes=NULL,manager_reviewed=0,updated_at=? WHERE id=?`).run(now(), taskId);
+      // A new plan is new work, not a retry of an already handled successful batch.
+      db.prepare(`INSERT INTO execution_work_events(task_id,project,team,area,assignee,actor,kind,created_at)
+        SELECT id,project,team,area,claimed_by,'human:local-ui','approved_plan_changed',? FROM tasks
+        WHERE id=? AND claimed_by IS NOT NULL AND state IN ('claimed','working','blocked')`).run(now(), taskId);
+    }
+    return getApprovedPlan(scope);
+  }).immediate();
+}
+
+export function reconcilePlanTaskAsLocalOperator(raw: unknown) {
+  const s = planReadInput.extend({ task_id: z.number().int().positive(), expected_approval_id: z.number().int().positive(),
+    reason: z.string().min(1).max(1000).refine(v => !!v.trim() && !v.includes("\0")), confirmed_effects_reviewed: z.literal(true) }).strict().parse(raw);
+  return getDb().transaction(() => {
+    const current = currentApprovedPlan(s), task = getTaskRow(s.task_id);
+    const gate = getDb().prepare("SELECT approval_id FROM approved_plan_tasks WHERE task_id=?").get(s.task_id) as { approval_id: number } | undefined;
+    if (!current || current.id !== s.expected_approval_id || gate?.approval_id !== current.id || task.project !== s.project || task.team !== s.team)
+      throw new BusError("INVALID_INPUT", "PLAN_APPROVAL_STALE: exact plan and task scope required.");
+    if (getDb().prepare("SELECT 1 FROM execution_attempts WHERE task_id=? AND state IN ('running','needs_reconciliation')").get(s.task_id))
+      throw new BusError("ATTEMPT_UNCERTAIN", "Inspect and reconcile unresolved task attempts first.");
+    getDb().prepare("UPDATE approved_plan_tasks SET needs_reconciliation=0,reason=?,reconciled_at=? WHERE task_id=? AND needs_reconciliation=1")
+      .run(s.reason, now(), s.task_id);
+    return getApprovedPlan({ project: s.project, team: s.team, repo_id: s.repo_id });
+  }).immediate();
+}
+
+// Invoke inside the accepting write transaction. Effects reconciliation alone is not new-plan success.
+function assertApprovedPlanAcceptance(taskId: number): void {
+  const db = getDb(), task = getTaskRow(taskId);
+  const gate = db.prepare(`SELECT p.approval_id,p.needs_reconciliation,a.project,a.team FROM approved_plan_tasks p
+    JOIN approved_plan_revisions a ON a.id=p.approval_id WHERE p.task_id=?`).get(taskId) as
+    { approval_id: number; needs_reconciliation: number; project: string; team: string } | undefined;
+  if (!gate) return;
+  if (gate.needs_reconciliation || task.project !== gate.project || (task.team ?? "") !== gate.team)
+    throw new BusError("ATTEMPT_UNCERTAIN", "PLAN_RECONCILIATION_REQUIRED: reconcile the exact approved-plan task before accepting its work.");
+  const latest = db.prepare(`SELECT a.state,p.approval_id FROM execution_attempts a
+    LEFT JOIN approved_plan_attempts p ON p.attempt_id=a.id
+    WHERE a.task_id=? AND a.project IS ? AND a.team IS ? AND a.area IS ? AND a.agent IS ? ORDER BY a.id DESC LIMIT 1`)
+    .get(taskId, task.project, task.team, task.area, task.claimed_by) as { state: string; approval_id: number | null } | undefined;
+  if (!latest || latest.state !== "succeeded" || latest.approval_id !== gate.approval_id ||
+      db.prepare("SELECT 1 FROM execution_attempts WHERE task_id=? AND state IN ('running','needs_reconciliation')").get(taskId) ||
+      db.prepare(`SELECT 1 FROM execution_work_events WHERE task_id=? AND project IS ? AND team IS ? AND area IS ?
+        AND state IN ('queued','claimed','needs_reconciliation') AND (assignee IS ? OR assignee='')`)
+        .get(taskId, task.project, task.team, task.area, task.claimed_by))
+    throw new BusError("ATTEMPT_NOT_READY", "ATTEMPT_NOT_READY: acceptance requires successful current-holder work bound to the current plan approval and no unresolved or queued work.");
+}
+
 export const MAX_INBOX_WAIT_S = 110;
 const ACTIVE_ASK_CYCLE_WINDOW_MS = MAX_ASK_TIMEOUT_S * 1000;
 
@@ -56,6 +212,7 @@ export interface Agent {
 }
 
 export interface Message {
+  work?: MessageWork;
   id: number;
   from_agent: string;
   to_agent: string;
@@ -76,7 +233,8 @@ export interface Message {
   priority: MessagePriority;
 }
 
-export interface MessagePreview extends Omit<Message, "content"> {
+export interface MessagePreview extends Omit<Message, "content" | "work"> {
+  work_preview?: MessageWorkPreview;
   content_preview: string;
   content_length: number;
   truncated: boolean;
@@ -107,6 +265,7 @@ interface AgentRow {
 }
 
 interface MessageRow {
+  work_json: string | null;
   id: number;
   from_agent: string;
   to_agent: string;
@@ -148,7 +307,9 @@ function toAgent(row: AgentRow): Agent {
 }
 
 function toMessage(row: MessageRow): Message {
+  const work = readStoredMessageWork(row.work_json);
   return {
+    ...(work ? { work } : {}),
     id: row.id,
     from_agent: row.from_agent,
     to_agent: row.to_agent,
@@ -182,9 +343,10 @@ function previewContent(content: string, previewChars: number): { content_previe
 
 function toMessagePreview(row: MessageRow, previewChars = 300): MessagePreview {
   const message = toMessage(row);
-  const { content, ...withoutContent } = message;
+  const { content, work, ...withoutContent } = message;
   return {
     ...withoutContent,
+    ...(work ? { work_preview: previewMessageWork(work) } : {}),
     ...previewContent(content, Math.min(Math.max(previewChars, 0), 4000)),
   };
 }
@@ -694,6 +856,7 @@ function inspectAgents(opts: WaitForAgentsOptions): WaitForAgentsResult {
 }
 
 export interface SendOptions {
+  work?: MessageWorkInput;
   from: string;
   to: string;
   content: string;
@@ -710,6 +873,7 @@ function insertMessage(
   senderProject: string | null,
   senderArea: string | null,
   senderTeam: string | null,
+  work?: MessageWork,
 ): Message {
   validatePriority(opts.priority);
   const db = getDb();
@@ -718,8 +882,8 @@ function insertMessage(
   const info = db
     .prepare(
       `INSERT INTO messages
-         (from_agent, to_agent, kind, content, reply_to, status, created_at, thread_id, channel, project, area, team, priority)
-       VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)`,
+         (from_agent, to_agent, kind, content, reply_to, status, created_at, thread_id, channel, project, area, team, priority, work_json)
+       VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       opts.from,
@@ -734,13 +898,14 @@ function insertMessage(
       senderArea,
       senderTeam,
       priority,
+      work ? JSON.stringify(work) : null,
     );
 
   const row = db
     .prepare("SELECT * FROM messages WHERE id = ?")
     .get(info.lastInsertRowid as number) as MessageRow;
   const message = toMessage(row);
-  runLocalHook("message.created", message);
+  if (!work) runLocalHook("message.created", message);
   return message;
 }
 
@@ -750,11 +915,42 @@ export function send(opts: SendOptions): Message {
   if (typeof opts.content !== "string") {
     throw new BusError("INVALID_INPUT", "content must be a string");
   }
-  const sender = requireAgent(opts.from);
-  requireAgent(opts.to);
-  heartbeat(opts.from);
-  const threadId = opts.thread_id ?? inferTaskThreadId(opts.content, opts.from, opts.to) ?? newThreadId();
-  return insertMessage({ ...opts, thread_id: threadId }, threadId, sender.project, sender.area, sender.team);
+  const work = opts.work === undefined ? undefined : parseProjectInput(messageWorkSchema, opts.work);
+  const write = () => {
+    const sender = requireAgent(opts.from), recipient = requireAgent(opts.to);
+    let threadId = opts.thread_id;
+    if (work && threadId !== undefined && (typeof threadId !== "string" || !threadId.trim()))
+      throw new BusError("INVALID_INPUT", "Structured work requires a nonblank thread ID when supplied");
+    if (work?.task_id || work?.goal_id) {
+      const exact = (other: Pick<Agent, "project" | "team" | "area">) =>
+        other.project === sender.project && other.team === sender.team && other.area === sender.area;
+      if (!sender.project || !exact(recipient) || [sender.project,sender.team,sender.area].includes("*"))
+        throw new BusError("INVALID_INPUT", "Linked work requires an exact shared project, team and area");
+      if (work.task_id) {
+        const task = getDb().prepare("SELECT project,team,area,thread_id FROM tasks WHERE id=?").get(work.task_id) as Pick<TaskRow,"project"|"team"|"area"|"thread_id"> | undefined;
+        if (!task || !task.thread_id?.trim() || !exact(task) || (threadId !== undefined && threadId !== task.thread_id))
+          throw new BusError("INVALID_INPUT", "Task reference must match this scope and thread");
+        threadId = task.thread_id;
+      }
+      if (work.goal_id && !goalExists({ project: sender.project, team: sender.team ?? undefined, repo_id: work.repo_id, goal_id: work.goal_id }))
+        throw new BusError("INVALID_INPUT", "Goal reference must match this project, team and repository");
+      if (threadId) {
+        const bindings = [threadId, sender.project, sender.area, sender.team];
+        // An unassigned task can own a thread before its first message.
+        if (getDb().prepare(`SELECT 1 FROM tasks WHERE thread_id=? AND NOT(project IS ? AND area IS ? AND team IS ?)
+          UNION ALL SELECT 1 FROM messages WHERE thread_id=? AND NOT(project IS ? AND area IS ? AND team IS ?) LIMIT 1`)
+          .get(...bindings, ...bindings)) throw new BusError("INVALID_INPUT", "Linked work thread must match its scope");
+      }
+    }
+    heartbeat(opts.from);
+    threadId ??= (!work ? inferTaskThreadId(opts.content, opts.from, opts.to) : null) ?? newThreadId();
+    return insertMessage(opts, threadId, sender.project, sender.area, sender.team, work);
+  };
+  if (!work) return write();
+  const message = getDb().transaction(write).immediate();
+  // Hooks may open another SQLite connection. Notify only after the structured send commits.
+  runLocalHook("message.created", message);
+  return message;
 }
 
 function inferTaskThreadId(content: string, from: string, to: string): string | null {
@@ -796,13 +992,44 @@ export interface InboxPreviewOptions {
   preview_chars?: number;
 }
 
+// Never infer wake context from sender-provided body text or from thread ID alone.
+function localWakeContext(agent: Pick<Agent, "name" | "project" | "team" | "area">, msg: Message) {
+  const scope = { project: agent.project, team: agent.team, area: agent.area };
+  const authority = "context_only" as const;
+  if (JSON.stringify(scope).length > 1024) return { authority, status: "scope_too_large" as const };
+  const base = { authority, scope, as_of: now() };
+  const none = { ...base, status: "no_linked_task" as const };
+  if (!agent.project || msg.to_agent !== agent.name || msg.project !== agent.project ||
+      msg.team !== agent.team || msg.area !== agent.area) return none;
+  const rows = getDb().prepare(`SELECT id,substr(title,1,120) AS title_preview,state,claimed_by,pending_assignee,requested_by
+    FROM tasks WHERE thread_id=? AND project=? AND team IS ? AND area IS ? LIMIT 2`)
+    .all(msg.thread_id, agent.project, agent.team, agent.area) as
+    (Pick<TaskRow,"id"|"state"|"claimed_by"|"pending_assignee"|"requested_by"> & { title_preview:string })[];
+  if (rows.length !== 1) return none;
+  const t = rows[0]!;
+  const participants = [t.claimed_by, t.pending_assignee, t.requested_by];
+  if (!participants.includes(agent.name) || !participants.includes(msg.from_agent)) return none;
+  const execution=workAttemptWakeHint(t,scope,(q,args)=>getDb().prepare(q).all(...args) as Record<string,unknown>[],base.as_of);
+  const unresolved = unresolvedTaskQuestions([t.id], 4);
+  const packet = { ...base, status: "task" as const, task: { id: t.id, title_preview: t.title_preview, state: t.state,
+    recipient_role: t.claimed_by === agent.name ? "holder" : t.pending_assignee === agent.name ? "proposed_assignee" : "requester",
+    lookup: { task_id: t.id } }, blocked_by_owner_question: unresolved.length > 0,
+    questions: unresolved.slice(0, 3).filter(q => q.visible).map(questionLookup),
+    questions_omitted: unresolved.length > 3 || unresolved.some(q => !q.visible), ...(execution ? {execution} : {}) };
+  if (JSON.stringify(packet).length > 4096) return { ...packet, questions: [], questions_omitted: true };
+  return packet;
+}
+
 /** Native host delivery is opt-in; legacy inbox/ack semantics stay unchanged. */
-export async function wakeInbox(opts: Pick<InboxOptions, "agent" | "project" | "team" | "since_id" | "wait_s">, signal: AbortSignal) {
+export async function wakeInbox(opts: Pick<InboxOptions, "agent" | "project" | "team" | "since_id" | "wait_s"> & { binding_generation?: number }, signal: AbortSignal) {
   validateName(opts.agent);
   validateProject(opts.project);
   if (opts.team !== undefined && opts.team !== TEAM_WILDCARD) validateTeam(opts.team);
   if (opts.wait_s !== undefined && (!Number.isFinite(opts.wait_s) || opts.wait_s < 0)) throw new BusError("INVALID_INPUT", "Invalid wait_s");
   if (opts.since_id !== undefined && (!Number.isSafeInteger(opts.since_id) || opts.since_id < 0)) throw new BusError("INVALID_INPUT", "Invalid cursor");
+  if (opts.binding_generation !== undefined && (!Number.isSafeInteger(opts.binding_generation) || opts.binding_generation < 1))
+    throw new BusError("INVALID_INPUT", "Invalid native wake binding generation");
+  const expectedGeneration = opts.binding_generation ?? wakeBinding(opts.agent).binding_generation;
   const db = getDb();
   const deadline = now() + Math.min(opts.wait_s ?? 110, MAX_INBOX_WAIT_S) * 1000;
   try {
@@ -810,36 +1037,156 @@ export async function wakeInbox(opts: Pick<InboxOptions, "agent" | "project" | "
       signal.throwIfAborted();
       const result = db.transaction(() => {
         const agent = requireAgent(opts.agent);
+        const generation = nativeWakeBinding(opts.agent, true);
+        if (generation !== expectedGeneration) throw new BusError("INVALID_INPUT", "Native wake binding changed; restart the listener");
         heartbeat(opts.agent);
         if (agent.paused) return { messages: [], paused: true };
         // Always replay unacknowledged older IDs: priority ordering and expired
         // leases mean a high-water cursor cannot safely exclude older work.
         const message = readInbox({ ...opts, since_id: 0, limit: 1, claim_s: 300 })[0];
-        if (!message) return { messages: [] };
+        if (!message) {
+          if (now() < deadline) markAgentListening(opts.agent, deadline);
+          return { messages: [] };
+        }
         const token = randomUUID();
-        db.prepare(`INSERT INTO wake_receipts(message_id, token) VALUES (?, ?)
-          ON CONFLICT(message_id) DO UPDATE SET token = excluded.token`).run(message.id, token);
+        db.prepare(`INSERT INTO wake_receipts(message_id, token, binding_agent, binding_generation) VALUES (?, ?, ?, ?)
+          ON CONFLICT(message_id) DO UPDATE SET token = excluded.token,
+            binding_agent = excluded.binding_agent, binding_generation = excluded.binding_generation`)
+          .run(message.id, token, opts.agent, generation);
         const receipt = db.prepare("SELECT reply_id FROM wake_receipts WHERE message_id = ?").get(message.id) as { reply_id: number | null };
-        return { messages: [{ ...message, claim_token: token, claim_deadline: message.claim_deadline!, wake_handled: receipt.reply_id !== null }] };
+        return { messages: [{ ...message, claim_token: token, claim_deadline: message.claim_deadline!, wake_handled: receipt.reply_id !== null,
+          wake_context: localWakeContext(agent, message) }] };
       }).immediate();
       if (result.messages.length || result.paused || now() >= deadline) return result;
-      markAgentListening(opts.agent, deadline);
       await abortableDelay(Math.min(POLL_INTERVAL_MS, Math.max(1, deadline - now())), undefined, { signal });
     }
   } finally {
-    db.prepare("UPDATE agents SET listening_until = NULL WHERE name = ?").run(opts.agent);
+    db.prepare(`UPDATE agents SET listening_until = NULL WHERE name = ? AND EXISTS (
+      SELECT 1 FROM wake_agent_bindings WHERE agent = ? AND generation = ?)`).run(opts.agent, opts.agent, expectedGeneration);
   }
+}
+
+export function wakeBinding(agent: string): { binding_generation: number } {
+  validateName(agent);
+  requireAgent(agent);
+  return { binding_generation: nativeWakeBinding(agent, true) };
+}
+
+function nativeWakeBinding(agent: string, allowPaused = false): number {
+  const binding = getDb().prepare(`SELECT b.generation FROM wake_agent_bindings b JOIN agents a ON a.name=b.agent
+    WHERE a.name=? AND (a.paused=0 OR ?=1) AND a.removed_at IS NULL`).get(agent, Number(allowPaused)) as { generation: number } | undefined;
+  if (!binding || !Number.isSafeInteger(binding.generation) || binding.generation < 1)
+    throw new BusError("INVALID_INPUT", "Native wake binding is unavailable");
+  return binding.generation;
 }
 
 function requireWakeReceipt(agent: string, id: number, token: string) {
   validateName(agent);
   requireAgent(agent);
   const row = getMessageRow(id);
-  const receipt = getDb().prepare("SELECT token, reply_id FROM wake_receipts WHERE message_id = ?")
-    .get(id) as { token: string; reply_id: number | null } | undefined;
+  const receipt = getDb().prepare("SELECT token, reply_id, binding_agent, binding_generation FROM wake_receipts WHERE message_id = ?")
+    .get(id) as { token: string; reply_id: number | null; binding_agent: string | null; binding_generation: number | null } | undefined;
   if (row.to_agent !== agent || !receipt || receipt.token !== token) throw new BusError("INVALID_INPUT", "Invalid wake receipt");
+  if (receipt.binding_agent !== agent || receipt.binding_generation !== nativeWakeBinding(agent))
+    throw new BusError("INVALID_INPUT", "Native wake receipt binding is stale; claim the delivery again");
   if (row.status === "pending" && (row.claimed_by !== agent || (row.claim_deadline ?? 0) <= now())) throw new BusError("INVALID_INPUT", "Wake lease expired");
   return { row, receipt };
+}
+
+interface ReceiverCheckRow {
+  id: number; message_id: number; reply_id: number | null; by_agent: string; agent: string;
+  project: string; team: string | null; area: string | null;
+  requester_generation: number; target_generation: number; request_id: string;
+  receiving_mode: ReceiverCheck["requested_receiving_mode"]; ttl_s: number; expected_hash: string;
+  started_at: number; expires_at: number; replied_at: number | null; acknowledged_at: number | null;
+  reply_matched: number | null;
+}
+
+function receiverCheckView(row: ReceiverCheckRow, at: number): ReceiverCheck {
+  const binding_current = !!getDb().prepare(`SELECT 1 FROM wake_agent_bindings b JOIN agents a ON a.name=b.agent
+    WHERE a.name=? AND b.generation=? AND a.project=? AND a.team IS ? AND a.area IS ?
+      AND a.paused=0 AND a.removed_at IS NULL AND length(trim(a.session_id))>0`)
+    .get(row.agent, row.target_generation, row.project, row.team, row.area);
+  let state: ReceiverCheck["state"], reason: ReceiverCheck["reason"] = null;
+  if (!binding_current) { state = "stale"; reason = "binding_changed"; }
+  else if (row.reply_matched === 0) { state = "failed"; reason = "reply_mismatch"; }
+  else if (row.reply_matched === 1 && row.replied_at !== null && row.acknowledged_at !== null &&
+    row.replied_at <= row.expires_at && row.acknowledged_at <= row.expires_at) state = "passed";
+  else if (at > row.expires_at) { state = "expired"; reason = "proof_expired"; }
+  else state = row.reply_matched === 1 ? "replied" : "queued";
+  return { check_id: row.id, message_id: row.message_id, reply_id: row.reply_id, by_agent: row.by_agent, agent: row.agent,
+    project: row.project, team: row.team, area: row.area, requested_receiving_mode: row.receiving_mode,
+    proof_kind: "native_reply_and_ack", started_at: row.started_at, expires_at: row.expires_at,
+    replied_at: row.replied_at, acknowledged_at: row.acknowledged_at, state, binding_current, reason };
+}
+
+export function receiverCheckGet(input: unknown): ReceiverCheck {
+  const s = parseProjectInput(ReceiverCheckGet, input), db = getDb();
+  return db.transaction(() => {
+    const row = db.prepare("SELECT * FROM receiver_checks WHERE id=? AND project=? AND team IS ? AND area IS ?")
+      .get(s.check_id, s.project, s.team ?? null, s.area ?? null) as ReceiverCheckRow | undefined;
+    if (!row) throw new BusError("INVALID_INPUT", "No receiver check in the exact scope");
+    return receiverCheckView(row, now());
+  })();
+}
+
+export function receiverCheckStart(input: unknown): ReceiverCheck {
+  return receiverCheckStartInternal(parseProjectInput(ReceiverCheckStart, input));
+}
+
+export function receiverCheckOperatorForm(input: unknown) {
+  const s=parseProjectInput(ReceiverCheckOperatorForm,input);
+  return getDb().transaction(()=>{
+    const target=requireAgent(s.agent);
+    if(target.paused || target.project!==s.project || target.team!==(s.team??null) || target.area!==(s.area??null) || !target.session_id?.trim())
+      throw new BusError("INVALID_INPUT","Select an active exact-scope target with a registered session");
+    return {...s,target_generation:nativeWakeBinding(s.agent),request_id:randomUUID()};
+  })();
+}
+
+// Local operator action only. No authenticated-human claim and no agent impersonation.
+export function receiverCheckStartAsOperator(input: unknown): ReceiverCheck {
+  const {target_generation,...s}=parseProjectInput(ReceiverCheckOperatorStart,input);
+  return receiverCheckStartInternal({...s,by_agent:LOCAL_RECEIVER_OPERATOR},target_generation);
+}
+
+function receiverCheckStartInternal(s:ReturnType<typeof ReceiverCheckStart.parse>,operatorGeneration?:number):ReceiverCheck {
+  const db=getDb(),operator=operatorGeneration!==undefined;
+  return db.transaction(() => {
+    const matches = (a: Agent) => !a.paused && a.project === s.project && a.team === (s.team ?? null) && a.area === (s.area ?? null);
+    if (!operator && !matches(requireAgent(s.by_agent))) throw new BusError("INVALID_INPUT", "Receiver check requires an active exact-scope requester");
+    const requesterGeneration = operator?0:nativeWakeBinding(s.by_agent), at = now();
+    const old = db.prepare("SELECT * FROM receiver_checks WHERE by_agent=? AND requester_generation=? AND request_id=?")
+      .get(s.by_agent, requesterGeneration, s.request_id) as ReceiverCheckRow | undefined;
+    if (old) {
+      if (old.agent !== s.agent || old.project !== s.project || old.team !== (s.team ?? null) || old.area !== (s.area ?? null) ||
+          old.receiving_mode !== s.receiving_mode || old.ttl_s !== s.ttl_s || (operator && old.target_generation!==operatorGeneration))
+        throw new BusError("INVALID_INPUT", "Receiver check request ID already used for different input");
+      return receiverCheckView(old, at);
+    }
+    const target = requireAgent(s.agent);
+    if (!matches(target) || !target.session_id?.trim())
+      throw new BusError("INVALID_INPUT", "Receiver check requires an active exact-scope target session");
+    const targetGeneration = nativeWakeBinding(s.agent);
+    if (operator && targetGeneration!==operatorGeneration)
+      throw new BusError("INVALID_INPUT","Target binding changed; reopen the diagnostic before starting a new check");
+    if (db.prepare(`SELECT 1 FROM receiver_checks WHERE agent=? AND target_generation=? AND expires_at>=?
+      AND acknowledged_at IS NULL AND (reply_matched IS NULL OR reply_matched=1) LIMIT 1`).get(s.agent, targetGeneration, at))
+      throw new BusError("INVALID_INPUT", "An outstanding receiver check already exists for this binding");
+    const expected = "AGENT_BUS_CHECK_" + randomUUID();
+    const content = `${operator?"Requested by the Local operator (not an authenticated human identity). ":""}Receiving path check. Reply with exactly this response and nothing else: ${expected}\nDo not edit files, run commands, or call external services.`;
+    if(operator) db.prepare("INSERT OR IGNORE INTO agents(name,registered_at,last_seen,paused,removed_at,role) VALUES(?,?,?,1,?,'local_operator')")
+      .run(LOCAL_RECEIVER_OPERATOR,at,at,at);
+    // Diagnostics enqueue only; they do not invoke external message hooks.
+    const message = db.prepare(`INSERT INTO messages(from_agent,to_agent,kind,content,status,created_at,thread_id,project,area,team)
+      VALUES(?,?,'msg',?,'pending',?,?,?,?,?)`).run(s.by_agent, s.agent, content, at, newThreadId(), s.project, s.area ?? null, s.team ?? null);
+    const created = db.prepare(`INSERT INTO receiver_checks(message_id,by_agent,agent,project,team,area,requester_generation,
+      target_generation,request_id,receiving_mode,ttl_s,expected_hash,started_at,expires_at)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(Number(message.lastInsertRowid), s.by_agent, s.agent, s.project, s.team ?? null, s.area ?? null,
+      requesterGeneration, targetGeneration, s.request_id, s.receiving_mode, s.ttl_s,
+      createHash("sha256").update(expected).digest("hex"), at, at + s.ttl_s * 1000);
+    return receiverCheckView(db.prepare("SELECT * FROM receiver_checks WHERE id=?").get(created.lastInsertRowid) as ReceiverCheckRow, at);
+  }).immediate();
 }
 
 export function wakeReply(opts: { agent: string; message_id: number; claim_token: string; message: string }): Message {
@@ -853,6 +1200,9 @@ export function wakeReply(opts: { agent: string; message_id: number; claim_token
       row.thread_id ?? newThreadId(), agent.project, agent.area, agent.team);
     getDb().prepare("UPDATE wake_receipts SET reply_id = ? WHERE message_id = ?").run(result.id, row.id);
     getDb().prepare("UPDATE messages SET replied_at = ? WHERE id = ?").run(now(), row.id);
+    getDb().prepare(`UPDATE receiver_checks SET reply_id=?,replied_at=?,reply_matched=(expected_hash=?)
+      WHERE message_id=? AND agent=? AND target_generation=? AND reply_id IS NULL`)
+      .run(result.id, now(), createHash("sha256").update(opts.message).digest("hex"), row.id, opts.agent, receipt.binding_generation);
     heartbeat(opts.agent);
     return result;
   }).immediate();
@@ -864,6 +1214,9 @@ export function wakeAck(opts: { agent: string; message_id: number; claim_token: 
     if (receipt.reply_id === null) throw new BusError("INVALID_INPUT", "Handle and reply before acknowledgement");
     if (row.status === "pending") getDb().prepare(`UPDATE messages SET status = ?, delivered_at = ?,
       claim_deadline = NULL, claimed_by = NULL WHERE id = ?`).run(row.kind === "ask" ? "answered" : "delivered", now(), row.id);
+    getDb().prepare(`UPDATE receiver_checks SET acknowledged_at=? WHERE message_id=? AND agent=? AND target_generation=?
+      AND reply_id=? AND replied_at IS NOT NULL AND acknowledged_at IS NULL`)
+      .run(now(), row.id, opts.agent, receipt.binding_generation, receipt.reply_id);
     heartbeat(opts.agent);
     return toMessage(getMessageRow(row.id));
   }).immediate();
@@ -1039,6 +1392,7 @@ function readInboxPreviews(opts: InboxPreviewOptions): MessagePreview[] {
 
 export interface GetMessageOptions {
   message_id: number;
+  exact_scope?: boolean;
   preview_chars?: number;
   include_content?: boolean;
   project?: string;
@@ -1053,7 +1407,11 @@ export interface GetMessageResult {
 }
 
 export function getMessage(opts: GetMessageOptions): GetMessageResult {
-  const row = getMessageRow(opts.message_id);
+  if (opts.exact_scope && (!opts.project || [opts.project,opts.team,opts.area].includes("*")))
+    throw new BusError("INVALID_INPUT","Exact message lookup requires a concrete project and no wildcard scope");
+  const row = opts.exact_scope ? getDb().prepare("SELECT * FROM messages WHERE id=? AND project=? AND team IS ? AND area IS ?")
+    .get(opts.message_id,opts.project,opts.team ?? null,opts.area ?? null) as MessageRow | undefined : getMessageRow(opts.message_id);
+  if (!row) throw new BusError("MESSAGE_NOT_FOUND","No message in the requested scope");
   assertMessageInScope(row, {
     project: opts.project,
     area: opts.area,
@@ -1144,12 +1502,19 @@ export interface InboxStatusOptions {
   limit?: number;
 }
 
+type StatusMessage = Omit<Message, "work"> & { work_preview?: MessageWorkPreview };
+
+function toStatusMessage(row: MessageRow): StatusMessage {
+  const { work, ...message } = toMessage(row);
+  return work ? { ...message, work_preview: previewMessageWork(work) } : message;
+}
+
 export interface InboxStatus {
   agent: string;
-  unread: Message[];
-  in_flight: Message[];
-  delivered_recent: Message[];
-  last_message: Message | null;
+  unread: StatusMessage[];
+  in_flight: StatusMessage[];
+  delivered_recent: StatusMessage[];
+  last_message: StatusMessage | null;
   next_claim_deadline: number | null;
   summary: string;
 }
@@ -1241,10 +1606,10 @@ export function inboxStatus(opts: InboxStatusOptions): InboxStatus {
           : "no messages for this agent";
   return {
     agent: opts.agent,
-    unread: unread.map(toMessage),
-    in_flight: inFlight.map(toMessage),
-    delivered_recent: delivered.reverse().map(toMessage),
-    last_message: last ? toMessage(last) : null,
+    unread: unread.map(toStatusMessage),
+    in_flight: inFlight.map(toStatusMessage),
+    delivered_recent: delivered.reverse().map(toStatusMessage),
+    last_message: last ? toStatusMessage(last) : null,
     next_claim_deadline: nextClaim,
     summary,
   };
@@ -2591,18 +2956,76 @@ export function createTask(opts: CreateTaskOptions): Task {
   return task;
 }
 
+function withWorkAttemptErrors<T>(op: () => T): T {
+  try { return op(); } catch (error) {
+    if (error instanceof WorkAttemptError) throw new BusError(error.code, error.message);
+    if (error instanceof ZodError) throw new BusError("INVALID_INPUT", "Invalid work attempt input");
+    throw error;
+  }
+}
+
+export function listWorkAttempts(input: unknown) {
+  const db = getDb();
+  return withWorkAttemptErrors(() => db.transaction(() => {
+    const at=now(),result=readWorkAttempts(input,(sql, binds) => db.prepare(sql).all(...binds) as Record<string, unknown>[],at);
+    const guard=taskEditGuard(getTaskRow(result.task_id),at);
+    const task = getTaskRow(result.task_id);
+    const plan = db.prepare("SELECT p.approval_id,p.needs_reconciliation,a.project,a.team,a.approval_json FROM approved_plan_tasks p JOIN approved_plan_revisions a ON a.id=p.approval_id WHERE p.task_id=?")
+      .get(result.task_id) as { approval_id: number; needs_reconciliation: number; project: string; team: string; approval_json: string } | undefined;
+    const approved = plan && plan.project === task.project && plan.team === (task.team ?? "") ? planApprovalSchema.parse(JSON.parse(plan.approval_json)) : null;
+    const approved_plan = plan ? approved ? { approval_id: plan.approval_id, needs_reconciliation: plan.needs_reconciliation === 1,
+      plan: approved.plan, approved_at: approved.approved_at } : { unavailable: true, needs_reconciliation: true } : null;
+    return {...result,...(guard?{edit_guard:guard}:{}),...(approved_plan?{approved_plan}:{})};
+  })());
+}
+
+export function changeWorkAttempt(input: unknown) {
+  return changeWorkAttemptInternal(input);
+}
+function changeWorkAttemptInternal(input: unknown) {
+  const db = getDb();
+  return withWorkAttemptErrors(() => db.transaction(() => {
+    const operation = input as { action?: unknown; attempt_id?: unknown; task_id?: unknown; plan_revision?: unknown; plan_approval_id?: unknown } | null;
+    const planGate = operation && typeof operation.task_id === "number" ? db.prepare(
+      "SELECT p.approval_id,p.needs_reconciliation,a.approval_json,a.project,a.team FROM approved_plan_tasks p JOIN approved_plan_revisions a ON a.id=p.approval_id WHERE p.task_id=?")
+      .get(operation.task_id) as { approval_id: number; needs_reconciliation: number; approval_json: string; project: string; team: string } | undefined : undefined;
+    if (planGate && operation && ["start", "renew", "finish"].includes(String(operation.action))) {
+      const task = getTaskRow(operation.task_id as number);
+      if (planGate.needs_reconciliation || task.project !== planGate.project || (task.team ?? "") !== planGate.team)
+        throw new BusError("ATTEMPT_UNCERTAIN", "PLAN_RECONCILIATION_REQUIRED: the operator must reconcile this task's approved-plan change.");
+      const plan = planApprovalSchema.parse(JSON.parse(planGate.approval_json));
+      if (operation.action === "start" && (operation.plan_revision !== plan.plan.version || operation.plan_approval_id !== planGate.approval_id))
+        throw new BusError("INVALID_INPUT", "PLAN_APPROVAL_STALE: start with the exact current approval ID and plan revision after reading them.");
+      if (operation.action !== "start" && !db.prepare("SELECT 1 FROM approved_plan_attempts WHERE attempt_id=? AND approval_id=?")
+        .get(operation.attempt_id as number, planGate.approval_id))
+        throw new BusError("ATTEMPT_STALE", "PLAN_APPROVAL_STALE: this attempt belongs to a previous plan approval.");
+    }
+    const at=now(),result=updateWorkAttempt(input,
+    (sql, binds) => db.prepare(sql).all(...binds) as Record<string, unknown>[],
+    (sql, binds) => db.prepare(sql).run(...binds), at, randomUUID,
+    raw => createHash("sha256").update(raw).digest("hex"),attemptEditGuard);
+    if (operation?.action === "start" && planGate && result.attempt)
+      db.prepare("INSERT INTO approved_plan_attempts(attempt_id,approval_id) VALUES(?,?)").run(result.attempt.id, planGate.approval_id);
+    // The core has already validated the task scope, even for transfer reconciliation.
+    const id=(input as {task_id:number}).task_id,guard=taskEditGuard(getTaskRow(id),at);
+    return {...result,...(guard?{edit_guard:guard}:{})};
+  }).immediate());
+}
+
 export interface ClaimTaskOptions {
   agent: string;
   task_id: number;
   allow_conflicts?: boolean;
+  edit_reservation?: EditReservationRef;
 }
 
-export function claimTask(opts: ClaimTaskOptions): Task {
+export function claimTask(opts: ClaimTaskOptions): Task & {edit_guard?:TaskEditGuard} {
+  const db = getDb();
+  const task=db.transaction(()=>{
   validateName(opts.agent);
   const agent = requireAgent(opts.agent);
   heartbeat(opts.agent);
 
-  const db = getDb();
   const row = getTaskRow(opts.task_id);
   if (row.required_capability !== null && !agent.capabilities.includes(row.required_capability)) {
     throw new BusError(
@@ -2631,6 +3054,9 @@ export function claimTask(opts: ClaimTaskOptions): Task {
     assertNoScopeConflicts(rowScope, row.project, row.area, opts.task_id, row.team);
   }
   const ts = now();
+  if(row.state!=="open" || row.claimed_by!==null)
+    throw new BusError("TASK_NOT_CLAIMABLE",`task ${opts.task_id} is in state '${row.state}'${row.claimed_by ? `, held by '${row.claimed_by}'` : ""}`);
+  bindTaskEdits(row,opts.agent,opts.edit_reservation,ts,false);
   const info = db
     .prepare(
       `UPDATE tasks
@@ -2650,15 +3076,10 @@ export function claimTask(opts: ClaimTaskOptions): Task {
     );
   }
 
-  const task = toTask(getTaskRow(opts.task_id));
-  if (task.requested_by !== opts.agent) {
-    send({
-      from: opts.agent,
-      to: task.requested_by,
-      content: `claimed task #${task.id}: ${task.title}`,
-      thread_id: task.thread_id,
-    });
-  }
+  const claimed=getTaskRow(opts.task_id),guard=bindTaskEdits(claimed,opts.agent,opts.edit_reservation,ts);
+  return {...toTask(claimed),...(guard?{edit_guard:guard}:{})};
+  }).immediate();
+  notifyTaskRequester(task, opts.agent, `claimed task #${task.id}: ${task.title}`);
   runLocalHook("task.claimed", task);
   return task;
 }
@@ -2717,6 +3138,15 @@ export function updateTask(opts: UpdateTaskOptions): Task {
   const ts = now();
   const sets: string[] = ["updated_at = ?"];
   const params: unknown[] = [ts];
+  const editsVerdict = opts.review_state !== undefined || opts.manager_reviewed !== undefined ||
+    opts.reviewed_by !== undefined || opts.review_notes !== undefined;
+  const editsPolicy = opts.review_required !== undefined || opts.independent_review !== undefined;
+  for (const value of [opts.review_required, opts.independent_review, opts.manager_reviewed]) {
+    if (value !== undefined && typeof value !== "boolean") throw new BusError("INVALID_INPUT", "Review flags must be boolean.");
+  }
+  const reviewRequired = opts.review_required ?? (row.review_required === 1);
+  const independent = opts.independent_review ?? (row.independent_review === 1);
+  const raisesIndependence = independent && row.independent_review !== 1;
 
   if (opts.state !== undefined) {
     const allowed = ALLOWED_TRANSITIONS[row.state];
@@ -2736,9 +3166,6 @@ export function updateTask(opts: UpdateTaskOptions): Task {
       sets.push("claimed_by = NULL", "pending_assignee = NULL", "claimed_at = NULL", "phase = NULL");
     }
     if (TERMINAL_TASK_STATES.includes(opts.state)) {
-      if (opts.state === "completed" && row.review_required === 1 && row.review_state !== "approved") {
-        throw new BusError("TASK_REVIEW_REQUIRED", `task ${opts.task_id} requires approved review before completion`);
-      }
       sets.push("finished_at = ?");
       params.push(ts);
     }
@@ -2847,7 +3274,7 @@ export function updateTask(opts: UpdateTaskOptions): Task {
   if (opts.review_required !== undefined) {
     sets.push("review_required = ?");
     params.push(opts.review_required ? 1 : 0);
-    if (opts.review_required && row.review_state === "none" && opts.review_state === undefined) {
+    if (!raisesIndependence && opts.review_required && row.review_state === "none" && opts.review_state === undefined) {
       sets.push("review_state = ?");
       params.push("pending");
     }
@@ -2855,6 +3282,10 @@ export function updateTask(opts: UpdateTaskOptions): Task {
   if (opts.independent_review !== undefined) {
     sets.push("independent_review = ?");
     params.push(opts.independent_review ? 1 : 0);
+    if (raisesIndependence) {
+      sets.push("review_state = ?", "reviewed_by = NULL", "review_notes = NULL", "manager_reviewed = 0");
+      params.push(reviewRequired ? "pending" : "none");
+    }
   }
   if (opts.review_state !== undefined) {
     validateReviewState(opts.review_state);
@@ -2889,7 +3320,53 @@ export function updateTask(opts: UpdateTaskOptions): Task {
   }
 
   params.push(opts.task_id);
-  db.prepare(`UPDATE tasks SET ${sets.join(", ")} WHERE id = ?`).run(...params);
+  const write = () => {
+    if (opts.state === "completed" || opts.review_state === "approved" || opts.manager_reviewed === true)
+      assertApprovedPlanAcceptance(row.id);
+    const enqueue = opts.state === "completed" && memoryMaintenanceEnabled();
+    if (editsPolicy || editsVerdict || opts.state === "completed") {
+      const current = getTaskRow(row.id);
+      if (current.state !== row.state || current.claimed_by !== row.claimed_by || current.requested_by !== row.requested_by ||
+          current.pending_assignee !== row.pending_assignee || current.independent_review !== row.independent_review ||
+          current.reviewed_by !== row.reviewed_by ||
+          current.review_state !== row.review_state || current.review_required !== row.review_required ||
+          current.project !== row.project || current.area !== row.area || current.team !== row.team)
+        throw new BusError("TASK_INVALID_TRANSITION", "Task changed before update; read it again.");
+      if ((editsPolicy || editsVerdict) && opts.agent !== row.requested_by && opts.agent !== row.claimed_by)
+        throw new BusError("TASK_FORBIDDEN", "Only the requester or holder can edit review settings.");
+      if (opts.agent !== row.requested_by && ((row.independent_review === 1 && !independent) || (row.review_required === 1 && !reviewRequired)))
+        throw new BusError("TASK_FORBIDDEN", "Only the requester can relax the task review policy.");
+      if (editsVerdict && (row.independent_review === 1 || independent))
+        throw new BusError("TASK_FORBIDDEN", "Use submit_review for independent review verdicts and attribution.");
+      if ((opts.reviewed_by != null && opts.reviewed_by !== opts.agent) ||
+          (editsVerdict && row.reviewed_by !== null && row.reviewed_by !== opts.agent))
+        throw new BusError("TASK_FORBIDDEN", "Generic review edits cannot be attributed to another agent.");
+      if (opts.state === "completed" && reviewRequired) {
+        if (row.review_state !== "approved" || (opts.review_state !== undefined && opts.review_state !== "approved") || raisesIndependence)
+          throw new BusError("TASK_REVIEW_REQUIRED", "Task requires approved review before completion.");
+        if (independent) {
+          const proof = scopedReviewApproval(row);
+          if (!proof || proof.independent_review !== 1 || proof.reviewer !== row.reviewed_by ||
+              proof.reviewer === row.claimed_by || proof.reviewer === row.pending_assignee)
+            throw new BusError("TASK_REVIEW_REQUIRED", "Task requires a current independent submit_review before completion.");
+        }
+      }
+    }
+    try {
+      db.prepare(`UPDATE tasks SET ${sets.join(", ")} WHERE id = ?`).run(...params);
+      if (enqueue) enqueueMemoryMilestone(row.id, opts.agent, "completed", ts);
+    }
+    catch (err) {
+      if (opts.state === "completed" && err instanceof Error && "code" in err &&
+          err.code === "SQLITE_CONSTRAINT_TRIGGER" && err.message.startsWith("ATTEMPT_NOT_READY:")) {
+        throw new BusError("ATTEMPT_NOT_READY", "ATTEMPT_NOT_READY: inspect work_attempts for this task. Completion requires a successful current-holder attempt and no unresolved or queued work.");
+      }
+      throw err;
+    }
+  };
+  if (opts.state === "completed" || opts.review_state === "approved" || opts.manager_reviewed === true) guardedQuestionWrite(row.id, write);
+  else if (editsPolicy || editsVerdict) db.transaction(write).immediate();
+  else write();
   const task = toTask(getTaskRow(opts.task_id));
   if (opts.state !== undefined && task.requested_by !== opts.agent && ["working", "blocked", "completed", "failed"].includes(opts.state)) {
     notifyTaskRequester(task, opts.agent, `task #${task.id} ${opts.state}: ${task.title}${opts.final_answer ? ` - ${opts.final_answer}` : opts.result ? ` - ${opts.result}` : ""}`);
@@ -3489,7 +3966,15 @@ export interface SubmitReviewOptions {
   notes?: string | null;
 }
 
+// Generic task fields and caller-supplied task events are not review provenance.
+// Only submitReview records or clears a scoped approval; legacy rows start unverified.
+function scopedReviewApproval(row: TaskRow) {
+  return getDb().prepare("SELECT reviewer, independent_review FROM task_review_approvals WHERE task_id=? AND project IS ? AND area IS ? AND team IS ?")
+    .get(row.id, row.project, row.area, row.team) as { reviewer: string; independent_review: number } | undefined;
+}
+
 export function submitReview(opts: SubmitReviewOptions): Task {
+  if (typeof opts.approved !== "boolean") throw new BusError("INVALID_INPUT", "approved must be boolean.");
   validateName(opts.reviewer);
   requireAgent(opts.reviewer);
   heartbeat(opts.reviewer);
@@ -3502,13 +3987,30 @@ export function submitReview(opts: SubmitReviewOptions): Task {
   }
   const ts = now();
   const reviewState: TaskReviewState = opts.approved ? "approved" : "changes_requested";
-  getDb()
-    .prepare(
+  const write = () => {
+    const current = getTaskRow(row.id);
+    if (opts.approved) assertApprovedPlanAcceptance(current.id);
+    if (current.independent_review === 1 && (current.claimed_by === opts.reviewer || current.pending_assignee === opts.reviewer))
+      throw new BusError("REVIEW_SELF_FORBIDDEN", "Independent review requires a different reviewer.");
+    const enqueue = opts.approved && memoryMaintenanceEnabled() && !scopedReviewApproval(current);
+    if (opts.approved) {
+      getDb().prepare(`INSERT INTO task_review_approvals(task_id,reviewer,independent_review,project,area,team)
+        VALUES (?,?,?,?,?,?) ON CONFLICT(task_id) DO UPDATE SET reviewer=excluded.reviewer,
+        independent_review=excluded.independent_review,project=excluded.project,area=excluded.area,team=excluded.team`)
+        .run(current.id, opts.reviewer, current.independent_review, current.project, current.area, current.team);
+    } else {
+      getDb().prepare("DELETE FROM task_review_approvals WHERE task_id=?").run(current.id);
+    }
+    getDb().prepare(
       `UPDATE tasks
          SET review_required = 1, review_state = ?, reviewed_by = ?, review_notes = ?, manager_reviewed = ?, updated_at = ?
        WHERE id = ?`,
     )
     .run(reviewState, opts.reviewer, opts.notes ?? null, opts.approved ? 1 : 0, ts, opts.task_id);
+    if (enqueue) enqueueMemoryMilestone(row.id, opts.reviewer, "review_approved", ts);
+  };
+  if (opts.approved) guardedQuestionWrite(opts.task_id, write);
+  else getDb().transaction(write).immediate();
   const task = toTask(getTaskRow(opts.task_id));
   const recipient = row.claimed_by ?? row.requested_by;
   if (recipient !== opts.reviewer) {
@@ -3668,6 +4170,299 @@ export interface ListTaskEventsOptions {
   limit?: number;
 }
 
+const memoryMaintenanceEnabled = () => process.env.AGENT_BUS_MEMORY_MAINTENANCE === "1";
+type MemoryMilestone = "completed" | "review_approved";
+// Called only inside the guarded canonical write, never by recordTaskEvent.
+function enqueueMemoryMilestone(taskId: number, actor: string, milestone: MemoryMilestone, ts: number) {
+  const db = getDb();
+  const event = db.prepare(`INSERT INTO task_events(task_id,by_agent,event_type,message,metadata,project,area,team,created_at)
+    SELECT id,?,'result',?,?,project,area,team,? FROM tasks
+    WHERE id=? AND project IS NOT '*' AND area IS NOT '*' AND team IS NOT '*'`)
+    .run(actor, milestone === "completed" ? "Task completed." : "Task review approved.", JSON.stringify({milestone}), ts, taskId);
+  if (!event.changes) return;
+  db.prepare(`INSERT INTO memory_jobs(task_id,source_event_id,milestone,project,area,team)
+    SELECT task_id,id,?,project,area,team FROM task_events WHERE id=?`).run(milestone,event.lastInsertRowid);
+}
+
+const jobName = z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/);
+const jobId = z.number().int().safe().positive();
+const jobScope = { project:jobName.nullish(), area:jobName.nullish(), team:jobName.nullish() };
+const jobList = z.object({...jobScope,state:z.enum(["pending","claimed","proposed"]).optional(),
+  review:z.enum(["unreviewed","keep","dismiss"]).optional(),
+  before_id:jobId.optional(),limit:jobId.max(20).default(8)}).strict();
+const jobGet = z.object({...jobScope,job_id:jobId}).strict();
+const jobReview = jobGet.extend({expected_version:jobId,decision:z.enum(["keep","dismiss"])}).strict();
+const jobDuplicate = jobGet.extend({project:jobName,team:jobName.nullable(),area:jobName.nullable(),expected_version:jobId}).strict();
+const jobPublish = jobGet.extend({expected_version:jobId, key:z.string().regex(publicationKey),
+  expected_knowledge_version:z.number().int().min(0).max(Number.MAX_SAFE_INTEGER-1),share_area:z.boolean()}).strict();
+const jobWriteArgs = {...jobScope,job_id:jobId,expected_version:jobId,by_agent:jobName,
+  session_id:z.string().min(1).max(128).refine(s=>!!s.trim() && !s.includes("\0"))};
+const jobWrite = z.discriminatedUnion("action",[
+  z.object({...jobWriteArgs,action:z.literal("claim")}).strict(),
+  z.object({...jobWriteArgs,action:z.literal("submit"),claim_token:z.string().min(1).max(128),proposal:z.unknown()}).strict(),
+]);
+
+export interface MemoryJob {
+  id:number; task_id:number; source_event_id:number; milestone:MemoryMilestone;
+  source_event_at:number; submitted_at:number|null;
+  project:string|null; area:string|null; team:string|null; state:"pending"|"claimed"|"proposed"; version:number;
+  claimed_by?:string; claim_expires_at?:number;
+  review?:{decision:"keep"|"dismiss"; reviewed_at:number; source_version:number};
+}
+type MemoryJobRow = Omit<MemoryJob,"claimed_by"|"claim_expires_at"|"review"> & {
+  claimed_by:string|null; claim_expires_at:number|null;
+  decision:"keep"|"dismiss"|null; reviewed_at:number|null; source_version:number|null;
+};
+function memoryJobView({claimed_by,claim_expires_at,decision,reviewed_at,source_version,...header}:MemoryJobRow):MemoryJob {
+  return {...header,...(claimed_by===null?{}:{claimed_by}),...(claim_expires_at===null?{}:{claim_expires_at}),
+    ...(decision!==null && reviewed_at!==null && source_version!==null ? {review:{decision,reviewed_at,source_version}} : {})};
+}
+const jobColumns = "j.id,j.task_id,j.source_event_id,e.created_at AS source_event_at,j.submitted_at,j.milestone,j.project,j.area,j.team,j.state,j.version,j.claimed_by,j.claim_expires_at,r.decision,r.reviewed_at,r.source_version";
+const jobFrom = `memory_jobs j JOIN task_events e ON e.id=j.source_event_id AND e.task_id=j.task_id
+  AND e.project IS j.project AND e.area IS j.area AND e.team IS j.team
+  LEFT JOIN memory_job_reviews r ON r.job_id=j.id`;
+// Encode nullable fields unambiguously; bind the stored text rather than reserializing the draft.
+const reviewBinding = `memory_review_digest(CAST(json_array(j.id,j.version,j.task_id,j.source_event_id,e.created_at,
+  j.project,j.area,j.team,j.milestone,j.claimed_by,j.submitted_at,j.proposal_json) AS BLOB))`;
+const jobVisible = `j.project IS ? AND j.area IS ? AND j.team IS ?
+  AND EXISTS(SELECT 1 FROM tasks t WHERE t.id=j.task_id AND t.project IS j.project AND t.area IS j.area AND t.team IS j.team)
+  AND (r.job_id IS NULL OR CASE
+    WHEN r.binding IS NULL OR j.state!='proposed' OR r.source_version!=j.version-1 OR typeof(j.proposal_json)!='text' THEN 0
+    WHEN r.binding!=${reviewBinding} OR NOT json_valid(j.proposal_json) THEN 0
+    ELSE NOT EXISTS(SELECT 1 FROM json_each(j.proposal_json,'$.evidence_event_ids') ref
+      WHERE NOT EXISTS(SELECT 1 FROM task_events v WHERE v.id=ref.value AND v.task_id=j.task_id
+        AND v.project IS j.project AND v.area IS j.area AND v.team IS j.team)) END)`;
+const jobScopeBinds = (s:z.infer<typeof jobGet>|z.infer<typeof jobList>) => [s.project??null,s.area??null,s.team??null];
+
+export function listMemoryJobs(input: unknown) {
+  const s=parseProjectInput(jobList,input);
+  if (!memoryMaintenanceEnabled()) return {enabled:false,jobs:[] as MemoryJob[],next_before_id:null};
+  const review=s.review===undefined?"":s.review==="unreviewed"?"AND j.state='proposed' AND r.job_id IS NULL":"AND j.state='proposed' AND r.decision=?";
+  const rows=getDb().prepare(`SELECT ${jobColumns} FROM ${jobFrom} WHERE ${jobVisible}
+    ${s.state?"AND j.state=?":""} ${review} ${s.before_id?"AND j.id<?":""} ORDER BY j.id DESC LIMIT ?`)
+    .all(...jobScopeBinds(s),...(s.state?[s.state]:[]),...(s.review && s.review!=="unreviewed"?[s.review]:[]),
+      ...(s.before_id?[s.before_id]:[]),s.limit+1) as MemoryJobRow[];
+  return {enabled:true,jobs:rows.slice(0,s.limit).map(memoryJobView),next_before_id:rows.length>s.limit?rows[s.limit-1]!.id:null};
+}
+
+function checkedProposal(raw:unknown,job:MemoryJob): MemoryProposal {
+  let p:MemoryProposal;
+  try { p=parseMemoryProposal(raw,job.source_event_id); }
+  catch { throw new BusError("INVALID_INPUT","Invalid or sensitive memory proposal."); }
+  const ids=p.evidence_event_ids;
+  const n=getDb().prepare(`SELECT COUNT(*) FROM task_events WHERE task_id=? AND project IS ? AND area IS ? AND team IS ?
+    AND id IN (${ids.map(()=>"?").join(",")})`).pluck().get(job.task_id,job.project,job.area,job.team,...ids);
+  if (n!==ids.length) throw new BusError("INVALID_INPUT","Proposal evidence is unavailable in the exact task scope.");
+  return p;
+}
+
+function memoryJobDetailRow(s:z.infer<typeof jobGet>) {
+  return getDb().prepare(`SELECT ${jobColumns},j.proposal_json FROM ${jobFrom} WHERE j.id=? AND ${jobVisible}`)
+    .get(s.job_id,...jobScopeBinds(s)) as (MemoryJobRow & {proposal_json:string|null})|undefined;
+}
+
+function checkedStoredProposal(json:string|null,job:MemoryJob): MemoryProposal {
+  let raw:unknown;
+  try { raw=JSON.parse(json ?? ""); } catch { throw new BusError("INVALID_INPUT","Unreadable memory proposal."); }
+  return checkedProposal(raw,job);
+}
+
+interface MemoryAdoption {key:string;version:number;revision_id:number;published_at:number}
+
+const adoptionFieldsMatch = `k.id=a.revision_id AND k.project=a.project AND k.team=a.team AND k.repo_id=''
+  AND k.key=a.key AND k.version=a.version AND k.kind='lesson' AND k.status='active' AND k.by_agent=?
+  AND k.task_id=a.task_id AND k.created_at=a.published_at AND a.actor='local_operator'`;
+const revisionBinding = `memory_review_digest(CAST(json_array('memory-publication-v1',
+  a.job_id,a.task_id,a.source_event_id,a.job_version,a.review_version,a.review_binding,a.reviewed_at,
+  a.project,a.team,a.area,a.key,a.version,a.revision_id,a.published_at,a.actor,a.fingerprint,
+  k.title,k.summary,k.content,k.paths,k.evidence,k.pinned) AS BLOB))`;
+// A missing historical binding is not proof. Verify the original kept bytes and reconstruct
+// their lesson, without joining current task scope, ownership, agent or evidence location.
+const adoptionMatchesRevision = `${adoptionFieldsMatch} AND CASE WHEN a.revision_binding IS NOT NULL
+  THEN a.revision_binding=${revisionBinding} ELSE EXISTS(
+    SELECT 1 FROM memory_jobs j JOIN memory_job_reviews r ON r.job_id=j.id
+    JOIN task_events e ON e.id=j.source_event_id
+    WHERE j.id=a.job_id AND j.task_id=a.task_id AND j.source_event_id=a.source_event_id
+      AND j.project=a.project AND j.team IS NULLIF(a.team,'') AND j.area IS a.area AND j.state='proposed'
+      AND j.version=a.job_version AND a.job_version=a.review_version+1 AND r.source_version=a.review_version
+      AND r.decision='keep' AND r.reviewed_at=a.reviewed_at AND r.binding=a.review_binding AND r.binding=${reviewBinding}
+      AND memory_legacy_lesson_matches(j.proposal_json,j.source_event_id,j.id,j.task_id,a.fingerprint,
+        k.title,k.summary,k.content,k.paths,k.evidence)=1) END`;
+
+function readMemoryAdoption(job:MemoryJob,proposal:MemoryProposal):MemoryAdoption|undefined {
+  const db=getDb();
+  if (!db.prepare("SELECT 1 FROM memory_job_adoptions WHERE job_id=?").get(job.id)) return;
+  const lesson=buildMemoryLesson(proposal,job);
+  const adoption=db.prepare(`SELECT a.key,a.version,a.revision_id,a.published_at FROM memory_job_adoptions a
+    JOIN memory_job_reviews r ON r.job_id=a.job_id AND r.binding=a.review_binding AND r.decision='keep'
+      AND r.reviewed_at=a.reviewed_at AND r.source_version=a.review_version
+    JOIN knowledge_revisions k ON ${adoptionMatchesRevision}
+    WHERE a.job_id=? AND a.task_id=? AND a.source_event_id=? AND a.job_version=? AND a.project=? AND a.team=? AND a.area IS ?
+      AND a.fingerprint=?`).get(LOCAL_GOAL_OPERATOR,job.id,job.task_id,job.source_event_id,job.version,job.project,job.team??"",job.area,
+      createHash("sha256").update(lesson.identity).digest("hex")) as MemoryAdoption|undefined;
+  if (!adoption) throw new BusError("MEMORY_JOB_NOT_FOUND","Adoption is unavailable in this scope.");
+  return adoption;
+}
+
+export function getMemoryJob(input:unknown): {enabled:boolean;job:MemoryJob|null;proposal:MemoryProposal|null;authority?:"unapproved";adoption?:MemoryAdoption} {
+  const s=parseProjectInput(jobGet,input);
+  if (!memoryMaintenanceEnabled()) return {enabled:false,job:null,proposal:null};
+  return getDb().transaction(()=>{
+    const row=memoryJobDetailRow(s);
+    if (!row) return {enabled:true,job:null,proposal:null};
+    const {proposal_json,...header}=row, job=memoryJobView(header);
+    if (job.state!=="proposed") return {enabled:true,job,proposal:null};
+    const proposal=checkedStoredProposal(proposal_json,job), adoption=readMemoryAdoption(job,proposal);
+    return {enabled:true,job,proposal,authority:"unapproved" as const,...(adoption?{adoption}:{})};
+  })();
+}
+
+// Trusted Local operator surface only; not an agent action or a knowledge write.
+export function reviewLocalMemoryJob(input:unknown): {job:MemoryJob} {
+  if (!memoryMaintenanceEnabled()) throw new BusError("MEMORY_JOB_DISABLED","Memory proposal jobs are disabled.");
+  const s=parseProjectInput(jobReview,input), db=getDb();
+  return db.transaction(()=>{
+    const row=memoryJobDetailRow(s);
+    if (!row) throw new BusError("MEMORY_JOB_NOT_FOUND","No memory job in the exact requested scope.");
+    const {proposal_json,...header}=row, job=memoryJobView(header);
+    if (job.version!==s.expected_version || job.state!=="proposed" || job.review)
+      throw new BusError("MEMORY_JOB_CONFLICT","A current, unreviewed proposal is required.");
+    checkedStoredProposal(proposal_json,job);
+    const review={decision:s.decision,reviewed_at:now(),source_version:job.version};
+    const bump=db.prepare("UPDATE memory_jobs SET version=version+1 WHERE id=? AND version=? AND state='proposed'")
+      .run(job.id,s.expected_version);
+    if (!bump.changes) throw new BusError("MEMORY_JOB_CONFLICT","Memory job version changed.");
+    const receipt=db.prepare(`INSERT INTO memory_job_reviews(job_id,decision,actor,reviewed_at,source_version,binding)
+      SELECT j.id,?,'local_operator',?,?,${reviewBinding} FROM ${jobFrom} WHERE j.id=? AND ${jobVisible}`)
+      .run(review.decision,review.reviewed_at,review.source_version,job.id,...jobScopeBinds(s));
+    if (!receipt.changes) throw new BusError("MEMORY_JOB_CONFLICT","Memory job source changed.");
+    return {job:{...job,version:job.version+1,review}};
+  }).immediate();
+}
+
+const publicationConflict=()=>new BusError("MEMORY_JOB_CONFLICT","Publication conflicts with an existing revision or adoption.");
+
+function checkedPublicationSource(s:z.infer<typeof jobGet> & {expected_version:number}) {
+  const row=memoryJobDetailRow(s);
+  if (!row) throw new BusError("MEMORY_JOB_NOT_FOUND","No memory job in the exact requested scope.");
+  const {proposal_json,...header}=row, job=memoryJobView(header);
+  if (job.version!==s.expected_version || getDb().prepare("SELECT 1 FROM memory_job_adoptions WHERE job_id=?").get(job.id)) throw publicationConflict();
+  if (job.state!=="proposed" || job.review?.decision!=="keep") throw new BusError("MEMORY_JOB_FORBIDDEN","Publication requires a kept proposal.");
+  if (!job.project) throw new BusError("INVALID_INPUT","Publication requires a named project.");
+  const lesson=buildMemoryLesson(checkedStoredProposal(proposal_json,job),job);
+  return {job,project:job.project,team:job.team??"",lesson,fingerprint:createHash("sha256").update(lesson.identity).digest("hex")};
+}
+
+interface PublicationMatch {project:string;team:string|null;key:string;version:number;title:string;summary:string;published_at:number}
+const currentAdoption = `NOT EXISTS(SELECT 1 FROM memory_job_adoptions newer WHERE newer.project=a.project
+  AND newer.team=a.team AND newer.key=a.key AND newer.version>a.version)`;
+
+// Both unique indexes end in version. Check their heads independently so a missing
+// row on either side cannot make a previous revision look current.
+function publicationHeadVersion(project:string,team:string,key:string):number {
+  const db=getDb();
+  const revision=db.prepare(`SELECT id,version FROM knowledge_revisions WHERE project=? AND team=? AND repo_id='' AND key=?
+    ORDER BY version DESC LIMIT 1`).get(project,team,key) as {id:number;version:number}|undefined;
+  const receipt=db.prepare(`SELECT revision_id,version FROM memory_job_adoptions WHERE project=? AND team=? AND key=?
+    ORDER BY version DESC LIMIT 1`).get(project,team,key) as {revision_id:number;version:number}|undefined;
+  if (revision?.version!==receipt?.version || revision?.id!==receipt?.revision_id) throw publicationConflict();
+  return revision?.version??0;
+}
+
+function currentPublicationMatch({project,team,lesson,fingerprint}:ReturnType<typeof checkedPublicationSource>):PublicationMatch|null {
+  // Preserve the conflict if an indexed receipt points at a missing or inconsistent revision.
+  // The fingerprint excludes source IDs, so evidence IDs need not match the new draft.
+  const rows=getDb().prepare(`SELECT k.project,NULLIF(k.team,'') AS team,k.key,k.version,k.title,k.summary,a.published_at,
+    CASE WHEN k.id IS NOT NULL AND k.title=? AND k.summary=? AND k.content=? AND k.paths=? THEN 1 ELSE 0 END AS valid
+    FROM memory_job_adoptions a LEFT JOIN knowledge_revisions k ON ${adoptionMatchesRevision}
+    WHERE a.project=? AND a.team=? AND a.fingerprint=? AND (${CURRENT_KNOWLEDGE} OR ${currentAdoption}) LIMIT 2`)
+    .all(lesson.title,lesson.summary,lesson.content,JSON.stringify(lesson.paths),LOCAL_GOAL_OPERATOR,project,team,fingerprint) as (PublicationMatch & {valid:number})[];
+  if (!rows.length) return null;
+  const {valid,...match}=rows[0]!;
+  if (rows.length!==1 || !valid || !publicationKey.test(match.key) ||
+      publicationHeadVersion(project,team,match.key)!==match.version) throw publicationConflict();
+  return match;
+}
+
+// Trusted Local operator preview; the source check and exact match share a read snapshot.
+export function lookupLocalMemoryJobDuplicate(input:unknown):PublicationMatch|null {
+  if (!memoryMaintenanceEnabled()) throw new BusError("MEMORY_JOB_DISABLED","Memory proposal jobs are disabled.");
+  const s=parseProjectInput(jobDuplicate,input);
+  return getDb().transaction(()=>currentPublicationMatch(checkedPublicationSource(s)))();
+}
+
+// Only the trusted operator surface may publish. Keeping a draft is not publication.
+export function publishLocalMemoryJob(input:unknown): {adoption:MemoryAdoption} {
+  if (!memoryMaintenanceEnabled()) throw new BusError("MEMORY_JOB_DISABLED","Memory proposal jobs are disabled.");
+  const s=parseProjectInput(jobPublish,input), db=getDb();
+  return db.transaction(()=>{
+    const source=checkedPublicationSource(s), {job,project,team,lesson,fingerprint}=source;
+    if (s.share_area!==(job.area!==null)) throw new BusError("INVALID_INPUT","An exact area-sharing choice is required.");
+    const latest=publicationHeadVersion(project,team,s.key);
+    if (latest!==s.expected_knowledge_version) throw publicationConflict();
+    if (latest && db.prepare(`SELECT 1 FROM knowledge_revisions k WHERE k.project=? AND k.team=? AND k.repo_id='' AND k.key=?
+      AND NOT EXISTS(SELECT 1 FROM memory_job_adoptions a WHERE ${adoptionMatchesRevision}) LIMIT 1`)
+      .get(project,team,s.key,LOCAL_GOAL_OPERATOR)) throw publicationConflict();
+    if (currentPublicationMatch(source)) throw publicationConflict();
+    const {title,summary,content,paths,evidence}=lesson;
+    const opts=parseProjectInput(writeKnowledgeSchema,{project,...(job.team!==null?{team:job.team}:{}),key:s.key,expected_version:s.expected_knowledge_version,
+      by_agent:LOCAL_GOAL_OPERATOR,task_id:job.task_id,kind:"lesson",status:"active",title,summary,content,paths,evidence});
+    const published_at=now(), revision_id=Number(insertKnowledgeRevision(opts,published_at));
+    const adoption={key:s.key,version:s.expected_knowledge_version+1,revision_id,published_at};
+    const fields="job_id,task_id,source_event_id,job_version,review_version,review_binding,reviewed_at,project,team,area,key,version,revision_id,published_at,actor,fingerprint";
+    const inserted=db.prepare(`WITH a(${fields}) AS (
+      SELECT j.id,j.task_id,j.source_event_id,j.version,r.source_version,r.binding,r.reviewed_at,j.project,COALESCE(j.team,''),j.area,
+        ?,CAST(? AS INTEGER),CAST(? AS INTEGER),CAST(? AS INTEGER),'local_operator',?
+        FROM ${jobFrom} WHERE j.id=? AND j.version=? AND r.decision='keep' AND ${jobVisible})
+      INSERT INTO memory_job_adoptions(${fields},revision_binding)
+      SELECT a.*,${revisionBinding} FROM a JOIN knowledge_revisions k ON ${adoptionFieldsMatch}
+      WHERE k.title=? AND k.summary=? AND k.content=? AND k.paths=? AND k.evidence=? AND k.pinned=0`)
+      .run(s.key,adoption.version,revision_id,published_at,fingerprint,job.id,job.version,...jobScopeBinds(s),
+        LOCAL_GOAL_OPERATOR,title,summary,content,JSON.stringify(paths),JSON.stringify(evidence));
+    if (!inserted.changes) throw publicationConflict();
+    return {adoption};
+  }).immediate();
+}
+
+export function updateMemoryJob(input:unknown): {job:MemoryJob;claim_token?:string} {
+  if (!memoryMaintenanceEnabled()) throw new BusError("MEMORY_JOB_DISABLED","Memory proposal jobs are disabled.");
+  const parsed=jobWrite.safeParse(input);
+  if (!parsed.success) throw new BusError("INVALID_INPUT","Invalid memory job action or arguments.");
+  const s=parsed.data, db=getDb();
+  return db.transaction(()=>{
+    const scope=jobScopeBinds(s);
+    const read=()=>{
+      const r=db.prepare(`SELECT ${jobColumns} FROM ${jobFrom} WHERE j.id=? AND ${jobVisible}`).get(s.job_id,...scope) as MemoryJobRow|undefined;
+      return r && memoryJobView(r);
+    };
+    const job=read();
+    if (!job) throw new BusError("MEMORY_JOB_NOT_FOUND","No memory job in the exact requested scope.");
+    if (!db.prepare("SELECT 1 FROM agents WHERE name=? AND session_id=? AND paused=0 AND removed_at IS NULL AND project IS ? AND area IS ? AND team IS ?")
+      .get(s.by_agent,s.session_id,...scope)) throw new BusError("MEMORY_JOB_FORBIDDEN","An active registered session in the exact scope is required.");
+    const at=now();
+    if (job.version!==s.expected_version) throw new BusError("MEMORY_JOB_CONFLICT","Stale memory job version.");
+    const digest=(token:string)=>createHash("sha256").update(token).digest("hex");
+    if (s.action==="claim") {
+      const token=randomUUID();
+      const result=db.prepare(`UPDATE memory_jobs SET state='claimed',version=version+1,claimed_by=?,claimed_session=?,claim_hash=?,claim_expires_at=?
+        WHERE id=? AND version=? AND (state='pending' OR (state='claimed' AND claim_expires_at<=?))`)
+        .run(s.by_agent,s.session_id,digest(token),at+300000,s.job_id,s.expected_version,at);
+      if (!result.changes) throw new BusError("MEMORY_JOB_CONFLICT","Memory job is not claimable.");
+      return {job:read()!,claim_token:token};
+    }
+    const claim="id=? AND version=? AND state='claimed' AND claimed_by=? AND claimed_session=? AND claim_hash=? AND claim_expires_at>?";
+    const binds=[s.job_id,s.expected_version,s.by_agent,s.session_id,digest(s.claim_token),at];
+    if (!db.prepare("SELECT 1 FROM memory_jobs WHERE "+claim).get(...binds))
+      throw new BusError("MEMORY_JOB_FORBIDDEN","A current claim for this session is required.");
+    const proposal=checkedProposal(s.proposal,job), json=JSON.stringify(proposal);
+    if (json.includes(s.claim_token)) throw new BusError("INVALID_INPUT","Claim proof cannot be stored in a proposal.");
+    const result=db.prepare(`UPDATE memory_jobs SET state='proposed',version=version+1,proposal_json=?,submitted_at=?,claimed_session=NULL,claim_hash=NULL,
+      claim_expires_at=NULL WHERE ${claim}`).run(json,at,...binds);
+    if (!result.changes) throw new BusError("MEMORY_JOB_CONFLICT","Memory job claim changed.");
+    return {job:read()!};
+  }).immediate();
+}
+
 export function listTaskEvents(opts: ListTaskEventsOptions = {}): TaskEvent[] {
   if (opts.project !== undefined && opts.project !== PROJECT_WILDCARD) validateProject(opts.project);
   if (opts.area !== undefined && opts.area !== AREA_WILDCARD) validateArea(opts.area);
@@ -3709,6 +4504,9 @@ export function listTaskEvents(opts: ListTaskEventsOptions = {}): TaskEvent[] {
 
 export interface TaskResult {
   task: Task;
+  pending_owner_questions: Array<QuestionScope & { question_id: number }>;
+  has_more_owner_questions: boolean;
+  owner_question_gate: ReturnType<typeof questionGate>;
   events: TaskEvent[];
   test_results: TestResult[];
   memories: Memory[];
@@ -3718,8 +4516,13 @@ export interface TaskResult {
 export function taskResult(taskId: number, limit = 100): TaskResult {
   const task = getTask(taskId);
   const bounded = Math.min(Math.max(limit, 1), 500);
+  const risks = unresolvedTaskQuestions([taskId], bounded + 1);
+  const pending = risks.some(q => !q.visible) ? unresolvedTaskQuestions([taskId], bounded + 1, true) : risks;
   return {
     task,
+    pending_owner_questions: pending.slice(0, bounded).map(questionLookup),
+    has_more_owner_questions: pending.length > bounded,
+    owner_question_gate: questionGate(risks, bounded),
     events: listTaskEvents({ task_id: taskId, limit: bounded }),
     test_results: listTestResults({ task_id: taskId, limit: bounded }),
     memories: listMemories({ task_id: taskId, limit: bounded }),
@@ -3863,6 +4666,13 @@ export interface Decision {
   team: string | null;
   created_at: number;
   updated_at: number;
+  source: DecisionSource & { text_chars: number; text_truncated: boolean };
+  supersedes_id: number | null;
+  superseded_by: number | null;
+  status: "active" | "superseded";
+  task_id: number | null;
+  goal_id: string | null;
+  repo_id: string | null;
 }
 
 interface DecisionRow {
@@ -3876,12 +4686,24 @@ interface DecisionRow {
   team: string | null;
   created_at: number;
   updated_at: number;
+  source_json: string | null;
+  supersedes_id: number | null;
+  superseded_by?: number | null;
+  task_id: number | null;
+  goal_id: string | null;
+  repo_id: string | null;
 }
 
-function toDecision(row: DecisionRow): Decision {
+function toDecision(row: DecisionRow, preview = 16000): Decision {
+  const { source_json, superseded_by, ...rest } = row;
+  const source: DecisionSource = source_json ? JSON.parse(source_json) : { kind: "legacy", verification: "legacy_unattributed", author: row.by_agent,
+    text: null, reference: null, occurred_at: row.created_at, message_id: null, scope: { project: row.project, area: row.area, team: row.team } };
+  const length = source.text?.length ?? 0;
   return {
-    ...row,
+    ...rest,
     implemented: row.implemented === 1,
+    superseded_by: superseded_by ?? null, status: superseded_by ? "superseded" : "active",
+    source: { ...source, text: source.text?.slice(0, preview) ?? null, text_chars: length, text_truncated: length > preview },
   };
 }
 
@@ -3919,7 +4741,7 @@ function toTestResult(row: TestResultRow): TestResult {
   return { ...row };
 }
 
-export interface RecordDecisionOptions {
+export interface RecordDecisionOptions extends DecisionFields {
   by_agent: string;
   decision: string;
   rationale?: string | null;
@@ -3929,12 +4751,29 @@ export interface RecordDecisionOptions {
   team?: string | null;
 }
 
+function resolveDecisionSource(by_agent: string, fields: DecisionFields, scope: DecisionSource["scope"], ts: number): DecisionSource {
+  let source: DecisionSource = { kind: "agent", verification: "agent_reported", author: by_agent, text: null, reference: null, occurred_at: ts, message_id: null, scope };
+  if (fields.source?.kind === "external_quote") source = { ...source, ...fields.source, verification: "unverified_external_quote", occurred_at: fields.source.occurred_at ?? null };
+  if (fields.source?.kind === "message") {
+    const message = getDb().prepare("SELECT * FROM messages WHERE id = ?").get(fields.source.message_id) as MessageRow | undefined;
+    if (!message || message.project !== scope.project || message.area !== scope.area || message.team !== scope.team) throw new BusError("INVALID_INPUT", "Decision source message must exist in the exact scope");
+    const quote = fields.source.quote ?? message.content;
+    if (quote.length > 16000 || !quote.trim() || !message.content.includes(quote)) throw new BusError("INVALID_INPUT", "Source quote must match stored message wording and be at most 16000 characters");
+    source = { kind: "message", verification: "stored_message", author: message.from_agent, text: quote,
+      reference: `agent-bus:message:${message.id}`, message_id: message.id, occurred_at: message.created_at, scope };
+  }
+  return source;
+}
+
 export function recordDecision(opts: RecordDecisionOptions): Decision {
-  validateName(opts.by_agent);
+  return recordDecisionInternal(opts);
+}
+function recordDecisionInternal(opts: RecordDecisionOptions, operator?: { text: string; takeover: boolean }): Decision {
+  if (!operator) validateName(opts.by_agent);
   validateProject(opts.project);
   validateArea(opts.area);
   validateTeam(opts.team);
-  const agent = requireAgent(opts.by_agent);
+  const agent = operator ? { project: opts.project ?? null, area: opts.area ?? null, team: opts.team ?? null } : requireAgent(opts.by_agent);
   if (opts.decision.trim().length === 0) {
     throw new BusError("INVALID_INPUT", "decision must be non-empty");
   }
@@ -3942,29 +4781,50 @@ export function recordDecision(opts: RecordDecisionOptions): Decision {
   const project = opts.project !== undefined ? opts.project : agent.project;
   const area = opts.area !== undefined ? opts.area : agent.area;
   const team = opts.team !== undefined ? opts.team : agent.team;
-  const info = getDb()
-    .prepare(
-      `INSERT INTO decisions
-         (by_agent, decision, rationale, implemented, project, area, team, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .run(
-      opts.by_agent,
-      opts.decision,
-      opts.rationale ?? null,
-      opts.implemented === true ? 1 : 0,
-      project,
-      area,
-      team,
-      ts,
-      ts,
+  const fields = parseProjectInput(decisionFieldsSchema, { source: opts.source, supersedes_id: opts.supersedes_id, task_id: opts.task_id, goal_id: opts.goal_id, repo_id: opts.repo_id });
+  const scope = { project, area, team };
+  const exact = (row: { project: string | null; area: string | null; team: string | null }) => row.project === project && row.area === area && row.team === team;
+  if ((fields.source || fields.supersedes_id || fields.task_id || fields.goal_id || fields.repo_id) && !exact(agent)) throw new BusError("INVALID_INPUT", "Sourced or linked decisions require the recorder's exact project/area/team scope");
+  if (fields.repo_id && !fields.goal_id) throw new BusError("INVALID_INPUT", "repo_id requires a linked goal_id");
+  return getDb().transaction(() => {
+    if (operator) ensureLocalQuestionOperator();
+    if (fields.task_id && !exact(getTask(fields.task_id))) throw new BusError("INVALID_INPUT", "Decision task must be in the exact scope");
+    if (fields.goal_id && (!project || !goalExists({ project, team: team ?? undefined, repo_id: fields.repo_id, goal_id: fields.goal_id }))) throw new BusError("INVALID_INPUT", "Decision goal must exist in the exact project/team/repository scope");
+    let overriddenRecorder: string | undefined;
+    if (fields.supersedes_id) {
+      const previous = getDb().prepare("SELECT * FROM decisions WHERE id = ?").get(fields.supersedes_id) as DecisionRow | undefined;
+      if (!previous || !exact(previous) || (previous.by_agent !== opts.by_agent && !operator?.takeover) || previous.repo_id !== (fields.repo_id ?? null) || previous.goal_id !== (fields.goal_id ?? null) || previous.task_id !== (fields.task_id ?? null)) throw new BusError("INVALID_INPUT", "Supersession requires the same named recorder, exact scope and task/goal links (Local operator override must be explicit)");
+      if (getDb().prepare("SELECT id FROM decisions WHERE supersedes_id = ?").get(previous.id)) throw new BusError("INVALID_INPUT", "DECISION_SUPERSEDED: read the current replacement before writing");
+      if (previous.by_agent !== opts.by_agent) overriddenRecorder = previous.by_agent;
+    }
+    const source = operator ? { ...localQuestionSource(operator.text, scope, ts), ...(overriddenRecorder ? { overrides_recorder: overriddenRecorder } : {}) } : resolveDecisionSource(opts.by_agent, fields, scope, ts);
+    const info = getDb()
+      .prepare(
+        `INSERT INTO decisions
+           (by_agent, decision, rationale, implemented, project, area, team, created_at, updated_at, source_json, supersedes_id, task_id, goal_id, repo_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        opts.by_agent,
+        opts.decision,
+        opts.rationale ?? null,
+        opts.implemented === true ? 1 : 0,
+        project,
+        area,
+        team,
+        ts,
+        ts,
+        JSON.stringify(source), fields.supersedes_id ?? null, fields.task_id ?? null, fields.goal_id ?? null, fields.repo_id ?? null,
+      );
+    if (fields.supersedes_id) reopenSupersededQuestions(fields.supersedes_id, Number(info.lastInsertRowid), opts.by_agent, ts);
+    return toDecision(
+      getDb().prepare("SELECT * FROM decisions WHERE id = ?").get(info.lastInsertRowid as number) as DecisionRow,
     );
-  return toDecision(
-    getDb().prepare("SELECT * FROM decisions WHERE id = ?").get(info.lastInsertRowid as number) as DecisionRow,
-  );
+  }).immediate();
 }
 
-export interface ListDecisionsOptions {
+export interface ListDecisionsOptions extends DecisionFilters {
+  source_message_id?: number;
   project?: string;
   area?: string;
   team?: string;
@@ -3973,9 +4833,42 @@ export interface ListDecisionsOptions {
   limit?: number;
 }
 
+export function searchHistory(input: HistorySearchInput) {
+  const opts = parseProjectInput(historySearchSchema, input);
+  const db = getDb();
+  return db.transaction(() => readHistoryPage(opts,
+    (sql, bindings) => db.prepare(sql).all(...bindings) as Record<string, unknown>[])).deferred();
+}
+
+export function readThreadDigest(input: ThreadDigestInput) {
+  const s = parseProjectInput(threadDigestSchema,input), db = getDb();
+  return db.transaction(() => readThreadDigestPage(s,
+    (sql, bindings) => db.prepare(sql).all(...bindings) as Record<string,unknown>[])).deferred();
+}
+
 export function listDecisions(opts: ListDecisionsOptions = {}): Decision[] {
+  const filters = parseProjectInput(decisionFiltersSchema, { id: opts.id, before_id: opts.before_id, status: opts.status, query: opts.query, goal_id: opts.goal_id, task_id: opts.task_id, repo_id: opts.repo_id, source_preview_chars: opts.source_preview_chars, exact_scope: opts.exact_scope });
   const where: string[] = [];
   const params: unknown[] = [];
+  if (filters.exact_scope) {
+    if (!opts.project || opts.project === PROJECT_WILDCARD || opts.area === AREA_WILDCARD || opts.team === TEAM_WILDCARD) throw new BusError("INVALID_INPUT", "Exact decision scope needs a concrete project and no wildcards");
+    where.push("d.project = ? AND d.area IS ? AND d.team IS ?", exactDecisionSource("d")); params.push(opts.project, opts.area ?? null, opts.team ?? null);
+  }
+  if (filters.id) { where.push("d.id = ?"); params.push(filters.id); }
+  const sourced = opts.source_message_id !== undefined;
+  if (sourced) {
+    if (!filters.exact_scope || !Number.isSafeInteger(opts.source_message_id) || opts.source_message_id! < 1)
+      throw new BusError("INVALID_INPUT", "source_message_id requires a positive message ID and exact_scope:true");
+    where.push(`${decisionSourceMessageIdSql}=?`);
+    params.push(opts.source_message_id);
+  }
+  if (filters.before_id) { where.push("d.id < ?"); params.push(filters.before_id); }
+  for (const key of ["goal_id", "task_id", "repo_id"] as const) if (filters[key] !== undefined) { where.push(`d.${key} = ?`); params.push(filters[key]); }
+  if (filters.query) { where.push("(instr(lower(decision),lower(?)) > 0 OR instr(lower(COALESCE(rationale,'')),lower(?)) > 0 OR instr(lower(COALESCE(json_extract(source_json,'$.text'),'')),lower(?)) > 0)"); params.push(filters.query, filters.query, filters.query); }
+  const successor = "FROM decisions n WHERE n.supersedes_id = d.id" + (filters.exact_scope ?
+    ` AND n.project=d.project AND n.team IS d.team AND n.area IS d.area AND ${exactDecisionSource("n")}` : "");
+  const replaced = `EXISTS (SELECT 1 ${successor})`;
+  if (filters.status !== "all") where.push((filters.status === "superseded" ? "" : "NOT ") + replaced);
   if (opts.project !== undefined && opts.project !== PROJECT_WILDCARD) {
     validateProject(opts.project);
     where.push("(project = ? OR project IS NULL)");
@@ -4002,12 +4895,299 @@ export function listDecisions(opts: ListDecisionsOptions = {}): Decision[] {
   const limit = Math.min(Math.max(opts.limit ?? 50, 1), 500);
   const rows = getDb()
     .prepare(
-      `SELECT * FROM decisions${where.length ? ` WHERE ${where.join(" AND ")}` : ""}
-         ORDER BY id DESC
+      `SELECT d.*, ${filters.exact_scope ? `(SELECT p.id FROM decisions p WHERE p.id=d.supersedes_id AND p.project=d.project AND p.team IS d.team AND p.area IS d.area AND ${exactDecisionSource("p")}) AS visible_supersedes_id,` : ""}
+         (SELECT n.id ${successor}) AS superseded_by FROM decisions d${sourced ? " INDEXED BY idx_digest_source_v2" : ""}${where.length ? ` WHERE ${where.join(" AND ")}` : ""}
+         ORDER BY d.id DESC
          LIMIT ?`,
     )
-    .all(...params, limit) as DecisionRow[];
-  return rows.reverse().map(toDecision);
+    .all(...params, limit) as Array<DecisionRow & { visible_supersedes_id?: number | null }>;
+  return rows.reverse().map(({ visible_supersedes_id, ...row }) =>
+    toDecision(filters.exact_scope ? { ...row, supersedes_id: visible_supersedes_id ?? null } : row, filters.source_preview_chars ?? 240));
+}
+
+// Questions point at the existing decision log. Neither a question state nor
+// Local agent identity grants human approval or release authority.
+interface OwnerQuestionRow {
+  id: number; scope_key: string; project: string; area: string | null; team: string | null; repo_id: string | null;
+  key: string; question: string; decision_maker: string; requested_by: string; source_json: string;
+  task_id: number | null; goal_id: string | null; state: "open" | "answered" | "cancelled";
+  version: number; decision_id: number | null; reason: string | null; created_at: number; updated_at: number;
+}
+function questionScopeKey(scope: QuestionScope): string {
+  if ([scope.project, scope.area, scope.team, scope.repo_id].includes("*")) throw new BusError("INVALID_INPUT", "Questions require exact scope without wildcards");
+  validateProject(scope.project); validateArea(scope.area); validateTeam(scope.team);
+  return JSON.stringify([scope.project, scope.area ?? null, scope.team ?? null, scope.repo_id ?? null]);
+}
+function sameQuestionScope(row: { project: string | null; area: string | null; team: string | null }, scope: QuestionScope): boolean {
+  return row.project === scope.project && row.area === (scope.area ?? null) && row.team === (scope.team ?? null);
+}
+function questionActor(opts: QuestionScope & { by_agent: string }): void {
+  validateName(opts.by_agent);
+  if (!sameQuestionScope(requireAgent(opts.by_agent), opts)) throw new BusError("INVALID_INPUT", "Question writer must be registered in the exact project/area/team scope");
+}
+function questionRow(opts: QuestionScope & { question_id: number }): OwnerQuestionRow {
+  const row = getDb().prepare("SELECT * FROM owner_questions WHERE id = ? AND scope_key = ?").get(opts.question_id, questionScopeKey(opts)) as OwnerQuestionRow | undefined;
+  if (!row) throw new BusError("QUESTION_NOT_FOUND", "Question not found in this exact scope");
+  return row;
+}
+function questionEvent(row: OwnerQuestionRow, by: string, kind: string, details: { decision_id?: number; key?: string; reason?: string; operator_override?: boolean } = {}): void {
+  getDb().prepare("INSERT INTO owner_question_events(question_id,version,by_agent,kind,decision_id,key,reason,created_at,operator_override) VALUES(?,?,?,?,?,?,?,?,?)")
+    .run(row.id, row.version, by, kind, details.decision_id ?? null, details.key ?? null, details.reason ?? null, now(), details.operator_override ? 1 : 0);
+}
+function followQuestionRow(row: OwnerQuestionRow, by: string): void {
+  const result = getDb().prepare("INSERT OR IGNORE INTO owner_question_followers(question_id,agent,created_at) VALUES(?,?,?)").run(row.id, by, now());
+  if (result.changes) questionEvent(row, by, "followed");
+}
+function questionNotifications(row: OwnerQuestionRow, by: string): void {
+  const recipients = getDb().prepare(`SELECT DISTINCT a.name FROM agents a WHERE a.removed_at IS NULL AND a.name != ?
+    AND a.project = ? AND a.area IS ? AND a.team IS ? AND (a.name IN
+    (SELECT agent FROM owner_question_followers WHERE question_id = ?) OR a.name IN
+    (SELECT claimed_by FROM tasks WHERE id = ? UNION SELECT pending_assignee FROM tasks WHERE id = ?) OR EXISTS (
+      SELECT 1 FROM owner_question_blockers b JOIN tasks t ON t.id=b.task_id WHERE b.question_id=?
+      AND t.project=a.project AND t.area IS a.area AND t.team IS a.team AND a.name IN (t.claimed_by,t.pending_assignee)))`)
+    .all(by, row.project, row.area, row.team, row.id, row.task_id, row.task_id, row.id) as { name: string }[];
+  // Queue in the same transaction; no external hook or human quote is emitted.
+  const stmt = getDb().prepare(`INSERT INTO messages(from_agent,to_agent,kind,content,status,created_at,thread_id,project,area,team)
+    VALUES(?,?,'msg',?,'pending',?,?,?,?,?)`);
+  for (const recipient of recipients) stmt.run(by, recipient.name,
+    `Owner question #${row.id} is ${row.state} at revision ${row.version}. This notice is not approval.\nquestion_get ${JSON.stringify({ project: row.project, area: row.area ?? undefined, team: row.team ?? undefined, repo_id: row.repo_id ?? undefined, question_id: row.id })}`,
+    now(), `owner-question-${row.id}`, row.project, row.area, row.team);
+}
+function reopenSupersededQuestions(previous: number, replacement: number, by: string, ts: number): void {
+  const rows = getDb().prepare("SELECT * FROM owner_questions WHERE decision_id = ? AND state = 'answered'").all(previous) as OwnerQuestionRow[];
+  const predecessor = getDb().prepare("SELECT * FROM decisions WHERE id=?").get(previous) as DecisionRow | undefined;
+  for (const row of rows) {
+    // A retired team's historical answer must not reactivate work in its old scope.
+    if (!questionAnswerCurrent(row, predecessor)) continue;
+    const reason = `Answer decision #${previous} was superseded by #${replacement}; review the new evidence before answering again.`;
+    getDb().prepare("UPDATE owner_questions SET state='open',version=version+1,reason=?,updated_at=? WHERE id=?").run(reason, ts, row.id);
+    const updated = { ...row, state: "open" as const, version: row.version + 1, reason, updated_at: ts };
+    questionEvent(updated, by, "answer_superseded", { decision_id: replacement, reason });
+    questionNotifications(updated, by);
+  }
+}
+function blockingTasks(id: number): number[] {
+  return getDb().prepare("SELECT task_id FROM owner_question_blockers WHERE question_id=? ORDER BY task_id").pluck().all(id) as number[];
+}
+const blockerScope = "q.project IS t.project AND q.area IS t.area AND q.team IS t.team";
+const intactBlockers = `NOT EXISTS(SELECT 1 FROM owner_question_blockers dep JOIN tasks t ON t.id=dep.task_id WHERE dep.question_id=q.id AND NOT (${blockerScope}))`;
+function questionBlockerScopeIntact(id: number): boolean {
+  return !!getDb().prepare(`SELECT 1 FROM owner_questions q WHERE q.id=? AND ${intactBlockers}`).get(id);
+}
+function unresolvedTaskQuestions(taskIds: number[], limit: number, visibleOnly = false) {
+  if (!taskIds.length) return [];
+  return getDb().prepare(`SELECT b.task_id,q.id,q.project,q.area,q.team,q.repo_id,(${blockerScope}) AS visible FROM owner_question_blockers b
+      JOIN owner_questions q ON q.id=b.question_id JOIN tasks t ON t.id=b.task_id
+      WHERE b.task_id IN (SELECT value FROM json_each(?)) ${visibleOnly ? "AND (" + blockerScope + ")" : ""} AND
+      (q.state='open' OR (q.state='answered' AND NOT EXISTS (
+        SELECT 1 FROM decisions d WHERE d.id=q.decision_id AND d.project=q.project AND d.area IS q.area
+        AND d.team IS q.team AND d.repo_id IS q.repo_id AND d.task_id IS q.task_id AND d.goal_id IS q.goal_id
+        AND ${intactBlockers} AND NOT EXISTS(SELECT 1 FROM decisions n WHERE n.supersedes_id=d.id)
+        AND (q.task_id IS NULL OR EXISTS(SELECT 1 FROM tasks p WHERE p.id=q.task_id AND p.project=q.project AND p.area IS q.area AND p.team IS q.team)))))
+      ORDER BY b.task_id,q.id LIMIT ?`).all(JSON.stringify(taskIds), limit) as (Pick<OwnerQuestionRow,"id"|"project"|"area"|"team"|"repo_id"> & { task_id: number; visible: number })[];
+}
+function questionLookup(q: Pick<OwnerQuestionRow,"id"|"project"|"team"|"area"|"repo_id">) {
+  return { project: q.project, area: q.area ?? undefined, team: q.team ?? undefined, repo_id: q.repo_id ?? undefined, question_id: q.id };
+}
+function questionGate(rows: ReturnType<typeof unresolvedTaskQuestions>, limit: number) {
+  return { blocked: rows.length > 0, risks: rows.slice(0, limit).map(q => ({ task_id: q.task_id, question_id: q.visible ? q.id : null })), truncated: rows.length > limit };
+}
+// Serialize the eligibility check with the transition, including cross-process writers.
+function guardedQuestionWrite(taskId: number, write: () => unknown): void {
+  getDb().transaction(() => {
+    const blocker = unresolvedTaskQuestions([taskId], 1)[0];
+    if (blocker && !blocker.visible) throw new BusError("TASK_QUESTION_BLOCKED", `Task #${taskId} has an unresolved dependency in its previous scope. Ask the owner to reconcile it.`);
+    if (blocker) throw new BusError("TASK_QUESTION_BLOCKED", `Task #${taskId} requires a current answer. Read question_get ${JSON.stringify(questionLookup(blocker))}`);
+    write();
+  }).immediate();
+}
+function questionView(row: OwnerQuestionRow, preview = 240) {
+  const { scope_key: _scope, source_json, ...rest } = row;
+  const source = JSON.parse(source_json) as DecisionSource;
+  return { ...rest, blocking_task_ids: blockingTasks(row.id), source: { ...source, text: source.text?.slice(0, preview) ?? null, text_chars: source.text?.length ?? 0, text_truncated: (source.text?.length ?? 0) > preview } };
+}
+function ensureLocalQuestionOperator(): void {
+  // A tombstoned FK principal, not a registered agent or an authenticated user.
+  getDb().prepare("INSERT OR IGNORE INTO agents(name,registered_at,last_seen,paused,removed_at,role) VALUES(?,?,?,1,?,'local_operator')")
+    .run(LOCAL_GOAL_OPERATOR, now(), now(), now());
+}
+function localQuestionSource(text: string, scope: DecisionSource["scope"], ts: number): DecisionSource {
+  return { kind: "local_operator", verification: "local_operator_reported", author: "Local operator", text,
+    reference: "agent-bus:local-ui", occurred_at: ts, message_id: null, scope };
+}
+function questionAnswerCurrent(row: OwnerQuestionRow, decision?: DecisionRow): boolean {
+  if (row.state !== "answered" || !decision || decision.superseded_by || decision.project !== row.project ||
+    decision.area !== row.area || decision.team !== row.team || decision.repo_id !== row.repo_id ||
+    decision.task_id !== row.task_id || decision.goal_id !== row.goal_id) return false;
+  if (row.task_id) {
+    const task = getDb().prepare("SELECT project,area,team FROM tasks WHERE id=?").get(row.task_id) as Pick<TaskRow, "project" | "area" | "team"> | undefined;
+    if (!task || task.project !== row.project || task.area !== row.area || task.team !== row.team) return false;
+  }
+  return questionBlockerScopeIntact(row.id);
+}
+export function openQuestion(raw: OpenQuestionOptions) {
+  const opts = parseProjectInput(openQuestionSchema, raw);
+  return openQuestionInternal(opts, false);
+}
+function openQuestionInternal(opts: OpenQuestionOptions, operator: boolean) {
+  return getDb().transaction(() => {
+    const scope_key = questionScopeKey(opts);
+    if (operator) ensureLocalQuestionOperator(); else questionActor(opts);
+    if (opts.repo_id && !opts.goal_id) throw new BusError("INVALID_INPUT", "Question repo_id requires a linked goal_id");
+    if (opts.task_id && !sameQuestionScope(getTask(opts.task_id), opts)) throw new BusError("INVALID_INPUT", "Question task must exist in the exact scope");
+    if (opts.goal_id && !goalExists({ project: opts.project, team: opts.team, repo_id: opts.repo_id, goal_id: opts.goal_id })) throw new BusError("INVALID_INPUT", "Question goal must exist in the exact project/team/repository scope");
+    const existing = getDb().prepare("SELECT question_id,question,source_json FROM owner_question_keys WHERE scope_key=? AND key=?").get(scope_key, opts.key) as { question_id: number; question: string; source_json: string } | undefined;
+    let row = existing ? questionRow({ ...opts, question_id: existing.question_id }) : opts.duplicate_of ? questionRow({ ...opts, question_id: opts.duplicate_of }) : undefined;
+    const blockers = [...(opts.blocking_task_ids ?? [])].sort((a,b) => a-b);
+    if (row && JSON.stringify(blockers) !== JSON.stringify(blockingTasks(row.id))) throw new BusError("QUESTION_CONFLICT", "Question retries and duplicates must keep the original blocking tasks");
+    if (row && (row.decision_maker !== opts.decision_maker || row.task_id !== (opts.task_id ?? null) || row.goal_id !== (opts.goal_id ?? null))) throw new BusError("QUESTION_CONFLICT", "Question key/duplicate must keep the same decision maker and task/goal links; follow a question by ID instead");
+    if (existing && (existing.question !== opts.question || (opts.duplicate_of !== undefined && opts.duplicate_of !== row!.id))) throw new BusError("QUESTION_CONFLICT", "Question key already exists with different wording or duplicate target; inspect it before retrying");
+    if (existing) {
+      if (opts.source) {
+        const recorded = JSON.parse(existing.source_json) as DecisionSource;
+        const supplied = resolveDecisionSource(opts.by_agent, { source: opts.source }, { project: opts.project, area: opts.area ?? null, team: opts.team ?? null }, now());
+        if (recorded.kind !== supplied.kind || (supplied.kind !== "agent" &&
+          (["author", "text", "reference", "message_id", "occurred_at"] as const).some(key => recorded[key] !== supplied[key]))) {
+          throw new BusError("QUESTION_CONFLICT", "Question key already has different source evidence; preserve it and use a new explicit duplicate key");
+        }
+      }
+      followQuestionRow(row!, opts.by_agent); return { question: questionView(row!), reused: true };
+    }
+    const ts = now();
+    const sourceScope = { project: opts.project, area: opts.area ?? null, team: opts.team ?? null };
+    const source = operator ? localQuestionSource(opts.question, sourceScope, ts) : resolveDecisionSource(opts.by_agent, { source: opts.source }, sourceScope, ts);
+    if (!row) {
+      for (const id of blockers) {
+        const t = getTask(id);
+        if (!sameQuestionScope(t, opts) || TERMINAL_TASK_STATES.includes(t.state)) throw new BusError("INVALID_INPUT", "Blocking links require nonterminal tasks in the exact scope");
+        if (!operator && t.requested_by !== opts.by_agent && t.claimed_by !== opts.by_agent) throw new BusError("TASK_FORBIDDEN", "Only a task requester, holder or Local operator may add a blocking question");
+      }
+      const result = getDb().prepare(`INSERT INTO owner_questions(scope_key,project,area,team,repo_id,key,question,decision_maker,requested_by,source_json,task_id,goal_id,created_at,updated_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(scope_key, opts.project, opts.area ?? null, opts.team ?? null, opts.repo_id ?? null, opts.key, opts.question, opts.decision_maker, opts.by_agent, JSON.stringify(source), opts.task_id ?? null, opts.goal_id ?? null, ts, ts);
+      row = questionRow({ ...opts, question_id: Number(result.lastInsertRowid) });
+      for (const id of blockers) getDb().prepare("INSERT INTO owner_question_blockers(question_id,task_id) VALUES(?,?)").run(row.id, id);
+      if (blockers.length) questionNotifications(row, opts.by_agent);
+    }
+    getDb().prepare("INSERT INTO owner_question_keys(scope_key,key,question_id,question,source_json) VALUES(?,?,?,?,?)").run(scope_key, opts.key, row.id, opts.question, JSON.stringify(source));
+    questionEvent(row, opts.by_agent, opts.duplicate_of ? "duplicate_linked" : "opened", { key: opts.key });
+    followQuestionRow(row, opts.by_agent);
+    return { question: questionView(row), reused: opts.duplicate_of !== undefined };
+  }).immediate();
+}
+export function followQuestion(raw: FollowQuestionOptions) {
+  const opts = parseProjectInput(followQuestionSchema, raw);
+  return getDb().transaction(() => { questionActor(opts); const row = questionRow(opts); followQuestionRow(row, opts.by_agent); return { question: questionView(row) }; }).immediate();
+}
+export function getQuestion(raw: GetQuestionOptions) {
+  const opts = parseProjectInput(getQuestionSchema, raw);
+  return getDb().transaction(() => {
+    const row = questionRow(opts), limit = opts.limit ?? 20, preview = opts.source_preview_chars ?? 240;
+    const events = getDb().prepare(`SELECT e.*, k.question AS linked_question, k.source_json AS linked_source FROM owner_question_events e
+      LEFT JOIN owner_question_keys k ON k.scope_key=? AND k.key=e.key
+      WHERE e.question_id=? AND e.id < ? ORDER BY e.id DESC LIMIT ?`).all(row.scope_key, row.id, opts.before_event_id ?? Number.MAX_SAFE_INTEGER, limit + 1) as
+      { id: number; question_id: number; version: number; by_agent: string; kind: string; decision_id: number | null;
+        key: string | null; reason: string | null; created_at: number; operator_override: number; linked_question: string | null; linked_source: string | null }[];
+    const page = events.slice(0, limit).map(({ linked_source, ...event }) => {
+      const source = linked_source ? JSON.parse(linked_source) as DecisionSource : null;
+      return { ...event, linked_source: source ? { ...source, text: source.text?.slice(0, preview) ?? null, text_chars: source.text?.length ?? 0, text_truncated: (source.text?.length ?? 0) > preview } : null };
+    });
+    const decision = row.decision_id ? getDb().prepare("SELECT d.*, (SELECT n.id FROM decisions n WHERE n.supersedes_id=d.id) AS superseded_by FROM decisions d WHERE d.id=?").get(row.decision_id) as DecisionRow : undefined;
+    const answer_current = questionAnswerCurrent(row, decision);
+    return { question: questionView(row, preview), answer: decision ? toDecision(decision, preview) : null,
+      answer_current, warnings: row.state === "answered" && !answer_current ? ["Recorded answer is historical: its decision or linked task no longer matches this question's original scope or current decision."] : [],
+      follower_count: (getDb().prepare("SELECT COUNT(*) AS n FROM owner_question_followers WHERE question_id=?").get(row.id) as { n: number }).n,
+      events: page, has_more_events: events.length > limit, next_event_cursor: events.length > limit ? page.at(-1)!.id : null };
+  })();
+}
+export function listQuestions(raw: ListQuestionsOptions) {
+  const opts = parseProjectInput(listQuestionsSchema, raw), params: unknown[] = [questionScopeKey(opts)];
+  const where = ["q.scope_key = ?"];
+  if (opts.state !== "all") { where.push("q.state=?"); params.push(opts.state ?? "open"); }
+  if (opts.task_id !== undefined) { where.push("q.task_id=?"); params.push(opts.task_id); }
+  if (opts.blocking_task_id !== undefined) { where.push("EXISTS(SELECT 1 FROM owner_question_blockers b WHERE b.question_id=q.id AND b.task_id=?)"); params.push(opts.blocking_task_id); }
+  if (opts.goal_id !== undefined) { where.push("q.goal_id=?"); params.push(opts.goal_id); }
+  if (opts.before_id) { where.push("q.id < ?"); params.push(opts.before_id); }
+  if (opts.query) { where.push("EXISTS (SELECT 1 FROM owner_question_keys k WHERE k.question_id=q.id AND (instr(lower(k.question),lower(?))>0 OR instr(lower(k.key),lower(?))>0))"); params.push(opts.query, opts.query); }
+  const limit = opts.limit ?? 20;
+  const rows = getDb().prepare(`SELECT q.* FROM owner_questions q WHERE ${where.join(" AND ")} ORDER BY q.id DESC LIMIT ?`).all(...params, limit + 1) as OwnerQuestionRow[];
+  const items = rows.slice(0, limit).map(row => {
+    const decision = row.decision_id ? getDb().prepare("SELECT d.*, (SELECT n.id FROM decisions n WHERE n.supersedes_id=d.id) AS superseded_by FROM decisions d WHERE d.id=?").get(row.decision_id) as DecisionRow : undefined;
+    return { id: row.id, key: row.key, question: row.question.slice(0, 240), question_chars: row.question.length,
+    question_truncated: row.question.length > 240, decision_maker: row.decision_maker, requested_by: row.requested_by, state: row.state, version: row.version,
+    decision_id: row.decision_id, task_id: row.task_id, blocking_task_ids: blockingTasks(row.id), goal_id: row.goal_id, updated_at: row.updated_at, answer_current: questionAnswerCurrent(row, decision) };
+  });
+  return { items, has_more: rows.length > limit, next_cursor: rows.length > limit ? items.at(-1)!.id : null };
+}
+export function updateQuestion(raw: UpdateQuestionOptions) {
+  const opts = parseProjectInput(updateQuestionSchema, raw);
+  return updateQuestionInternal(opts, false);
+}
+function updateQuestionInternal(opts: UpdateQuestionOptions, operator: boolean, takeover = false) {
+  return getDb().transaction(() => {
+    if (operator) ensureLocalQuestionOperator(); else questionActor(opts);
+    const row = questionRow(opts);
+    if (row.version !== opts.expected_version) throw new BusError("QUESTION_CONFLICT", "Question revision changed; read it and reconcile before retrying");
+    const follows = !!getDb().prepare("SELECT 1 FROM owner_question_followers WHERE question_id=? AND agent=?").get(row.id, opts.by_agent);
+    if (!operator && !follows && row.decision_maker !== opts.by_agent) throw new BusError("INVALID_INPUT", "Follow this question before recording an answer or reopening it");
+    if (opts.action === "cancel" && row.requested_by !== opts.by_agent && !(operator && takeover)) throw new BusError("INVALID_INPUT", "Only the named requester may cancel this question; Local operator override must be explicit");
+    const state = opts.action === "answer" ? "answered" : opts.action === "cancel" ? "cancelled" : "open";
+    let operatorOverride = operator && opts.action === "cancel" && row.requested_by !== LOCAL_GOAL_OPERATOR;
+    if (row.state === state || (opts.action === "answer" && row.state !== "open")) throw new BusError("QUESTION_CONFLICT", "Invalid question transition; inspect the current state first");
+    if (opts.action === "answer") {
+      if (!questionBlockerScopeIntact(row.id)) throw new BusError("QUESTION_CONFLICT", "Blocking task scope changed; reconcile in the original scope");
+      if (row.task_id && !sameQuestionScope(getTask(row.task_id), opts)) throw new BusError("INVALID_INPUT", "Question task no longer matches the original scope; open a new scoped question");
+      const decision = getDb().prepare("SELECT d.*, (SELECT n.id FROM decisions n WHERE n.supersedes_id=d.id) AS superseded_by FROM decisions d WHERE d.id=?").get(opts.decision_id!) as DecisionRow | undefined;
+      if (!decision || !sameQuestionScope(decision, opts) || decision.repo_id !== (opts.repo_id ?? null) || decision.task_id !== row.task_id || decision.goal_id !== row.goal_id || decision.superseded_by) throw new BusError("INVALID_INPUT", "Answer requires an active decision with the exact scope and task/goal links");
+      const source = toDecision(decision).source;
+      if (!operator && (!["message", "external_quote"].includes(source.kind) || source.author !== row.decision_maker)) throw new BusError("INVALID_INPUT", "Answer requires sourced wording attributed to the intended decision maker; a summary alone is not an answer");
+      if (operator && (source.kind !== "local_operator" || decision.by_agent !== LOCAL_GOAL_OPERATOR)) throw new BusError("INVALID_INPUT", "Local answers require server-recorded Local operator provenance");
+      if (operator && source.overrides_recorder) operatorOverride = true;
+    }
+    const ts = now(), decision_id = opts.action === "answer" ? opts.decision_id! : row.decision_id;
+    getDb().prepare("UPDATE owner_questions SET state=?,version=version+1,decision_id=?,reason=?,updated_at=? WHERE id=? AND version=?").run(state, decision_id, opts.reason ?? null, ts, row.id, opts.expected_version);
+    const updated = { ...row, state: state as OwnerQuestionRow["state"], version: row.version + 1, decision_id, reason: opts.reason ?? null, updated_at: ts };
+    questionEvent(updated, opts.by_agent, opts.action === "answer" ? "answered" : opts.action === "cancel" ? "cancelled" : "reopened", { decision_id: opts.decision_id, reason: opts.reason, operator_override: operatorOverride });
+    questionNotifications(updated, opts.by_agent);
+    return { question: questionView(updated) };
+  }).immediate();
+}
+
+function questionAnswerTarget(row: OwnerQuestionRow): DecisionRow | null {
+  if (!questionBlockerScopeIntact(row.id)) throw new BusError("QUESTION_CONFLICT", "Blocking task scope changed; reconcile in the original scope");
+  if (row.task_id && !sameQuestionScope(getTask(row.task_id), { project: row.project, area: row.area ?? undefined, team: row.team ?? undefined })) throw new BusError("INVALID_INPUT", "Question task no longer matches the original scope");
+  if (!row.decision_id) return null;
+  const target = getDb().prepare(`WITH RECURSIVE chain(id) AS (
+    SELECT ? UNION SELECT d.id FROM decisions d JOIN chain c ON d.supersedes_id=c.id
+  ) SELECT d.* FROM decisions d JOIN chain c ON d.id=c.id WHERE NOT EXISTS(SELECT 1 FROM decisions n WHERE n.supersedes_id=d.id)`).get(row.decision_id) as DecisionRow | undefined;
+  if (!target || target.project !== row.project || target.area !== row.area || target.team !== row.team || target.repo_id !== row.repo_id || target.goal_id !== row.goal_id || target.task_id !== row.task_id) throw new BusError("QUESTION_CONFLICT", "Answer lineage no longer matches this question; inspect its history");
+  return target;
+}
+export function getLocalQuestionAnswerTarget(raw: GetQuestionOptions): Decision | null {
+  const opts = parseProjectInput(getQuestionSchema, raw);
+  const target = questionAnswerTarget(questionRow(opts));
+  return target ? toDecision(target) : null;
+}
+export function writeLocalQuestion(raw: unknown) {
+  const opts = parseProjectInput(writeLocalQuestionSchema, raw);
+  return getDb().transaction(() => {
+    if (opts.action === "open") {
+      const { action: _action, ...input } = opts;
+      return openQuestionInternal({ ...input, by_agent: LOCAL_GOAL_OPERATOR }, true);
+    }
+    const row = questionRow(opts);
+    if (row.version !== opts.expected_version) throw new BusError("QUESTION_CONFLICT", "Question revision changed; review the latest question before saving");
+    if (opts.action === "answer") {
+      if (row.state !== "open") throw new BusError("QUESTION_CONFLICT", "Reopen this question with a reason before changing its answer");
+      const target = questionAnswerTarget(row);
+      if ((target?.id ?? null) !== opts.expected_decision_id) throw new BusError("QUESTION_CONFLICT", "Answer evidence changed; review the latest decision before saving");
+      if (target && target.by_agent !== LOCAL_GOAL_OPERATOR && !opts.takeover) throw new BusError("INVALID_INPUT", "Replacing another recorder's answer requires explicit Local operator override");
+      const decision = recordDecisionInternal({ project: row.project, area: row.area, team: row.team, repo_id: row.repo_id ?? undefined,
+        task_id: row.task_id ?? undefined, goal_id: row.goal_id ?? undefined, by_agent: LOCAL_GOAL_OPERATOR,
+        decision: opts.summary, supersedes_id: target?.id }, { text: opts.answer, takeover: opts.takeover });
+      return updateQuestionInternal({ ...opts, by_agent: LOCAL_GOAL_OPERATOR, decision_id: decision.id }, true);
+    }
+    return updateQuestionInternal({ ...opts, by_agent: LOCAL_GOAL_OPERATOR }, true, opts.takeover);
+  }).immediate();
 }
 
 export interface RecordTestResultOptions {
@@ -4169,16 +5349,14 @@ export function remember(opts: RememberOptions): Memory {
   if (opts.task_id !== undefined && opts.task_id !== null) {
     getTaskRow(opts.task_id);
   }
-  if (opts.supersedes_id !== undefined && opts.supersedes_id !== null) {
-    const exists = getDb()
-      .prepare("SELECT 1 FROM memories WHERE id = ?")
-      .get(opts.supersedes_id);
-    if (!exists) throw new BusError("INVALID_INPUT", `supersedes_id ${opts.supersedes_id} does not exist`);
-  }
   const ts = now();
   const project = opts.project !== undefined ? opts.project : byAgent.project;
   const area = opts.area !== undefined ? opts.area : byAgent.area;
   const team = opts.team !== undefined ? opts.team : byAgent.team;
+  if (opts.supersedes_id != null && !getDb().prepare(
+    "SELECT 1 FROM memories WHERE id=? AND project IS ? AND team IS ? AND area IS ?"
+  ).get(opts.supersedes_id, project, team, area))
+    throw new BusError("INVALID_INPUT", "No memory to supersede in the exact project, team and area.");
   const info = getDb()
     .prepare(
       `INSERT INTO memories
@@ -4530,7 +5708,7 @@ export function activityTimeline(opts: ActivityOptions = {}): ActivityItem[] {
       test_result: result,
     });
   }
-  for (const decision of listDecisions({ ...scope, limit })) {
+  for (const decision of listDecisions({ ...scope, limit, status: "all" })) {
     if (decision.created_at < since) continue;
     items.push({
       source: "decision",
@@ -5063,10 +6241,17 @@ export interface ReviewGateReport {
   board: ProjectBoard;
 }
 
-export function finalReport(opts: ListTasksOptions = {}): FinalReport {
+export function finalReport(opts: ListTasksOptions = {}): FinalReport & { owner_question_gate: ReturnType<typeof questionGate> } {
   const tasks = listTasks({ ...opts, include_terminal: true, limit: opts.limit ?? 500 });
   const testResults = listTestResults({ project: opts.project, area: opts.area, team: opts.team, limit: 100 });
-  return buildFinalReport(tasks, testResults, finalReportWarnings(opts, tasks));
+  const report = buildFinalReport(tasks, testResults, finalReportWarnings(opts, tasks));
+  const unresolved = unresolvedTaskQuestions(tasks.filter(t => t.state !== "failed" && t.state !== "canceled").map(t => t.id), 11);
+  if (unresolved.length) {
+    report.safe_to_commit = report.safe_to_push = false;
+    for (const q of unresolved.slice(0,10)) report.known_risks.push(q.visible ? `Task #${q.task_id} needs a current answer to owner question #${q.id}.` : `Task #${q.task_id} has an unresolved dependency in its previous scope.`);
+    if (unresolved.length > 10) report.known_risks.push("More unresolved task-question links exist. Inspect questions for the relevant tasks.");
+  }
+  return { ...report, owner_question_gate: questionGate(unresolved, 10) };
 }
 
 function finalReportWarnings(opts: ListTasksOptions, tasks: Task[]): string[] {
@@ -5106,4 +6291,1188 @@ export function reviewGate(opts: ListTasksOptions = {}): ReviewGateReport {
     final_report: report,
     board,
   };
+}
+
+// Project context deliberately does not use the legacy wildcard/global scope helpers.
+interface KnowledgeRow extends Omit<Knowledge, "team" | "repo_id" | "paths" | "evidence" | "pinned" | "provenance"> {
+  team: string;
+  repo_id: string;
+  paths: string;
+  evidence: string;
+  pinned: number;
+}
+interface KnowledgePreviewRow extends Omit<KnowledgeRow, "content" | "paths" | "evidence"> {
+  content_chars: number;
+  path_count: number;
+  evidence_count: number;
+}
+const CURRENT_KNOWLEDGE = `NOT EXISTS (
+  SELECT 1 FROM knowledge_revisions newer WHERE newer.project = k.project AND newer.team = k.team
+    AND newer.repo_id = k.repo_id AND newer.key = k.key AND newer.version > k.version
+)`;
+const knowledgePreviewColumns = (labels:string) => `k.id, k.project, k.team, k.repo_id, k.task_id, k.key, k.version,
+  k.kind, k.status, ${labels}, k.pinned, k.by_agent, k.created_at,
+  length(k.content) AS content_chars, json_array_length(k.paths) AS path_count,
+  json_array_length(k.evidence) AS evidence_count`;
+const KNOWLEDGE_PREVIEW_COLUMNS = knowledgePreviewColumns("k.title, k.summary");
+const RANK_PREVIEW_COLUMNS = knowledgePreviewColumns("substr(k.title,1,200) AS title, substr(k.summary,1,2000) AS summary");
+
+function requireContextWriter(opts: ProjectScope & { by_agent: string; task_id?: number }): void {
+  validateName(opts.by_agent);
+  requireAgent(opts.by_agent);
+  if (opts.task_id !== undefined) requireContextTask(opts.task_id, opts);
+}
+
+function requireContextTask(taskId: number, scope: ProjectScope): void {
+  const task = getDb().prepare("SELECT 1 FROM tasks WHERE id = ? AND project = ? AND team IS ?")
+    .get(taskId, scope.project, scope.team ?? null);
+  if (!task) throw new BusError("TASK_FORBIDDEN", "task does not exist in the exact project/team scope");
+}
+
+type ReservationScope = ProjectScope & {repo_id:string};
+type ReservationRow = Omit<EditReservation,"paths"|"state"|"team"> & {
+  paths:string; team:string; initial_ttl:number; allow_conflicts:number;
+};
+const reservationScopeSql = "project=? AND team=? AND repo_id=?";
+const reservationBinds = (s:ReservationScope) => [s.project,s.team??"",s.repo_id];
+function reservationView(row:ReservationRow, at:number):EditReservation {
+  return {id:row.id,project:row.project,team:row.team||null,repo_id:row.repo_id,by_agent:row.by_agent,request_id:row.request_id,
+    paths:JSON.parse(row.paths) as string[],task_id:row.task_id,version:row.version,created_at:row.created_at,
+    updated_at:row.updated_at,expires_at:row.expires_at,released_at:row.released_at,
+    state:row.released_at!==null?"released":row.expires_at<=at?"expired":"active"};
+}
+
+function reservationConflicts(s:ReservationScope, paths:string, at:number, exclude:number) {
+  const db=getDb();
+  const live="r.project=@project AND r.repo_id=@repo AND r.id!=@exclude AND r.released_at IS NULL AND r.expires_at>@at";
+  // instr is literal and case-sensitive. Only an explicit trailing slash matches descendants.
+  const overlaps=`(p.value=q.value OR (substr(p.value,-1)='/' AND instr(q.value,p.value)=1)
+    OR (substr(q.value,-1)='/' AND instr(p.value,q.value)=1))`;
+  const params={project:s.project,team:s.team??"",repo:s.repo_id,paths,at,exclude};
+  // Check existence per requested path. The number of other teams/rows never affects the preview cap.
+  const cross=db.prepare(`SELECT q.value FROM json_each(@paths) q WHERE EXISTS (
+    SELECT 1 FROM edit_reservations r,json_each(r.paths) p WHERE ${live} AND r.team!=@team AND ${overlaps})`
+  ).pluck().all(params) as string[];
+  const local=db.prepare(`SELECT r.id AS reservation_id,r.by_agent,r.expires_at,
+    (SELECT json_group_array(q.value) FROM json_each(@paths) q WHERE EXISTS
+      (SELECT 1 FROM json_each(r.paths) p WHERE ${overlaps})) AS overlapping
+    FROM edit_reservations r WHERE ${live} AND r.team=@team AND overlapping!='[]'
+    ORDER BY r.id DESC LIMIT 101`).all(params) as {reservation_id:number;by_agent:string;expires_at:number;overlapping:string}[];
+  const conflicts:EditReservationConflict[]=cross.length?[{cross_team:true,paths:cross}]:[];
+  const room=100-conflicts.length;
+  for(const {overlapping,...detail} of local.slice(0,room)) conflicts.push({...detail,paths:JSON.parse(overlapping) as string[]});
+  return {conflicts,conflicts_truncated:local.length>room};
+}
+
+function rejectReservationOverlap():never {
+  throw new BusError("EDIT_RESERVATION_CONFLICT","Requested paths overlap an active advisory reservation.");
+}
+
+type TaskEditBinding={task_id:number;project:string;team:string|null;area:string|null;repo_id:string;holder:string;
+  reservation_id:number;accepted_version:number;paths:string;bound_at:number;epoch:number;invalidated:number};
+function editCitation(b:TaskEditBinding):EditReservationCitation {
+  return {repo_id:b.repo_id,reservation_id:b.reservation_id,accepted_version:b.accepted_version,
+    paths:JSON.parse(b.paths) as string[],bound_by:b.holder,bound_at:b.bound_at};
+}
+function taskBinding(id:number) {
+  return getDb().prepare("SELECT * FROM task_edit_bindings WHERE task_id=?").get(id) as TaskEditBinding|undefined;
+}
+function canonicalTaskEdits(t:TaskRow):string[]|undefined {
+  if(!["edit_files","propose_patch"].includes(t.mode)) return undefined;
+  try { return ReserveEdits.shape.paths.safeParse(JSON.parse(t.edit_scope)).data; }
+  catch { return undefined; }
+}
+function validEditTaskScope(t:TaskRow,repo_id:string) {
+  return ReadEditReservations.safeParse({project:t.project,team:t.team??undefined,repo_id}).success &&
+    (t.area===null || ReadEditReservations.shape.project.safeParse(t.area).success);
+}
+function pathsCovered(taskPaths:string[],reserved:string[]) {
+  return taskPaths.every(p=>reserved.some(r=>r===p || (r.endsWith("/") && p.startsWith(r))));
+}
+function inspectEditBinding(t:TaskRow,b:TaskEditBinding,at:number,holder:string|null=t.claimed_by):TaskEditGuard {
+  const hidden={binding:null,status:"stale",as_of:at,expires_at:null,conflicts:[],conflicts_truncated:false,advisory:true} as const;
+  if(b.invalidated || t.project!==b.project || t.team!==b.team || t.area!==b.area || holder!==b.holder) return {...hidden,conflicts:[]};
+  const guard:TaskEditGuard={...hidden,binding:editCitation(b),conflicts:[]};
+  const paths=canonicalTaskEdits(t);
+  if(!validEditTaskScope(t,b.repo_id) || !paths || JSON.stringify(paths)!==b.paths) return guard;
+  const r=getDb().prepare(`SELECT * FROM edit_reservations WHERE id=? AND task_id=? AND project=? AND team=? AND repo_id=? AND by_agent=?`)
+    .get(b.reservation_id,t.id,t.project,t.team??"",b.repo_id,holder) as ReservationRow|undefined;
+  if(!r) return guard;
+  guard.expires_at=r.expires_at;
+  if(r.version<b.accepted_version || !pathsCovered(paths,JSON.parse(r.paths) as string[])) return guard;
+  if(r.released_at!==null) return {...guard,status:"released"};
+  if(r.expires_at<=at) return {...guard,status:"expired"};
+  const warnings=reservationConflicts({project:b.project,team:b.team??undefined,repo_id:b.repo_id},b.paths,at,r.id);
+  return {...guard,...warnings,status:warnings.conflicts.length?(r.allow_conflicts?"override":"conflicted"):"active"};
+}
+function requireLiveEditGuard(guard:TaskEditGuard) {
+  if(guard.status==="conflicted") rejectReservationOverlap();
+  if(guard.status==="expired" || guard.status==="released")
+    throw new BusError("EDIT_GUARD_UNAVAILABLE","No live owned edit reservation for this task.");
+  if(guard.status!=="active" && guard.status!=="override")
+    throw new BusError("EDIT_GUARD_STALE","Task edit binding no longer matches.");
+}
+function taskEditGuard(t:TaskRow,at:number):TaskEditGuard|undefined {
+  const b=taskBinding(t.id);
+  return b?inspectEditBinding(t,b,at):undefined;
+}
+// Caller supplies the current/prospective holder only after normal task authority checks.
+function bindTaskEdits(t:TaskRow,holder:string,raw:EditReservationRef|undefined,at:number,persist=true):TaskEditGuard|undefined {
+  const old=taskBinding(t.id);
+  if(raw===undefined) {
+    if(!old) return undefined;
+    const guard=inspectEditBinding(t,old,at,holder);requireLiveEditGuard(guard);return guard;
+  }
+  const parsed=EditReservationRef.safeParse(raw),paths=canonicalTaskEdits(t);
+  if(!parsed.success || !paths || !validEditTaskScope(t,parsed.data.repo_id))
+    throw new BusError("EDIT_GUARD_INVALID","A concrete task scope and canonical nonempty edit scope are required.");
+  const ref=parsed.data;
+  if(old && old.repo_id!==ref.repo_id) throw new BusError("EDIT_GUARD_STALE","Enrolled task repository cannot change.");
+  const r=getDb().prepare(`SELECT * FROM edit_reservations WHERE id=? AND task_id=? AND project=? AND team=? AND repo_id=? AND by_agent=?`)
+    .get(ref.reservation_id,t.id,t.project,t.team??"",ref.repo_id,holder) as ReservationRow|undefined;
+  if(!r || r.released_at!==null || r.expires_at<=at)
+    throw new BusError("EDIT_GUARD_UNAVAILABLE","No live owned edit reservation for this task.");
+  if(r.version!==ref.expected_version) throw new BusError("EDIT_GUARD_STALE","Reservation version no longer matches.");
+  if(!pathsCovered(paths,JSON.parse(r.paths) as string[]))
+    throw new BusError("EDIT_GUARD_INVALID","Reservation does not cover canonical task edit paths.");
+  const b:TaskEditBinding={task_id:t.id,project:t.project!,team:t.team,area:t.area,repo_id:ref.repo_id,holder,
+    reservation_id:r.id,accepted_version:r.version,paths:JSON.stringify(paths),bound_at:at,epoch:old?.epoch??0,invalidated:0};
+  const guard=inspectEditBinding(t,b,at,holder);requireLiveEditGuard(guard);
+  if(persist) getDb().prepare(`INSERT INTO task_edit_bindings(task_id,project,team,area,repo_id,holder,reservation_id,accepted_version,paths,bound_at,epoch,invalidated)
+    VALUES(@task_id,@project,@team,@area,@repo_id,@holder,@reservation_id,@accepted_version,@paths,@bound_at,@epoch,0)
+    ON CONFLICT(task_id) DO UPDATE SET project=excluded.project,team=excluded.team,area=excluded.area,holder=excluded.holder,
+      reservation_id=excluded.reservation_id,accepted_version=excluded.accepted_version,paths=excluded.paths,bound_at=excluded.bound_at,invalidated=0`).run(b);
+  return guard;
+}
+const attemptEditGuard:AttemptEditGuard=(s,at)=>{
+  const t=getTaskRow(s.task_id);
+  if(s.action==="start") {
+    const guard=bindTaskEdits(t,s.agent,s.edit_reservation,at);
+    return guard?{citation:guard.binding!,expires_at:guard.expires_at!,epoch:taskBinding(t.id)!.epoch}:undefined;
+  }
+  const a=getDb().prepare(`SELECT task_id,project,team,area,edit_reservation,edit_guard_epoch FROM execution_attempts WHERE id=? AND task_id=?`)
+    .get(s.attempt_id!,s.task_id) as {task_id:number;project:string;team:string|null;area:string|null;edit_reservation:string|null;edit_guard_epoch:number|null};
+  if(a.edit_reservation===null) {
+    if(taskBinding(t.id)) throw new BusError("EDIT_GUARD_STALE","Attempt predates task enrollment.");
+    return undefined;
+  }
+  const c=JSON.parse(a.edit_reservation) as EditReservationCitation;
+  const current=taskBinding(t.id);
+  if(!current || a.edit_guard_epoch===null || current.invalidated || current.epoch!==a.edit_guard_epoch)
+    throw new BusError("EDIT_GUARD_STALE","Task changed after this attempt reservation was pinned.");
+  const b:TaskEditBinding={task_id:a.task_id,project:a.project,team:a.team,area:a.area,repo_id:c.repo_id,
+    holder:c.bound_by,reservation_id:c.reservation_id,accepted_version:c.accepted_version,paths:JSON.stringify(c.paths),bound_at:c.bound_at,
+    epoch:a.edit_guard_epoch,invalidated:0};
+  const guard=inspectEditBinding(t,b,at,s.agent);requireLiveEditGuard(guard);
+  return {citation:c,expires_at:guard.expires_at!,epoch:a.edit_guard_epoch};
+};
+
+export function reserveEdits(input:unknown) {
+  const s=parseProjectInput(ReserveEdits,input),db=getDb();
+  return db.transaction(()=>{
+    const at=now(),paths=JSON.stringify(s.paths),b=reservationBinds(s);
+    requireAgent(s.by_agent);
+    const old=db.prepare(`SELECT * FROM edit_reservations WHERE ${reservationScopeSql} AND by_agent=? AND request_id=?`)
+      .get(...b,s.by_agent,s.request_id) as ReservationRow|undefined;
+    if(old && (old.paths!==paths || old.task_id!==(s.task_id??null) || old.initial_ttl!==s.ttl_seconds ||
+      old.allow_conflicts!==Number(s.allow_conflicts))) throw new BusError("EDIT_RESERVATION_CONFLICT","Request ID was already used with different inputs.");
+    // A retry returns the original record even if its task has since moved or its lease ended.
+    if(!old && s.task_id!==undefined) requireContextTask(s.task_id,s);
+    const warnings=reservationConflicts(s,paths,at,old?.id??0);
+    if(!old && !s.allow_conflicts && warnings.conflicts.length) rejectReservationOverlap();
+    const row=old??db.prepare(`INSERT INTO edit_reservations
+      (project,team,repo_id,by_agent,request_id,paths,task_id,initial_ttl,allow_conflicts,created_at,updated_at,expires_at)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *`)
+      .get(...b,s.by_agent,s.request_id,paths,s.task_id??null,s.ttl_seconds,Number(s.allow_conflicts),at,at,at+s.ttl_seconds*1000) as ReservationRow;
+    return {reservation:reservationView(row,at),replayed:!!old,advisory:true as const,...warnings};
+  }).immediate();
+}
+
+export function listEditReservations(input:unknown) {
+  const s=parseProjectInput(ReadEditReservations,input),at=now();
+  const filter={active:" AND released_at IS NULL AND expires_at>?",expired:" AND released_at IS NULL AND expires_at<=?",
+    released:" AND released_at IS NOT NULL",all:""}[s.state];
+  const rows=getDb().prepare(`SELECT * FROM edit_reservations WHERE ${reservationScopeSql}${filter}
+    ${s.before_id===undefined?"":"AND id<?"} ORDER BY id DESC LIMIT ?`).all(...reservationBinds(s),
+    ...(s.state==="active"||s.state==="expired"?[at]:[]),...(s.before_id===undefined?[]:[s.before_id]),s.limit+1) as ReservationRow[];
+  const items=rows.slice(0,s.limit).map(r=>reservationView(r,at)),has_more=rows.length>s.limit;
+  return {items,has_more,next_cursor:has_more?items[items.length-1]!.id:null,as_of:at,advisory:true as const};
+}
+
+export function updateEditReservation(input:unknown) {
+  const s=parseProjectInput(UpdateEditReservation,input),db=getDb();
+  return db.transaction(()=>{
+    const at=now(),b=reservationBinds(s);
+    requireAgent(s.by_agent);
+    const row=db.prepare(`SELECT * FROM edit_reservations WHERE ${reservationScopeSql} AND id=?`).get(...b,s.reservation_id) as ReservationRow|undefined;
+    if(!row) throw new BusError("EDIT_RESERVATION_NOT_FOUND","No reservation in the exact requested scope.");
+    if(row.by_agent!==s.by_agent) throw new BusError("EDIT_RESERVATION_FORBIDDEN","Only the reservation holder may update it.");
+    const stale=()=>new BusError("EDIT_RESERVATION_VERSION_CONFLICT","Reservation version no longer matches.");
+    if(row.version!==s.expected_version) throw stale();
+    if(row.released_at!==null) {
+      if(s.action==="release") return {reservation:reservationView(row,at),advisory:true as const};
+      throw new BusError("EDIT_RESERVATION_CLOSED","Released reservations cannot be renewed.");
+    }
+    if(s.action==="renew") {
+      if(row.expires_at<=at) throw new BusError("EDIT_RESERVATION_EXPIRED","Expired reservations cannot be renewed; acquire a fresh request.");
+      if(row.task_id!==null) requireContextTask(row.task_id,s);
+      if(!row.allow_conflicts && reservationConflicts(s,row.paths,at,row.id).conflicts.length) rejectReservationOverlap();
+    }
+    const updated=db.prepare(`UPDATE edit_reservations SET expires_at=?,released_at=?,updated_at=?,version=version+1
+      WHERE id=? AND version=? RETURNING *`).get(s.action==="renew"?at+(s.ttl_seconds??900)*1000:row.expires_at,
+      s.action==="release"?at:null,at,row.id,s.expected_version) as ReservationRow|undefined;
+    if(!updated) throw stale();
+    return {reservation:reservationView(updated,at),advisory:true as const};
+  }).immediate();
+}
+
+function toKnowledge(row: KnowledgeRow): Knowledge {
+  return { ...row, team: row.team || null, repo_id: row.repo_id || null,
+    paths: JSON.parse(row.paths) as string[], evidence: JSON.parse(row.evidence) as Knowledge["evidence"],
+    pinned: row.pinned === 1, provenance: "caller_reported" };
+}
+
+function toKnowledgePreview(row: KnowledgePreviewRow, chars: number): KnowledgePreview {
+  return { ...row, team: row.team || null, repo_id: row.repo_id || null,
+    title: row.title.slice(0, chars), summary: row.summary.slice(0, chars),
+    pinned: row.pinned === 1, provenance: "caller_reported",
+    preview_truncated: row.title.length > chars || row.summary.length > chars };
+}
+
+function readGoalData(content: string): GoalStatusData {
+  let value: unknown;
+  try { value = JSON.parse(content); }
+  catch { throw new BusError("INVALID_INPUT", "Goal status content must be valid JSON"); }
+  return parseProjectInput(goalStatusDataSchema, value);
+}
+
+function validateGoalKnowledge(opts: ReturnType<typeof writeKnowledgeSchema.parse>, current?: { kind: string; content: string }, operator: false | { takeover: boolean } = false): void {
+  if (opts.kind !== "goal_status" || !opts.key.startsWith(GOAL_STATUS_PREFIX) || (current && current.kind !== "goal_status")) {
+    throw new BusError("INVALID_INPUT", "Goal status keys cannot be converted to or from other knowledge kinds");
+  }
+  parseProjectInput(goalIdSchema, opts.key.slice(GOAL_STATUS_PREFIX.length));
+  if (opts.status === "proposed" || opts.task_id !== undefined) throw new BusError("INVALID_INPUT", "Goal status uses active/archived and data.task_ids");
+  const data = readGoalData(opts.content);
+  const previous = current ? readGoalData(current.content) : null;
+  const maintainer = previous?.owner ?? data.owner;
+  if (operator && (!current && operator.takeover || opts.by_agent !== LOCAL_GOAL_OPERATOR || data.owner !== LOCAL_GOAL_OPERATOR)) throw new BusError("INVALID_INPUT", "Invalid local operator goal action");
+  if (opts.by_agent !== maintainer && !(operator && operator.takeover)) throw new BusError("TASK_FORBIDDEN", "GOAL_OWNER_REQUIRED: only the current maintainer can update or explicitly take over this goal");
+  for (const name of operator ? [] : [opts.by_agent, data.owner]) {
+    if (name === LOCAL_GOAL_OPERATOR) throw new BusError("TASK_FORBIDDEN", "Local operator attribution is reserved for the Local UI path");
+    const agent = requireAgent(name);
+    if (agent.project !== opts.project || agent.team !== (opts.team ?? null)) throw new BusError("TASK_FORBIDDEN", "Goal author and maintainer must be registered in the exact project/team scope");
+  }
+  for (const taskId of data.task_ids) requireContextTask(taskId, opts);
+  for (const ref of [...data.evidence, ...data.checks.flatMap(check => check.evidence)]) {
+    if (ref.source === "task") {
+      if (!/^[1-9][0-9]*$/.test(ref.ref) || !Number.isSafeInteger(Number(ref.ref))) throw new BusError("INVALID_INPUT", "Task evidence requires a numeric task ID");
+      requireContextTask(Number(ref.ref), opts);
+    }
+    if (ref.source === "message") {
+      if (!/^[1-9][0-9]*$/.test(ref.ref) || !Number.isSafeInteger(Number(ref.ref)) || !getDb().prepare("SELECT 1 FROM messages WHERE id = ? AND project = ? AND team IS ?").get(Number(ref.ref), opts.project, opts.team ?? null)) {
+        throw new BusError("INVALID_INPUT", "Message evidence must identify a message in this exact project/team scope");
+      }
+    }
+  }
+  for (const stream of data.coverage.threads) {
+    if (!getDb().prepare("SELECT 1 FROM messages WHERE thread_id = ? AND project = ? AND team IS ? LIMIT 1").get(stream.thread_id, opts.project, opts.team ?? null) ||
+      (stream.through_message_id !== 0 && !getDb().prepare("SELECT 1 FROM messages WHERE id = ? AND thread_id = ? AND project = ? AND team IS ?").get(stream.through_message_id, stream.thread_id, opts.project, opts.team ?? null))) {
+      throw new BusError("INVALID_INPUT", "GOAL_COVERAGE_INVALID: thread checkpoint must reference a scoped existing message (or 0)");
+    }
+  }
+  for (const stream of data.coverage.tasks) {
+    if (stream.through_event_id !== 0 && !getDb().prepare("SELECT 1 FROM task_events WHERE id = ? AND task_id = ? AND project = ? AND team IS ?").get(stream.through_event_id, stream.task_id, opts.project, opts.team ?? null)) {
+      throw new BusError("INVALID_INPUT", "GOAL_COVERAGE_INVALID: task checkpoint must reference a scoped event (or 0)");
+    }
+  }
+  // Coverage cannot silently forget a stream or move backward on an update.
+  for (const old of previous?.coverage.threads ?? []) {
+    const next = data.coverage.threads.find(s => s.thread_id === old.thread_id);
+    if (!next || next.through_message_id < old.through_message_id) throw new BusError("INVALID_INPUT", "GOAL_COVERAGE_INVALID: retain thread coverage and monotonic checkpoints");
+  }
+  for (const old of previous?.coverage.tasks ?? []) {
+    const next = data.coverage.tasks.find(s => s.task_id === old.task_id);
+    if (!next || next.through_event_id < old.through_event_id) throw new BusError("INVALID_INPUT", "GOAL_COVERAGE_INVALID: retain task coverage and monotonic checkpoints");
+  }
+  opts.summary = goalStatusSummary(data);
+  opts.content = JSON.stringify(data);
+  opts.evidence = data.evidence;
+}
+
+export function writeGoalStatus(input: WriteGoalStatusOptions): GoalStatusResult {
+  const { goal_id, data, archived, ...opts } = parseProjectInput(writeGoalStatusSchema, input);
+  return getDb().transaction(() => {
+    const saved = writeKnowledge({ ...opts, key: GOAL_STATUS_PREFIX + goal_id, kind: "goal_status", status: archived ? "archived" : "active",
+      summary: goalStatusSummary(data), content: JSON.stringify(data), evidence: data.evidence, pinned: !archived });
+    return getGoalStatus({ project: opts.project, team: opts.team, repo_id: opts.repo_id, goal_id, version: saved.version });
+  }).immediate();
+}
+
+export function writeLocalGoalStatus(input: unknown): GoalStatusResult {
+  const { goal_id, data: supplied, archived, takeover, ...opts } = parseProjectInput(writeLocalGoalStatusSchema, input);
+  const data = parseProjectInput(goalStatusDataSchema, { ...supplied, owner: LOCAL_GOAL_OPERATOR });
+  return getDb().transaction(() => {
+    const saved = writeKnowledgeInternal({ ...opts, by_agent: LOCAL_GOAL_OPERATOR, key: GOAL_STATUS_PREFIX + goal_id, kind: "goal_status",
+      status: archived ? "archived" : "active", summary: goalStatusSummary(data), content: JSON.stringify(data), evidence: data.evidence, pinned: !archived }, { takeover });
+    return getGoalStatus({ project: opts.project, team: opts.team, repo_id: opts.repo_id, goal_id, version: saved.version });
+  }).immediate();
+}
+
+function goalExists(input: GetGoalStatusOptions): boolean {
+  const s = parseProjectInput(getGoalStatusSchema, input);
+  return !!getDb().prepare("SELECT 1 FROM knowledge_revisions WHERE project=? AND team=? AND repo_id=? AND key=? AND kind='goal_status' LIMIT 1")
+    .get(s.project, s.team ?? "", s.repo_id ?? "", GOAL_STATUS_PREFIX + s.goal_id);
+}
+
+function liveGoalLinks(s: GetGoalStatusOptions): NonNullable<GoalStatusResult["live_links"]> {
+  const params = [s.project, s.team ?? null, s.repo_id ?? null, s.goal_id];
+  const pageSize = 5;
+  const questions = getDb().prepare(`SELECT id,project,area,team,repo_id,version,substr(question,1,180) AS preview
+    FROM owner_questions WHERE project=? AND team IS ? AND repo_id IS ? AND goal_id=? AND state='open'
+    ${s.before_question_id === undefined ? "" : "AND id<?"} ORDER BY id DESC LIMIT ?`)
+    .all(...params, ...(s.before_question_id === undefined ? [] : [s.before_question_id]), pageSize + 1) as
+    (Pick<OwnerQuestionRow, "id"|"project"|"area"|"team"|"repo_id"|"version"> & { preview: string })[];
+  const decisions = getDb().prepare(`SELECT id,area,supersedes_id,substr(decision,1,180) AS preview,
+    COALESCE(json_extract(source_json,'$.verification'),'legacy_unattributed') AS verification
+    FROM decisions d WHERE project=? AND team IS ? AND repo_id IS ? AND goal_id=?
+    AND NOT EXISTS(SELECT 1 FROM decisions n WHERE n.supersedes_id=d.id)
+    ${s.before_decision_id === undefined ? "" : "AND id<?"} ORDER BY id DESC LIMIT ?`)
+    .all(...params, ...(s.before_decision_id === undefined ? [] : [s.before_decision_id]), pageSize + 1) as NonNullable<GoalStatusResult["live_links"]>["decisions"];
+  return { questions: questions.slice(0, pageSize).map(q => ({ lookup: questionLookup(q), preview: q.preview, version: q.version })),
+    decisions: decisions.slice(0, pageSize), next_question_cursor: questions.length > pageSize ? questions[pageSize-1]!.id : null,
+    next_decision_cursor: decisions.length > pageSize ? decisions[pageSize-1]!.id : null };
+}
+
+export function getGoalStatus(input: GetGoalStatusOptions): GoalStatusResult {
+  const { goal_id, stale_after_ms, before_question_id, before_decision_id, ...opts } = parseProjectInput(getGoalStatusSchema, input);
+  return getDb().transaction(() => {
+    const row = getKnowledge({ ...opts, key: GOAL_STATUS_PREFIX + goal_id });
+    const at = now();
+    const result: GoalStatusResult = { record: row, data: null, coverage: [], linked_tasks: [], warnings: [], age_ms: null, stale: true,
+      as_of: at, coverage_scope: "declared_streams_only", provenance: "caller_reported", writer: null, latest_version: null, live_links: null };
+    if (!row) return result;
+    if (row.kind !== "goal_status") throw new BusError("INVALID_INPUT", "The reserved key is not a goal status");
+    const data = readGoalData(row.content); result.data = data;
+    result.live_links = liveGoalLinks({ ...opts, goal_id, before_question_id, before_decision_id });
+    const authorship = getDb().prepare("SELECT takeover FROM local_goal_authorship WHERE revision_id = ?").get(row.id) as { takeover: number } | undefined;
+    result.writer = { kind: authorship ? "local_operator" : "agent", takeover: authorship?.takeover === 1 };
+    result.latest_version = getKnowledge({ project: opts.project, team: opts.team, repo_id: opts.repo_id, key: row.key })!.version;
+    result.age_ms = Math.max(0, at - row.created_at);
+    result.stale = at < row.created_at || result.age_ms > stale_after_ms;
+    for (const stream of data.coverage.threads) {
+      const counts = getDb().prepare("SELECT MAX(id) AS latest, SUM(CASE WHEN id > ? THEN 1 ELSE 0 END) AS pending FROM messages WHERE thread_id = ? AND project = ? AND team IS ?")
+        .get(stream.through_message_id, stream.thread_id, opts.project, opts.team ?? null) as { latest: number | null; pending: number | null };
+      const unknown = counts.latest === null || counts.latest < stream.through_message_id;
+      result.coverage.push({ stream: "thread", key: stream.thread_id, through_id: stream.through_message_id, latest_id: counts.latest,
+        unreflected_count: unknown ? null : counts.pending ?? 0, state: unknown ? "unknown" : counts.pending ? "unreflected" : "reflected" });
+    }
+    for (const taskId of data.task_ids) {
+      const task = getDb().prepare("SELECT id, title, state, claimed_by, updated_at, area FROM tasks WHERE id = ? AND project = ? AND team IS ?").get(taskId, opts.project, opts.team ?? null) as (ContextTask & {area:string|null}) | undefined;
+      if (task) {
+        const {area,...preview}=task;
+        result.linked_tasks.push({...preview,lookup:{project:opts.project,...(opts.team ? {team:opts.team} : {}),
+          ...(area ? {area} : {}),task_id:taskId}});
+      } else result.linked_tasks.push({ id: taskId, unavailable: true });
+      if (!task) result.warnings.push(`Task #${taskId} is unavailable in this scope.`);
+      else if (data.state === "complete" && task.state !== "completed") result.warnings.push(`Goal reports complete; task #${taskId} is currently ${task.state}.`);
+      const stream = data.coverage.tasks.find(s => s.task_id === taskId);
+      if (!stream) { result.warnings.push(`Task #${taskId} has no event coverage checkpoint.`); continue; }
+      const counts = getDb().prepare("SELECT MAX(id) AS latest, SUM(CASE WHEN id > ? THEN 1 ELSE 0 END) AS pending FROM task_events WHERE task_id = ? AND project = ? AND team IS ?")
+        .get(stream.through_event_id, taskId, opts.project, opts.team ?? null) as { latest: number | null; pending: number | null };
+      const unknown = !task || (counts.latest ?? 0) < stream.through_event_id;
+      result.coverage.push({ stream: "task_events", key: String(taskId), through_id: stream.through_event_id, latest_id: task ? counts.latest ?? 0 : null,
+        unreflected_count: unknown ? null : counts.pending ?? 0, state: unknown ? "unknown" : counts.pending ? "unreflected" : "reflected" });
+    }
+    if (!result.coverage.length) result.warnings.push("No activity coverage checkpoints recorded.");
+    return result;
+  })();
+}
+
+type AssessmentTarget = {project:string;team?:string;repo_id?:string;key:string;knowledge_version:number};
+type AssessmentRow = Omit<KnowledgeAssessment,"team"|"repo_id"|"evidence"|"verification"> & {team:string;repo_id:string;evidence:string};
+const assessmentColumns = `a.id,a.assessment_version,a.knowledge_id,a.project,a.team,a.repo_id,a.key,a.knowledge_version,
+  a.by_agent,a.origin,a.verdict,a.method,a.summary,a.evidence,a.observed_at,a.recorded_at,a.request_id`;
+const currentAssessment = `NOT EXISTS(SELECT 1 FROM knowledge_assessments newer
+  WHERE newer.knowledge_id=a.knowledge_id AND newer.by_agent=a.by_agent AND newer.origin=a.origin
+    AND newer.assessment_version>a.assessment_version)`;
+
+function assessmentView(row:AssessmentRow):KnowledgeAssessment {
+  return {...row,team:row.team||null,repo_id:row.repo_id||null,evidence:JSON.parse(row.evidence),verification:"reported_only"};
+}
+
+function assessmentSource(s:AssessmentTarget):{id:number;version:number} {
+  const source=getDb().prepare(`SELECT id,version FROM knowledge_revisions
+    WHERE project=? AND team=? AND repo_id=? AND key=? AND version=?`)
+    .get(s.project,s.team??"",s.repo_id??"",s.key,s.knowledge_version) as {id:number;version:number}|undefined;
+  if(!source) throw new BusError("KNOWLEDGE_ASSESSMENT_NOT_FOUND","No knowledge revision in the exact requested scope.");
+  return source;
+}
+
+// Only aggregate headers are read, never evidence bodies. Candidate IDs are already scope-filtered.
+function knowledgeAssessmentSummaries(rows:readonly {id:number;version:number}[]):Map<number,KnowledgeAssessmentSummary> {
+  const summaries=new Map<number,KnowledgeAssessmentSummary>();
+  if(!rows.length) return summaries;
+  const versions=new Map(rows.map(r=>[r.id,r.version]));
+  const counts=getDb().prepare(`SELECT a.knowledge_id,COUNT(*) AS current_reports,
+    SUM(a.verdict='supported') AS supported,SUM(a.verdict='disputed') AS disputed,
+    SUM(a.verdict='stale') AS stale,SUM(a.verdict='inconclusive') AS inconclusive,MAX(a.recorded_at) AS latest_at
+    FROM knowledge_assessments a WHERE a.knowledge_id IN (${[...versions].map(()=>"?").join(",")})
+    AND ${currentAssessment} GROUP BY a.knowledge_id`).all(...versions.keys()) as
+    Array<Omit<KnowledgeAssessmentSummary,"knowledge_version"|"verification"> & {knowledge_id:number}>;
+  for(const {knowledge_id,...summary} of counts) summaries.set(knowledge_id,
+    {...summary,knowledge_version:versions.get(knowledge_id)!,verification:"reported_only"});
+  return summaries;
+}
+
+function withAssessmentSummaries<T extends {id:number;version:number}>(rows:T[]):Array<T & {assessment_summary?:KnowledgeAssessmentSummary}> {
+  const summaries=knowledgeAssessmentSummaries(rows);
+  return rows.map(row=>{
+    const summary=summaries.get(row.id);
+    return summary ? {...row,assessment_summary:summary} : row;
+  });
+}
+
+export function assessKnowledge(input:unknown) {
+  return assessKnowledgeInternal(parseProjectInput(assessKnowledgeSchema,input),false);
+}
+
+// Trusted Local UI only: no caller-supplied identity and no agent registration side effect.
+export function assessKnowledgeAsOperator(input:unknown) {
+  const s=parseProjectInput(assessKnowledgeAsOperatorSchema,input);
+  return assessKnowledgeInternal({...s,by_agent:LOCAL_GOAL_OPERATOR},true);
+}
+
+function assessKnowledgeInternal(s:ReturnType<typeof assessKnowledgeSchema.parse>,operator:boolean) {
+  const db=getDb(),origin=operator ? "local_operator" : "agent_reported";
+  const digest=createHash("sha256").update(JSON.stringify({...s,origin})).digest("hex");
+  try {
+    return db.transaction(()=>{
+      const at=now();
+      if(!operator) {
+        const actor=db.prepare("SELECT project,team,paused FROM agents WHERE name=? AND removed_at IS NULL")
+          .get(s.by_agent) as {project:string|null;team:string|null;paused:number}|undefined;
+        if(s.by_agent===LOCAL_GOAL_OPERATOR || !actor || actor.paused || actor.project!==s.project ||
+          actor.team!==(s.team??null) || actor.project==="*" || actor.team==="*")
+          throw new BusError("KNOWLEDGE_ASSESSMENT_FORBIDDEN","A registered writer in the exact project/team is required.");
+      }
+      if(s.observed_at>at) throw new BusError("INVALID_INPUT","Assessment observation time is in the future.");
+      const source=assessmentSource(s);
+      const replay=db.prepare(`SELECT ${assessmentColumns},a.request_hash FROM knowledge_assessments a
+        WHERE a.by_agent=? AND a.origin=? AND a.request_id=?`).get(s.by_agent,origin,s.request_id) as
+        (AssessmentRow & {request_hash:string})|undefined;
+      if(replay) {
+        if(replay.request_hash!==digest) throw new BusError("KNOWLEDGE_ASSESSMENT_CONFLICT","Request ID already used with different assessment inputs.");
+        const {request_hash,...row}=replay;
+        return {assessment:assessmentView(row),assessment_summary:knowledgeAssessmentSummaries([source]).get(source.id)!};
+      }
+      const latest=db.prepare(`SELECT assessment_version FROM knowledge_assessments
+        WHERE knowledge_id=? AND by_agent=? AND origin=? ORDER BY assessment_version DESC LIMIT 1`)
+        .get(source.id,s.by_agent,origin) as {assessment_version:number}|undefined;
+      if(s.expected_version!==(latest?.assessment_version??0))
+        throw new BusError("KNOWLEDGE_ASSESSMENT_CONFLICT","Assessment writer version does not match.");
+      const id=db.prepare(`INSERT INTO knowledge_assessments
+        (knowledge_id,project,team,repo_id,key,knowledge_version,by_agent,origin,assessment_version,request_id,request_hash,
+          verdict,method,summary,evidence,observed_at,recorded_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+        .run(source.id,s.project,s.team??"",s.repo_id??"",s.key,s.knowledge_version,s.by_agent,origin,s.expected_version+1,
+          s.request_id,digest,s.verdict,s.method,s.summary,JSON.stringify(s.evidence),s.observed_at,at).lastInsertRowid;
+      const row=db.prepare(`SELECT ${assessmentColumns} FROM knowledge_assessments a WHERE a.id=?`).get(id) as AssessmentRow;
+      return {assessment:assessmentView(row),assessment_summary:knowledgeAssessmentSummaries([source]).get(source.id)!};
+    }).immediate();
+  } catch(error) {
+    if(error instanceof BusError) throw error;
+    throw new BusError("INVALID_INPUT","Unable to record knowledge assessment.");
+  }
+}
+
+function boundedAssessmentItems<T extends {id:number}>(rows:T[],s:{limit:number;budget_chars:number}) {
+  const items:T[]=[];
+  let required_chars:number|undefined;
+  for(const row of rows.slice(0,s.limit)) {
+    const chars=JSON.stringify([...items,row]).length;
+    if(chars>s.budget_chars) { if(!items.length) required_chars=chars; break; }
+    items.push(row);
+  }
+  return {items,has_more:rows.length>items.length,next_cursor:items.at(-1)?.id??null,
+    budget_chars:s.budget_chars,used_chars:JSON.stringify(items).length,budget_unit:"chars" as const,
+    ...(required_chars===undefined?{}:{required_chars})};
+}
+
+export function listKnowledgeAssessments(input:unknown) {
+  const s=parseProjectInput(knowledgeAssessmentsSchema,input),db=getDb();
+  return db.transaction(()=>{
+    const source=assessmentSource(s),where=["a.knowledge_id=?"],params:unknown[]=[source.id];
+    // Select each stream head before applying the page cursor; a cursor never revives old corrections.
+    if(s.assessment_id!==undefined) {where.push("a.id=?");params.push(s.assessment_id);}
+    else if(!s.history) where.push(currentAssessment);
+    if(s.before_id!==undefined) {where.push("a.id<?");params.push(s.before_id);}
+    const rows=db.prepare(`SELECT ${assessmentColumns} FROM knowledge_assessments a
+      WHERE ${where.join(" AND ")} ORDER BY a.id DESC LIMIT ?`).all(...params,s.limit+1) as AssessmentRow[];
+    if(s.assessment_id!==undefined && !rows.length)
+      throw new BusError("KNOWLEDGE_ASSESSMENT_NOT_FOUND","No assessment in the exact requested scope.");
+    const writer=s.by_agent===undefined ? undefined : db.prepare(`SELECT assessment_version FROM knowledge_assessments
+      WHERE knowledge_id=? AND by_agent=? AND origin=? ORDER BY assessment_version DESC LIMIT 1`)
+      .get(source.id,s.by_agent,s.by_agent===LOCAL_GOAL_OPERATOR?"local_operator":"agent_reported") as {assessment_version:number}|undefined;
+    const {items,...page}=boundedAssessmentItems(rows.map(assessmentView),s);
+    return {assessments:items,assessment_summary:knowledgeAssessmentSummaries([source]).get(source.id)??null,
+      writer_version:s.by_agent===undefined?null:writer?.assessment_version??0,...page};
+  })();
+}
+
+export function knowledgeAssessmentChanges(input:unknown) {
+  const s=parseProjectInput(knowledgeAssessmentChangesSchema,input),db=getDb();
+  return db.transaction(()=>{
+    const where=["a.project=?","a.team=?","a.id>?"];
+    const params:unknown[]=[s.project,s.team??"",s.after_cursor];
+    if(s.repo_id!==undefined) {where.push("a.repo_id=?");params.push(s.repo_id);}
+    if(s.key!==undefined) {where.push("a.key=? AND a.knowledge_version=?");params.push(s.key,s.knowledge_version);}
+    const rows=db.prepare(`SELECT a.id,a.assessment_version,a.knowledge_id,a.project,a.team,a.repo_id,a.key,a.knowledge_version,
+      a.by_agent,a.origin,a.verdict,a.method,a.observed_at,a.recorded_at,substr(a.summary,1,160) AS summary_preview,
+      json_array_length(a.evidence) AS evidence_count,EXISTS(SELECT 1 FROM knowledge_revisions k WHERE
+        k.project=a.project AND k.team=a.team AND k.repo_id=a.repo_id AND k.key=a.key AND k.version>a.knowledge_version) AS historical
+      FROM knowledge_assessments a WHERE ${where.join(" AND ")} ORDER BY a.id ASC LIMIT ?`)
+      .all(...params,s.limit+1) as Array<Omit<KnowledgeAssessmentChange,"lookup"|"verification"|"team"|"repo_id"|"historical"> &
+        {team:string;repo_id:string;historical:number}>;
+    const items:KnowledgeAssessmentChange[]=rows.map(row=>({...row,team:row.team||null,repo_id:row.repo_id||null,
+      summary_preview:row.summary_preview.slice(0,160).replace(/[\uD800-\uDBFF]$/,""),historical:!!row.historical,verification:"reported_only",
+      lookup:{project:row.project,...(row.team?{team:row.team}:{}),...(row.repo_id?{repo_id:row.repo_id}:{}),
+        key:row.key,knowledge_version:row.knowledge_version,assessment_id:row.id}}));
+    const result=boundedAssessmentItems(items,s);
+    return {...result,next_cursor:result.next_cursor??s.after_cursor};
+  })();
+}
+
+export function writeKnowledge(input: WriteKnowledgeOptions): Knowledge {
+  return writeKnowledgeInternal(input);
+}
+
+function insertKnowledgeRevision(opts:ReturnType<typeof writeKnowledgeSchema.parse>,createdAt:number) {
+  return getDb().prepare(`INSERT INTO knowledge_revisions
+    (project, team, repo_id, key, version, kind, status, title, summary, content, paths, evidence, pinned, by_agent, task_id, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(opts.project, opts.team ?? "", opts.repo_id ?? "", opts.key, opts.expected_version + 1,
+      opts.kind, opts.status, opts.title, opts.summary, opts.content, JSON.stringify(opts.paths),
+      JSON.stringify(opts.evidence), opts.pinned ? 1 : 0, opts.by_agent, opts.task_id ?? null, createdAt).lastInsertRowid;
+}
+
+function writeKnowledgeInternal(input: WriteKnowledgeOptions, operator: false | { takeover: boolean } = false): Knowledge {
+  const opts = parseProjectInput(writeKnowledgeSchema, input);
+  return getDb().transaction(() => {
+    if (!operator) {
+      if (opts.by_agent === LOCAL_GOAL_OPERATOR) throw new BusError("TASK_FORBIDDEN", "Local operator attribution is reserved for the Local UI path");
+      requireContextWriter(opts);
+    } else if (opts.kind !== "goal_status") throw new BusError("INVALID_INPUT", "Local operator writes require a goal status");
+    for (const evidence of opts.evidence) {
+      if (evidence.source === "task") {
+        if (!/^[1-9][0-9]*$/.test(evidence.ref) || !Number.isSafeInteger(Number(evidence.ref))) {
+          throw new BusError("INVALID_INPUT", "task evidence ref must be a local numeric task id");
+        }
+        requireContextTask(Number(evidence.ref), opts);
+      }
+    }
+    const current = getDb().prepare(`SELECT version, kind, content FROM knowledge_revisions
+      WHERE project = ? AND team = ? AND repo_id = ? AND key = ? ORDER BY version DESC LIMIT 1`)
+      .get(opts.project, opts.team ?? "", opts.repo_id ?? "", opts.key) as { version: number; kind: string; content: string } | undefined;
+    if (publicationKey.test(opts.key) && (!current || (opts.repo_id===undefined && getDb().prepare(
+      "SELECT 1 FROM memory_job_adoptions WHERE project=? AND team=? AND key=? LIMIT 1").get(opts.project,opts.team??"",opts.key))))
+      throw new BusError("MEMORY_JOB_FORBIDDEN","New and published adoption keys are reserved for operator publication.");
+    if ((current?.version ?? 0) !== opts.expected_version) {
+      throw new BusError("INVALID_INPUT", `KNOWLEDGE_VERSION_CONFLICT: expected_version ${opts.expected_version} does not match current version ${current?.version ?? 0}`);
+    }
+    if (opts.kind === "goal_status" || current?.kind === "goal_status" || opts.key.startsWith(GOAL_STATUS_PREFIX)) {
+      validateGoalKnowledge(opts, current, operator);
+    }
+    const id=insertKnowledgeRevision(opts,now());
+    if (operator) getDb().prepare("INSERT INTO local_goal_authorship(revision_id,takeover) VALUES (?,?)").run(id, operator.takeover ? 1 : 0);
+    return toKnowledge(getDb().prepare("SELECT * FROM knowledge_revisions WHERE id = ?").get(id) as KnowledgeRow);
+  }).immediate();
+}
+
+function knowledgeWhere(opts: KnowledgeFilters): { where: string[]; params: unknown[] } {
+  const where = ["k.project = ?", "k.team = ?"];
+  const params: unknown[] = [opts.project, opts.team ?? ""];
+  if (opts.repo_id !== undefined) { where.push("k.repo_id = ?"); params.push(opts.repo_id); }
+  if (opts.kind !== undefined) { where.push("k.kind = ?"); params.push(opts.kind); }
+  if (opts.task_id !== undefined) { where.push("k.task_id = ?"); params.push(opts.task_id); }
+  if (opts.path !== undefined) {
+    where.push("EXISTS (SELECT 1 FROM json_each(k.paths) p WHERE p.value = ?)");
+    params.push(opts.path);
+  }
+  return { where, params };
+}
+
+function boundedKnowledge(rows: KnowledgePreviewRow[], opts: { limit: number; preview_chars: number; budget_chars: number }): KnowledgeSearchResult {
+  const items: KnowledgePreview[] = [];
+  let requiredChars: number | undefined;
+  for (const row of withAssessmentSummaries(rows.slice(0, opts.limit))) {
+    const item = toKnowledgePreview(row, opts.preview_chars);
+    const size = JSON.stringify([...items, item]).length;
+    if (size > opts.budget_chars) {
+      if (items.length === 0) requiredChars = size;
+      break;
+    }
+    items.push(item);
+  }
+  return { items, budget_chars: opts.budget_chars, used_chars: JSON.stringify(items).length,
+    budget_unit: "chars", truncated: rows.length > items.length,
+    next_cursor: items.at(-1)?.id ?? null, has_more: rows.length > items.length,
+    ...(requiredChars === undefined ? {} : { required_chars: requiredChars }) };
+}
+
+export function searchKnowledge(input: SearchKnowledgeOptions): KnowledgeSearchResult {
+  const opts = parseProjectInput(searchKnowledgeSchema, input);
+  const { where, params } = knowledgeWhere(opts);
+  if (opts.commit !== undefined) {
+    // json_each returns bare text for scalar elements; only objects are safe to inspect as JSON.
+    where.push(`EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(k.evidence) THEN
+      CASE WHEN json_type(k.evidence)='array' THEN k.evidence END END) e
+      WHERE CASE WHEN e.type='object' THEN json_extract(e.value,'$.source')='commit'
+        AND json_type(e.value,'$.ref')='text' AND json_extract(e.value,'$.ref')=? COLLATE NOCASE END)`);
+    params.push(opts.commit);
+  }
+  where.push(CURRENT_KNOWLEDGE);
+  if (opts.status !== undefined) { where.push("k.status = ?"); params.push(opts.status); }
+  else where.push("k.status != 'archived'");
+  if (opts.pinned !== undefined) { where.push("k.pinned = ?"); params.push(opts.pinned ? 1 : 0); }
+  if (opts.before_cursor !== undefined) { where.push("k.id < ?"); params.push(opts.before_cursor); }
+  // Quote each literal keyword, including double quotes. Caller input never supplies FTS grammar.
+  const terms = [...new Set((opts.query ?? "").trim().split(/\s+/).filter(Boolean))];
+  if (terms.length > 32) throw new BusError("INVALID_INPUT", "query may contain at most 32 keywords");
+  if (terms.length > 0) {
+    where.push("k.id IN (SELECT rowid FROM knowledge_fts WHERE knowledge_fts MATCH ?)");
+    params.push(terms.map(term => `"${term.replace(/"/g, '""')}"`).join(" AND "));
+  }
+  const ranked = opts.order === "relevance", db = getDb();
+  const sql = `SELECT ${ranked ? RANK_PREVIEW_COLUMNS : KNOWLEDGE_PREVIEW_COLUMNS} FROM knowledge_revisions k WHERE ${where.join(" AND ")}`;
+  const load = (ceiling:number|undefined, limit:number) => db.prepare(
+    sql + (ceiling===undefined ? "" : " AND k.id <= ?") + " ORDER BY k.id DESC LIMIT ?"
+  ).all(...params,...(ceiling===undefined ? [] : [ceiling]),limit) as KnowledgePreviewRow[];
+  if (!ranked) return boundedKnowledge(load(undefined,opts.limit+1),opts);
+  try {
+    return db.transaction(()=>{
+      const window=rankedKnowledgeWindow(opts,"local",load);
+      const page=boundedKnowledge(window.rows,opts);
+      return {...page,...window.finish(page.items.length)};
+    })();
+  } catch (err) {
+    if (err instanceof KnowledgeRankCursorError) throw new BusError("INVALID_INPUT","Invalid or stale relevance cursor; restart the search.");
+    throw err;
+  }
+}
+
+const semanticStoreConnections = new WeakMap<object, symbol>();
+
+/** Exact Local partition, with no provider calls or embedding consent implied. */
+export function knowledgeSemanticStore(raw: unknown, authorize: () => void = () => {}): {
+  scope: SemanticScope; store: SemanticSourceStore; cache_generation: symbol;
+} {
+  const opts = SemanticKnowledgeScope.parse(raw), db = getDb();
+  let cacheGeneration = semanticStoreConnections.get(db);
+  if (!cacheGeneration) {
+    cacheGeneration = Symbol("semantic-store-connection");
+    semanticStoreConnections.set(db, cacheGeneration);
+  }
+  const file = statSync(db.name);
+  const namespace = createHash("sha256").update(JSON.stringify([realpathSync(db.name), file.dev, file.ino,
+    opts.key_prefix ?? null])).digest("hex");
+  const scope: SemanticScope = { namespace, project: opts.project, team: opts.team, repo_id: opts.repo_id, area: null };
+  const guard = () => {
+    authorize();
+    if (getDb() !== db) throw new BusError("INVALID_INPUT", "Semantic store changed; reopen the search.");
+  };
+  const where = `k.project=? AND k.team=? AND k.repo_id=? AND ${CURRENT_KNOWLEDGE}
+    AND k.status='active'` + (opts.key_prefix === undefined ? "" : " AND substr(k.key,1,length(?))=?");
+  const params = [opts.project, opts.team ?? "", opts.repo_id ?? "",
+    ...(opts.key_prefix === undefined ? [] : [opts.key_prefix, opts.key_prefix])];
+  const serialize = (row: KnowledgeRow) => JSON.stringify(toKnowledge(row));
+  return { scope, cache_generation: cacheGeneration, store: {
+    snapshot: () => { guard(); return db.transaction(() => {
+      guard();
+      const headers = db.prepare(`SELECT k.id,length(k.content)+length(k.summary)+length(k.title) AS chars
+        FROM knowledge_revisions k WHERE ${where} ORDER BY k.id LIMIT ?`)
+        .all(...params, SEMANTIC_LIMITS.documents + 1) as { id: number; chars: number }[];
+      if (headers.length > SEMANTIC_LIMITS.documents || headers.reduce((sum, row) => sum + row.chars, 0) > 16_777_216)
+        throw new BusError("INVALID_INPUT", "Semantic partition is too large; narrow key_prefix or use paginated knowledge_search.");
+      // Revisions are append-only; global maximum also detects archival and scope-specific replacements.
+      const { generation } = db.prepare("SELECT COALESCE(MAX(id),0) AS generation FROM knowledge_revisions").get() as { generation: number };
+      const rows = db.prepare(`SELECT k.* FROM knowledge_revisions k WHERE ${where} ORDER BY k.id`).all(...params) as KnowledgeRow[];
+      const sources = rows.map(row => {
+        const record = toKnowledge(row), serialized = serialize(row);
+        return { scope, kind: "knowledge" as const, source_id: String(row.id), version: row.version,
+          status: "active" as const, source_hash: semanticSourceHash(serialized),
+          text: record.title + "\n" + record.summary, paths: record.paths };
+      });
+      guard();
+      return { scope, generation, sources };
+    })(); },
+    load: citation => { guard(); return db.transaction(() => {
+      guard();
+      if (!citation.scope || (Object.keys(scope) as (keyof SemanticScope)[]).some(key => citation.scope[key] !== scope[key]) || citation.kind !== "knowledge" ||
+          !/^[1-9][0-9]*$/.test(citation.source_id) || !Number.isSafeInteger(Number(citation.source_id))) return null;
+      const row = db.prepare(`SELECT k.* FROM knowledge_revisions k WHERE ${where} AND k.id=? AND k.version=?`)
+        .get(...params, Number(citation.source_id), citation.version) as KnowledgeRow | undefined;
+      guard();
+      return row ? serialize(row) : null;
+    })(); },
+  } };
+}
+
+type KnowledgeDetail = Knowledge & {publication?:{origin:"human_publication";published_at:number;verification:"reported_only"}};
+export function getKnowledge(input: GetKnowledgeOptions): KnowledgeDetail | null {
+  const opts = parseProjectInput(getKnowledgeSchema, input);
+  const params: unknown[] = [opts.project, opts.team ?? "", opts.repo_id ?? "", opts.key];
+  if (opts.version !== undefined) params.push(opts.version);
+  const row = getDb().prepare(`SELECT k.*,a.published_at AS publication_at FROM knowledge_revisions k
+    LEFT JOIN memory_job_adoptions a ON ${adoptionMatchesRevision}${opts.version===undefined?" AND "+currentAdoption:""}
+    WHERE k.project = ? AND k.team = ? AND k.repo_id = ? AND k.key = ?${opts.version === undefined ? "" : " AND k.version = ?"}
+    ORDER BY k.version DESC LIMIT 1`).get(LOCAL_GOAL_OPERATOR,...params) as (KnowledgeRow & {publication_at:number|null}) | undefined;
+  if (!row) return null;
+  const {publication_at,...revision}=row;
+  return {...toKnowledge(withAssessmentSummaries([revision])[0]!),...(publication_at===null?{}:{publication:{origin:"human_publication" as const,published_at:publication_at,verification:"reported_only" as const}})};
+}
+
+export function knowledgeChanges(input: KnowledgeChangesOptions): KnowledgeChangesResult {
+  const opts = parseProjectInput(knowledgeChangesSchema, input);
+  const { where, params } = knowledgeWhere(opts);
+  where.push("k.id > ?"); params.push(opts.after_cursor);
+  const rows = getDb().prepare(`SELECT ${KNOWLEDGE_PREVIEW_COLUMNS} FROM knowledge_revisions k
+    WHERE ${where.join(" AND ")} ORDER BY k.id ASC LIMIT ?`)
+    .all(...params, opts.limit + 1) as KnowledgePreviewRow[];
+  const result = boundedKnowledge(rows, opts);
+  return { ...result, next_cursor: result.items.at(-1)?.id ?? opts.after_cursor, has_more: result.truncated };
+}
+
+export function projectContext(input: ProjectContextOptions): ProjectContextResult {
+  const opts = parseProjectInput(projectContextSchema, input);
+  const payload: Pick<ProjectContextResult, "knowledge" | "tasks" | "memories" | "decisions" | "git" | "owner_questions"> = {
+    knowledge: [], tasks: [], memories: [], decisions: [], git: [], owner_questions: [],
+  };
+  const { where, params } = knowledgeWhere(opts);
+  where.push(CURRENT_KNOWLEDGE, "k.status = 'active'");
+  const knowledge = withAssessmentSummaries(getDb().prepare(`SELECT ${KNOWLEDGE_PREVIEW_COLUMNS} FROM knowledge_revisions k
+    WHERE ${where.join(" AND ")} ORDER BY k.pinned DESC, k.id DESC LIMIT ?`)
+    .all(...params, opts.limit + 1) as KnowledgePreviewRow[]).map(row => toKnowledgePreview(row, opts.preview_chars));
+  const scope = [opts.project, opts.team ?? null, opts.limit + 1];
+  // Legacy records have no repository identity; do not pretend they match an exact repo filter.
+  const tasks = opts.repo_id !== undefined ? [] : getDb().prepare(`SELECT id, title, state, claimed_by, updated_at FROM tasks
+    WHERE project = ? AND team IS ? AND state NOT IN ('completed','failed','canceled')
+    ORDER BY priority DESC, updated_at DESC, id DESC LIMIT ?`).all(...scope) as ContextTask[];
+  const memories = opts.repo_id !== undefined ? [] : getDb().prepare(`SELECT m.id, m.kind, substr(m.content, 1, ?) AS content_preview,
+    m.pinned, m.by_agent FROM memories m WHERE m.project = ? AND m.team IS ?
+      AND (m.task_id IS NULL OR EXISTS (SELECT 1 FROM tasks t WHERE t.id = m.task_id AND t.project = m.project AND t.team IS m.team))
+      AND NOT EXISTS (SELECT 1 FROM memories n WHERE n.supersedes_id = m.id AND n.project IS m.project AND n.team IS m.team AND n.area IS m.area)
+    ORDER BY m.pinned DESC, m.id DESC LIMIT ?`).all(opts.preview_chars, ...scope) as Array<Omit<ContextMemory, "pinned"> & { pinned: number }>;
+  const scopedRepo = opts.repo_id !== undefined ? [opts.repo_id] : [];
+  const decisions = getDb().prepare(`SELECT d.id, substr(d.decision, 1, ?) AS decision_preview, d.by_agent,
+    COALESCE(json_extract(d.source_json,'$.verification'),'legacy_unattributed') AS verification, d.supersedes_id
+    FROM decisions d WHERE d.project = ? AND d.team IS ? ${scopedRepo.length ? "AND d.repo_id=?" : ""} AND NOT EXISTS (SELECT 1 FROM decisions n WHERE n.supersedes_id = d.id) ORDER BY d.id DESC LIMIT ?`)
+    .all(opts.preview_chars, opts.project, opts.team ?? null, ...scopedRepo, opts.limit + 1) as ContextDecision[];
+  const open = getDb().prepare(`SELECT id,project,area,team,repo_id,version,substr(question,1,?) AS preview FROM owner_questions
+    WHERE project=? AND team IS ? AND state='open' ${scopedRepo.length ? "AND repo_id=?" : ""} ORDER BY id DESC LIMIT ?`)
+    .all(opts.preview_chars, opts.project, opts.team ?? null, ...scopedRepo, opts.limit + 1) as (Pick<OwnerQuestionRow,"id"|"project"|"area"|"team"|"repo_id"|"version"> & { preview: string })[];
+  const gitParams: unknown[] = [opts.project, opts.team ?? ""];
+  if (opts.repo_id !== undefined) gitParams.push(opts.repo_id);
+  const gitRows = getDb().prepare(`SELECT g.* FROM git_observations g
+    WHERE g.project = ? AND g.team = ? ${opts.repo_id === undefined ? "" : "AND g.repo_id = ?"} AND ${LATEST_GIT_OBSERVATION}
+    ORDER BY g.observed_at DESC, g.id DESC LIMIT ?`).all(...gitParams, opts.limit + 1) as GitObservationRow[];
+  const git: ContextGit[] = gitRows.map(row => {
+    const view = gitObservationView(row, now(), 300000);
+    return { id: view.id, repo_id: view.repo_id, clone_id: view.clone_id, worktree_id: view.worktree_id,
+      task_id: view.task_id, head: view.observation.head, observed_at: view.observation.observed_at,
+      age_ms: view.age_ms, stale: view.stale, status: view.status, ahead: view.observation.ahead,
+      behind: view.observation.behind, target_ancestor: view.observation.target_ancestor, consistent: view.observation.consistent };
+  });
+  const candidates = {
+    knowledge, tasks: tasks.map(task => ({ ...task, title: task.title.slice(0, opts.preview_chars) })),
+    memories: memories.map(memory => ({ ...memory, pinned: memory.pinned === 1 })), decisions, git,
+    owner_questions: open.map(q => ({ lookup: questionLookup(q), question_preview: q.preview, version: q.version })),
+  };
+  let truncated = Object.values(candidates).some(items => items.length > opts.limit);
+  // Round-robin admits each source before one long section can consume the entire brief.
+  for (let i = 0; i < opts.limit; i++) {
+    for (const section of ["owner_questions", "knowledge", "tasks", "git", "memories", "decisions"] as const) {
+      const item = candidates[section][i];
+      if (item === undefined) continue;
+      const proposed = { ...payload, [section]: [...payload[section], item] };
+      if (JSON.stringify(proposed).length <= opts.budget_chars) Object.assign(payload, proposed);
+      else truncated = true;
+    }
+  }
+  return { project: opts.project, team: opts.team ?? null, repo_id: opts.repo_id ?? null, ...payload,
+    budget_chars: opts.budget_chars, used_chars: JSON.stringify(payload).length,
+    budget_unit: "chars", truncated, provenance: "caller_reported" };
+}
+
+const deliveryColumns=`id,version,project,team,repo_id,observation_id,revision,clone_id,worktree_id,source_observed_at,
+  source_dirty,source_paths_truncated,task_id,milestone,outcome,target_ref,environment,result_revision,integration_method,
+  summary,evidence,by_agent,observed_at,recorded_at`;
+type DeliveryRow=Omit<GitDeliveryRecord,"team"|"environment"|"source_dirty"|"source_paths_truncated"|"evidence"> & {
+  team:string; environment:string; source_dirty:number; source_paths_truncated:number; evidence:string;
+};
+function deliveryView(row:DeliveryRow):GitDeliveryRecord {
+  return {...row,team:row.team||null,environment:row.environment||null,source_dirty:row.source_dirty===1,
+    source_paths_truncated:row.source_paths_truncated===1,evidence:JSON.parse(row.evidence) as GitDeliveryRecord["evidence"]};
+}
+const reportProvenance={provenance:"caller_reported",verified:false} as const;
+
+export function recordGitDelivery(input:unknown) {
+  const s=parseProjectInput(GitDeliveryRecordInput,input),db=getDb();
+  const scope=[s.project,s.team??"",s.repo_id], env=s.environment??"";
+  // Parsed objects have schema-defined key order; literal citation order remains significant.
+  const hash=createHash("sha256").update(JSON.stringify(s)).digest("hex");
+  return db.transaction(()=>{
+    const at=now();
+    requireContextWriter(s);
+    const old=db.prepare(`SELECT id,request_hash FROM git_delivery_reports
+      WHERE project=? AND team=? AND repo_id=? AND by_agent=? AND request_id=?`)
+      .get(...scope,s.by_agent,s.request_id) as {id:number;request_hash:string}|undefined;
+    if(old) {
+      if(old.request_hash!==hash) throw new BusError("GIT_DELIVERY_CONFLICT","Request ID already used with different report inputs.");
+      const row=db.prepare(`SELECT ${deliveryColumns} FROM git_delivery_reports WHERE id=?`).get(old.id) as DeliveryRow;
+      return {record:deliveryView(row),replayed:true,...reportProvenance};
+    }
+    if(s.observed_at>at) throw new BusError("INVALID_INPUT","Reported observation time is in the future.");
+    const source=db.prepare(`SELECT observation,clone_id,worktree_id,observed_at,task_id FROM git_observations
+      WHERE id=? AND project=? AND team=? AND repo_id=?`).get(s.observation_id,...scope) as
+      Pick<GitObservationRow,"observation"|"clone_id"|"worktree_id"|"observed_at"|"task_id">|undefined;
+    const invalid=()=>new BusError("GIT_DELIVERY_SOURCE_INVALID","No usable Git observation in this exact scope.");
+    if(!source) throw invalid();
+    let obj:unknown;
+    try { obj=JSON.parse(source.observation); } catch { throw invalid(); }
+    const parsed=GitDeliverySource.safeParse(obj);
+    if(!parsed.success || parsed.data.observed_at!==source.observed_at) throw invalid();
+    const snapshot=parsed.data,revision=snapshot.head;
+    if(s.result_revision && s.result_revision.length!==revision.length)
+      throw new BusError("INVALID_INPUT","Result revision must use the same hash algorithm as the source.");
+    const latest=db.prepare(`SELECT version,observed_at FROM git_delivery_reports WHERE project=? AND team=? AND repo_id=?
+      AND revision=? AND target_ref=? AND environment=? AND milestone=? ORDER BY version DESC LIMIT 1`)
+      .get(...scope,revision,s.target_ref,env,s.milestone) as {version:number;observed_at:number}|undefined;
+    if(s.expected_version!==(latest?.version??0) || s.expected_version===Number.MAX_SAFE_INTEGER)
+      throw new BusError("GIT_DELIVERY_VERSION_CONFLICT","Delivery stream version does not match.");
+    if(latest && s.observed_at<latest.observed_at)
+      throw new BusError("GIT_DELIVERY_STALE_EVIDENCE","Reported observation time precedes the latest stream report.");
+    const dirty=snapshot.changed_paths.length>0 || Object.values(snapshot.dirty).some(n=>n>0);
+    const row=db.prepare(`INSERT INTO git_delivery_reports(project,team,repo_id,by_agent,request_id,request_hash,version,
+      observation_id,revision,clone_id,worktree_id,source_observed_at,task_id,source_dirty,source_paths_truncated,
+      target_ref,environment,milestone,outcome,result_revision,integration_method,summary,evidence,observed_at,recorded_at)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING ${deliveryColumns}`).get(
+      ...scope,s.by_agent,s.request_id,hash,s.expected_version+1,s.observation_id,revision,source.clone_id,source.worktree_id,
+      source.observed_at,source.task_id??null,Number(dirty),Number(snapshot.coverage.files_truncated),s.target_ref,env,s.milestone,
+      s.outcome,s.result_revision??null,s.integration_method??null,s.summary,JSON.stringify(s.evidence),s.observed_at,at) as DeliveryRow;
+    return {record:deliveryView(row),replayed:false,...reportProvenance};
+  }).immediate();
+}
+
+export function listGitDelivery(input:unknown) {
+  const s=parseProjectInput(GitDeliveryReadInput,input),at=now();
+  const conditions=["d.project=?","d.team=?","d.repo_id=?","d.revision=?"];
+  const args:(string|number)[]=[s.project,s.team??"",s.repo_id,s.revision];
+  // The inner stream lookup is deliberately independent of the outer page cursor.
+  if(!s.history) conditions.push(`NOT EXISTS (SELECT 1 FROM git_delivery_reports n WHERE n.project=d.project AND n.team=d.team
+    AND n.repo_id=d.repo_id AND n.revision=d.revision AND n.target_ref=d.target_ref AND n.environment=d.environment
+    AND n.milestone=d.milestone AND n.version>d.version)`);
+  for(const field of ["target_ref","environment","milestone"] as const) {
+    if(s[field]!==undefined) { conditions.push("d."+field+"=?"); args.push(s[field]!); }
+  }
+  if(s.before_id!==undefined) { conditions.push("d.id<?"); args.push(s.before_id); }
+  const rows=getDb().prepare(`SELECT ${deliveryColumns} FROM git_delivery_reports d WHERE ${conditions.join(" AND ")}
+    ORDER BY d.id DESC LIMIT ?`).all(...args,s.limit+1) as DeliveryRow[];
+  const items=rows.slice(0,s.limit).map(deliveryView),has_more=rows.length>s.limit;
+  return {items,has_more,next_cursor:has_more?items[items.length-1]!.id:null,as_of:at,...reportProvenance};
+}
+
+interface GitObservationRow extends Omit<GitObservation, "observation" | "team" | "provenance"> {
+  team: string;
+  observed_at: number;
+  observation: string;
+}
+const LATEST_GIT_OBSERVATION = `NOT EXISTS (SELECT 1 FROM git_observations newer
+  WHERE newer.project = g.project AND newer.team = g.team AND newer.repo_id = g.repo_id
+    AND newer.clone_id = g.clone_id AND newer.worktree_id = g.worktree_id
+    AND (newer.observed_at > g.observed_at OR (newer.observed_at = g.observed_at AND newer.id > g.id)))`;
+
+function toGitObservation(row: GitObservationRow): GitObservation {
+  const { observed_at: _observedAt, ...record } = row;
+  return { ...record, team: row.team || null, observation: JSON.parse(row.observation) as GitSnapshot,
+    provenance: "caller_reported" };
+}
+
+function gitObservationView(row: GitObservationRow, ts: number, staleAfterMs: number): GitObservationView {
+  const record = toGitObservation(row);
+  const snapshot = record.observation;
+  const age = ts - snapshot.observed_at;
+  const stale = age < 0 || age > staleAfterMs;
+  const uncertain = stale || !snapshot.consistent || snapshot.errors.length > 0 || snapshot.coverage.files_truncated;
+  const dirty = Object.values(snapshot.dirty).some(value => value > 0) || snapshot.changed_paths.length > 0;
+  return { ...record, age_ms: Math.max(0, age), stale, status: uncertain ? "unknown" : dirty ? "dirty" : "clean" };
+}
+
+export function recordGitObservation(input: RecordGitObservationOptions): GitObservation {
+  const opts = parseProjectInput(recordGitObservationSchema, input);
+  if (opts.observation.observed_at > now() + 60000) throw new BusError("INVALID_INPUT", "observed_at is more than one minute in the future");
+  if ((opts.observation.provider?.observed_at ?? 0) > now() + 60000) throw new BusError("INVALID_INPUT", "provider.observed_at is more than one minute in the future");
+  return getDb().transaction(() => {
+    requireContextWriter(opts);
+    const result = getDb().prepare(`INSERT INTO git_observations
+      (project, team, repo_id, clone_id, worktree_id, task_id, by_agent, observed_at, recorded_at, observation)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(opts.project, opts.team ?? "", opts.repo_id, opts.clone_id, opts.worktree_id, opts.task_id ?? null,
+        opts.by_agent, opts.observation.observed_at, now(), JSON.stringify(opts.observation));
+    return toGitObservation(getDb().prepare("SELECT * FROM git_observations WHERE id = ?").get(result.lastInsertRowid) as GitObservationRow);
+  }).immediate();
+}
+
+type AttentionOptions = ReturnType<typeof GitAttentionInput.parse>;
+type AttentionScalarRow = Record<string,string|number|null>;
+const attentionInteger = (value:unknown):number|null => typeof value==="number" && Number.isSafeInteger(value) && value>=0 ? value : null;
+const attentionText = (value:unknown,max:number):string|null => typeof value==="string" && value.length>0 && value.length<=max &&
+  !/[\p{Cc}\p{Cf}\u2028\u2029\uD800-\uDFFF]/u.test(value) ? value : null;
+const attentionSha = (value:unknown):string|null => typeof value==="string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(value) ? value.toLowerCase() : null;
+const attentionSqlText = (expr:string,max:number) => `CASE WHEN typeof(${expr})='text' AND length(${expr}) BETWEEN 1 AND ${max}
+  AND instr(${expr},char(0))=0 THEN ${expr} END`;
+const attentionSqlInteger = (expr:string,min=0) => `CASE WHEN typeof(${expr})='integer'
+  AND ${expr} BETWEEN ${min} AND ${Number.MAX_SAFE_INTEGER} THEN ${expr} END`;
+const attentionJsonText = (field:string,max:number) => `CASE WHEN json_type(j,'$.${field}')='text'
+  THEN ${attentionSqlText(`json_extract(j,'$.${field}')`,max)} END`;
+const attentionJsonInteger = (field:string) => `CASE WHEN json_type(j,'$.${field}')='integer'
+  AND json_extract(j,'$.${field}') BETWEEN 0 AND ${Number.MAX_SAFE_INTEGER} THEN json_extract(j,'$.${field}') END`;
+const attentionJsonBoolean = (field:string) => `CASE json_type(j,'$.${field}') WHEN 'true' THEN 1 WHEN 'false' THEN 0 END`;
+const attentionJsonCount = (field:string) => `CASE WHEN json_type(j,'$.${field}')='array' THEN json_array_length(j,'$.${field}') END`;
+const attentionTextFields = {head:128,branch:1024,upstream:1024,upstream_sha:128,target_ref:1024,target_sha:128} as const;
+const attentionCountFields = ["staged","unstaged","untracked","conflicted"] as const;
+// JSON is inspected only inside SQL. Only bounded scalars and array counts leave storage.
+const attentionObservationSql = `WITH report AS (
+  SELECT id,clone_id,worktree_id,by_agent,observed_at,task_id,
+    CASE WHEN json_valid(observation) THEN CASE WHEN json_type(observation)='object' THEN observation END END AS j
+  FROM git_observations WHERE id=? AND project=? AND team=? AND repo_id=?)
+  SELECT id,${attentionSqlInteger("task_id",1)} AS task_id,${attentionSqlText("clone_id",128)} AS clone_id,${attentionSqlText("worktree_id",128)} AS worktree_id,
+    ${attentionSqlText("by_agent",64)} AS reporter,
+    CASE WHEN typeof(observed_at)='integer' AND observed_at BETWEEN 0 AND ${Number.MAX_SAFE_INTEGER} THEN observed_at END AS observed_at,
+    ${attentionJsonInteger("observed_at")} AS snapshot_at,
+    ${Object.entries(attentionTextFields).map(([key,max])=>`${attentionJsonText(key,max)} AS ${key}`).join(",")},
+    ${attentionCountFields.map(key=>`${attentionJsonInteger("dirty."+key)} AS ${key}`).join(",")},
+    ${attentionJsonCount("errors")} AS error_count,${attentionJsonCount("changed_paths")} AS path_count,
+    ${attentionJsonBoolean("consistent")} AS consistent,${attentionJsonBoolean("coverage.files_truncated")} AS files_truncated,
+    ${attentionJsonInteger("ahead")} AS ahead,${attentionJsonInteger("behind")} AS behind,
+    ${attentionJsonBoolean("target_ancestor")} AS target_ancestor,
+    json_type(j,'$.branch')='null' AS detached,
+    CASE WHEN j IS NULL OR ${Object.entries(attentionTextFields).map(([key,max])=>
+      `(${attentionJsonText(key,max)} IS NULL AND json_type(j,'$.${key}') IS NOT 'null')`).join(" OR ")}
+      OR ${attentionJsonText("target_ref",1024)} IS NULL
+      OR ${["ahead","behind"].map(key=>`(${attentionJsonInteger(key)} IS NULL AND json_type(j,'$.${key}') IS NOT 'null')`).join(" OR ")}
+      OR (${attentionJsonBoolean("target_ancestor")} IS NULL AND json_type(j,'$.target_ancestor') IS NOT 'null')
+      THEN 1 ELSE 0 END AS bad_shape
+  FROM report`;
+
+function attentionObservation(id:number,s:AttentionOptions,at:number) {
+  const r=getDb().prepare(attentionObservationSql).get(id,s.project,s.team??"",s.repo_id) as AttentionScalarRow|undefined;
+  if(!r) return null;
+  const text=(key:string,max:number)=>attentionText(r[key],max);
+  const observed_at=attentionInteger(r.observed_at),head=attentionSha(r.head),upstream_sha=attentionSha(r.upstream_sha),target_sha=attentionSha(r.target_sha);
+  const clone_id=text("clone_id",128),worktree_id=text("worktree_id",128),reporter=text("reporter",64),branch=text("branch",1024),
+    upstream=text("upstream",1024),snapshot_target_ref=text("target_ref",1024);
+  const counts=attentionCountFields.map(key=>attentionInteger(r[key]));
+  const unreadable=r.bad_shape===1 || !clone_id || !worktree_id || !reporter || observed_at===null ||
+    observed_at!==attentionInteger(r.snapshot_at) || counts.some(n=>n===null) || attentionInteger(r.error_count)===null ||
+    attentionInteger(r.path_count)===null || ![0,1].includes(r.consistent as number) || ![0,1].includes(r.files_truncated as number) ||
+    [[r.head,head],[r.upstream_sha,upstream_sha],[r.target_sha,target_sha],[r.branch,branch],[r.upstream,upstream],[r.target_ref,snapshot_target_ref]]
+      .some(([raw,value])=>raw!==null && value===null);
+  const usable=!unreadable && r.consistent===1 && r.error_count===0 && r.files_truncated===0;
+  const stale=observed_at===null?null:at<observed_at || at-observed_at>s.stale_after_ms;
+  const target_matches=snapshot_target_ref===null?null:snapshot_target_ref===s.target_ref;
+  const observation:GitAttentionObservation={id,clone_id,worktree_id,reporter,observed_at,head,branch,
+    dirty:usable ? counts.some(n=>n!==null && n>0) || Number(r.path_count)>0 : null,stale,unreadable,
+    ahead:attentionInteger(r.ahead),behind:attentionInteger(r.behind),upstream,upstream_sha,snapshot_target_ref,target_sha,
+    target_contains_head:usable && target_matches && head!==null && target_sha!==null && [0,1].includes(r.target_ancestor as number)
+      ? r.target_ancestor===1 : null,target_matches};
+  if(unreadable) Object.assign(observation,{head:null,branch:null,dirty:null,ahead:null,behind:null,upstream:null,upstream_sha:null,
+    snapshot_target_ref:null,target_sha:null,target_contains_head:null,target_matches:null});
+  return {observation,task_id:attentionInteger(r.task_id),usable,detached:r.detached===1,incomplete:!usable};
+}
+
+function attentionTask(id:number,s:AttentionOptions):GitAttentionItem["task"] {
+  const row=getDb().prepare(`SELECT id,${attentionSqlText("state",32)} AS state,${attentionSqlText("area",128)} AS area,
+    ${attentionSqlText("claimed_by",64)} AS holder FROM tasks WHERE id=? AND project=? AND team IS ?`)
+    .get(id,s.project,s.team??null) as AttentionScalarRow|undefined;
+  return row ? {id,state:attentionText(row.state,32),area:attentionText(row.area,128),holder:attentionText(row.holder,64)} : null;
+}
+
+function attentionDelivery(head:string|null,s:AttentionOptions):GitAttentionItem["delivery"] {
+  const result:GitAttentionItem["delivery"]={pushed:null,integrated:null};
+  if(!head) return result;
+  for(const milestone of ["pushed","integrated"] as const) {
+    const row=getDb().prepare(`SELECT id,${attentionSqlInteger("version",1)} AS version,${attentionSqlInteger("observation_id",1)} AS observation_id,
+      CASE WHEN outcome IN ('succeeded','failed','unknown') THEN outcome ELSE 'unknown' END AS outcome,
+      CASE WHEN typeof(observed_at)='integer' AND observed_at BETWEEN 0 AND ${Number.MAX_SAFE_INTEGER} THEN observed_at END AS observed_at,
+      ${attentionSqlText("result_revision",128)} AS result_revision,
+      CASE WHEN integration_method IN ('direct','merge','squash','rebase','cherry_pick') THEN integration_method END AS integration_method
+      FROM git_delivery_reports WHERE project=? AND team=? AND repo_id=? AND revision=? AND target_ref=? AND environment=''
+        AND milestone=? ORDER BY git_delivery_reports.version DESC LIMIT 1`).get(s.project,s.team??"",s.repo_id,head,s.target_ref,milestone) as AttentionScalarRow|undefined;
+    if(row) result[milestone]={id:Number(row.id),version:attentionInteger(row.version),observation_id:attentionInteger(row.observation_id),
+      outcome:row.outcome as GitAttentionDeliveryPointer["outcome"],observed_at:attentionInteger(row.observed_at),
+      result_revision:attentionSha(row.result_revision),integration_method:attentionText(row.integration_method,16)};
+  }
+  return result;
+}
+
+function attentionItem(id:number,s:AttentionOptions,at:number):GitAttentionItem|null {
+  const db=getDb(),item:GitAttentionItem={id,kind:s.section==="worktrees"?"worktree":s.section==="expired_reservations"?"expired_reservation":"completed_task",
+    source_basis:"missing",observation:null,task:null,attempt:null,reservation:null,delivery:{pushed:null,integrated:null},reasons:[],next_steps:[]};
+  let source:ReturnType<typeof attentionObservation>=null,taskId:number|null=null;
+  if(s.section==="worktrees") {
+    if(!db.prepare(`SELECT 1 FROM git_observations g WHERE g.id=? AND g.id=(
+      SELECT n.id FROM git_observations n WHERE n.project=g.project AND n.team=g.team AND n.repo_id=g.repo_id
+        AND n.clone_id=g.clone_id AND n.worktree_id=g.worktree_id ORDER BY n.observed_at DESC,n.id DESC LIMIT 1)`).get(id)) return null;
+    item.source_basis="latest_worktree";source=attentionObservation(id,s,at);taskId=source?.task_id??null;
+  } else if(s.section==="expired_reservations") {
+    const row=db.prepare(`SELECT id,${attentionSqlInteger("version",1)} AS version,${attentionSqlInteger("task_id",1)} AS task_id,
+      ${attentionSqlText("by_agent",64)} AS holder,${attentionSqlInteger("expires_at")} AS expires_at,
+      CASE WHEN json_valid(paths) THEN CASE WHEN json_type(paths)='array' THEN json_array_length(paths) END END AS path_count
+      FROM edit_reservations WHERE id=? AND released_at IS NULL AND expires_at<=?`).get(id,at) as AttentionScalarRow|undefined;
+    if(!row) return null;
+    item.source_basis="reservation";taskId=attentionInteger(row.task_id);
+    item.reservation={id,version:attentionInteger(row.version),holder:attentionText(row.holder,64),expires_at:attentionInteger(row.expires_at),path_count:attentionInteger(row.path_count)};
+    if(item.reservation.path_count===null || item.reservation.version===null || item.reservation.expires_at===null || item.reservation.holder===null)
+      item.reasons.push("report_unreadable");
+    item.reasons.push("expired_reservation");item.next_steps.push("inspect_reservation","request_recovery_review");
+  } else {
+    const task=db.prepare(`SELECT t.id FROM tasks t WHERE t.id=? AND t.project=? AND t.team IS ? AND t.state='completed' AND (
+      EXISTS(SELECT 1 FROM git_observations g WHERE g.task_id=t.id AND g.project=t.project AND g.team=COALESCE(t.team,'') AND g.repo_id=?) OR
+      EXISTS(SELECT 1 FROM task_edit_bindings b WHERE b.task_id=t.id AND b.project IS t.project AND b.team IS t.team
+        AND b.area IS t.area AND b.repo_id=?))`).get(id,s.project,s.team??null,s.repo_id,s.repo_id);
+    if(!task) return null;
+    taskId=id;
+    const attempt=db.prepare(`SELECT a.id,${attentionSqlText("a.state",32)} AS state,${attentionSqlInteger("a.finished_at")} AS finished_at,
+      CASE WHEN ${attentionSqlInteger("a.finished_at")} IS NOT NULL AND a.state IN ('succeeded','failed','blocked') AND a.resolved_by IS NULL
+        THEN ${attentionSqlInteger("a.git_observation_id",1)} END AS git_observation_id
+      FROM execution_attempts a JOIN tasks t ON t.id=a.task_id AND a.project IS t.project AND a.team IS t.team AND a.area IS t.area
+      WHERE a.task_id=? AND a.project=? AND a.team IS ? ORDER BY a.id DESC LIMIT 1`).get(id,s.project,s.team??null) as AttentionScalarRow|undefined;
+    if(attempt) {
+      item.attempt={id:Number(attempt.id),state:attentionText(attempt.state,32),finished_at:attentionInteger(attempt.finished_at)};
+      const pin=attentionInteger(attempt.git_observation_id);
+      if(pin!==null) {
+        const candidate=attentionObservation(pin,s,at);
+        if(candidate?.task_id===id) {source=candidate;item.source_basis="latest_attempt_finish";}
+      }
+    } else {
+      const legacy=db.prepare(`SELECT id FROM git_observations WHERE project=? AND team=? AND repo_id=? AND task_id=?
+        ORDER BY observed_at DESC,id DESC LIMIT 1`).get(s.project,s.team??"",s.repo_id,id) as {id:number}|undefined;
+      if(legacy) {source=attentionObservation(legacy.id,s,at);item.source_basis="legacy_task_report";item.reasons.push("legacy_finish_unproven");}
+    }
+    if(!source?.observation.head) item.reasons.push("finished_revision_missing");
+    item.next_steps.push("inspect_attempts","request_recovery_review");
+  }
+  if(taskId!==null) {
+    item.task=attentionTask(taskId,s);
+    if(item.task) item.next_steps.push("inspect_task");else item.reasons.push("task_link_unavailable");
+  }
+  if(source) {
+    const o=item.observation=source.observation;
+    item.delivery=attentionDelivery(o.head,s);
+    if(o.unreadable) item.reasons.push("report_unreadable");
+    if(o.stale) item.reasons.push("stale_observation");
+    if(o.dirty) item.reasons.push("dirty_snapshot");
+    if(source.incomplete) item.reasons.push("incomplete_snapshot");
+    if(source.detached && o.head && !o.unreadable) item.reasons.push("detached_head");
+    if(!o.upstream || !o.upstream_sha || o.ahead===null || o.behind===null) item.reasons.push("upstream_unknown");
+    if(source.usable && o.head && o.upstream && o.upstream_sha && o.ahead!==null && o.ahead>0) item.reasons.push("ahead_of_cached_upstream");
+    if(o.target_contains_head===null) item.reasons.push("target_evidence_unknown");
+    item.next_steps.push("inspect_worktree","refresh_observation");
+    if(o.reporter) item.next_steps.push("contact_reporter");
+    if(o.head) item.next_steps.push("inspect_delivery");
+  }
+  if(s.section==="completed_tasks") {
+    if(!item.observation?.head) item.reasons.push("integration_unknown");
+    else if(!item.delivery.integrated) item.reasons.push("integration_unreported");
+    else if(item.delivery.integrated.outcome==="failed") item.reasons.push("integration_failed");
+    else if(item.delivery.integrated.outcome==="unknown") item.reasons.push("integration_unknown");
+  }
+  item.reasons=GIT_ATTENTION_REASONS.filter(reason=>item.reasons.includes(reason));
+  item.next_steps=GIT_ATTENTION_NEXT_STEPS.filter(step=>item.next_steps.includes(step));
+  return item;
+}
+
+export function gitAttention(input:unknown):GitAttentionResult {
+  const s=parseProjectInput(GitAttentionInput,input),db=getDb();
+  const cursorFor=(id:number)=>`ga1:${id}:`+createHash("sha256").update(JSON.stringify([
+    "local",s.project,s.team??null,s.repo_id,s.target_ref,s.section,s.stale_after_ms,id])).digest("hex");
+  let before:number|undefined;
+  if(s.before_cursor!==undefined) {
+    const match=/^ga1:([1-9][0-9]{0,15}):[a-f0-9]{64}$/.exec(s.before_cursor);
+    before=match?Number(match[1]):undefined;
+    if(before===undefined || !Number.isSafeInteger(before) || cursorFor(before)!==s.before_cursor)
+      throw new BusError("INVALID_INPUT","Invalid Git attention cursor for the selected filters.");
+  }
+  return db.transaction(():GitAttentionResult=>{
+    const at=now(),table=s.section==="worktrees"?"git_observations":s.section==="expired_reservations"?"edit_reservations":"tasks";
+    const taskSection=s.section==="completed_tasks";
+    const candidates=db.prepare(`SELECT id FROM ${table} WHERE project=? AND team ${taskSection?"IS":"="} ?
+      ${taskSection?"AND state='completed'":"AND repo_id=?"} ${before===undefined?"":"AND id<?"} ORDER BY id DESC LIMIT 65`)
+      .all(s.project,taskSection?s.team??null:s.team??"",...(taskSection?[]:[s.repo_id]),...(before===undefined?[]:[before])) as {id:number}[];
+    const items:GitAttentionItem[]=[];let scanned=0,processed=0,last=before,required_chars:number|undefined;
+    for(const candidate of candidates.slice(0,64)) {
+      if(items.length>=s.limit) break;
+      scanned++;
+      const item=attentionItem(candidate.id,s,at);
+      if(item) {
+        const size=JSON.stringify([...items,item]).length;
+        if(size>s.budget_chars) {if(!items.length) required_chars=size;break;}
+        items.push(item);
+      }
+      processed++;last=candidate.id;
+    }
+    const has_more=processed<candidates.length;
+    return {project:s.project,team:s.team??null,repo_id:s.repo_id,target_ref:s.target_ref,section:s.section,as_of:at,
+      stale_after_ms:s.stale_after_ms,items,scanned,has_more,next_cursor:has_more && last!==undefined?cursorFor(last):null,
+      budget_chars:s.budget_chars,used_chars:JSON.stringify(items).length,budget_unit:"chars",
+      ...(required_chars===undefined?{}:{required_chars}),provenance:"reported_only",
+      coverage:{inventory_complete:false,live_scan:true,completed_basis:"latest_attempt_or_legacy_report"}};
+  })();
+}
+
+export function gitOverview(input: GitOverviewOptions): GitOverviewResult {
+  const opts = parseProjectInput(gitOverviewSchema, input);
+  const where = ["g.project = ?", "g.team = ?", LATEST_GIT_OBSERVATION];
+  const params: unknown[] = [opts.project, opts.team ?? ""];
+  for (const field of ["repo_id", "clone_id", "worktree_id"] as const) {
+    if (opts[field] !== undefined) { where.push(`g.${field} = ?`); params.push(opts[field]); }
+  }
+  if (opts.before_cursor !== undefined) {
+    const [observedAt, id] = opts.before_cursor.split(":").map(Number);
+    // Keep the latest-row predicate independent of the cursor: history is never current.
+    where.push("(g.observed_at < ? OR (g.observed_at = ? AND g.id < ?))");
+    params.push(observedAt, observedAt, id);
+  }
+  const rows = getDb().prepare(`SELECT g.* FROM git_observations g WHERE ${where.join(" AND ")}
+    ORDER BY g.observed_at DESC, g.id DESC LIMIT ?`).all(...params, opts.limit + 1) as GitObservationRow[];
+  const ts = now();
+  const observations = rows.slice(0, opts.limit).map(row => gitObservationView(row, ts, opts.stale_after_ms));
+  const conflicts = new Map<string, GitPathConflict>();
+  let conflictsTruncated = false;
+  // Cross-team access is limited to overlap existence on a path already visible to the caller.
+  // No other team's identifiers, tasks, branches, errors, or private paths leave this query.
+  for (const observation of observations) {
+    const overlaps = getDb().prepare(`SELECT DISTINCT p.value AS path, g.team != ? AS cross_team
+      FROM git_observations g, json_each(g.observation, '$.changed_paths') p
+      WHERE g.project = ? AND g.repo_id = ? AND g.id != ? AND ${LATEST_GIT_OBSERVATION}
+        AND p.value IN (SELECT value FROM json_each(?)) LIMIT 1001`)
+      .all(opts.team ?? "", opts.project, observation.repo_id, observation.id, JSON.stringify(observation.observation.changed_paths)) as Array<{ path: string; cross_team: number }>;
+    if (overlaps.length > 1000) conflictsTruncated = true;
+    for (const overlap of overlaps.slice(0, 1000)) {
+      const key = JSON.stringify([observation.repo_id, overlap.path]);
+      let conflict = conflicts.get(key);
+      if (!conflict) {
+        if (conflicts.size >= 500) { conflictsTruncated = true; continue; }
+        conflict = { repo_id: observation.repo_id, path: overlap.path, observation_ids: [], cross_team: false };
+        conflicts.set(key, conflict);
+      }
+      if (!conflict.observation_ids.includes(observation.id)) conflict.observation_ids.push(observation.id);
+      conflict.cross_team ||= overlap.cross_team === 1;
+    }
+  }
+  const hasMore = rows.length > opts.limit;
+  const last = observations.at(-1);
+  return { observations, conflicts: [...conflicts.values()], stale_after_ms: opts.stale_after_ms,
+    truncated: hasMore, has_more: hasMore,
+    next_cursor: hasMore && last ? `${last.observation.observed_at}:${last.id}` : null,
+    conflicts_truncated: conflictsTruncated, provenance: "caller_reported" };
 }

@@ -150,7 +150,8 @@ Full walkthrough + troubleshooting in [`docs/install.md`](docs/install.md);
 copy-paste agent prompts in [`docs/agent-prompts.md`](docs/agent-prompts.md).
 
 That's the whole setup. One tiny SQLite file appears at `~/.agent-bus/bus.db`, no
-daemon hums in the background, and nothing — *nothing* — leaves your machine. Open a
+daemon is required, and ordinary bus data stays on your machine. The optional
+GitHub metadata collector makes explicit authenticated network reads. Open a
 second session, give it a name, and the two are instantly messaging, asking, and
 delegating to each other. Add a third. Add a tenth. It scales as fast as you can open tabs.
 
@@ -230,7 +231,7 @@ The fun part — here's what people actually do with it:
 - **Scoped workgroups.** Register every active session with a concrete `team` so UI, backend, review, or temporary feature squads can route messages and boards inside one project without hard-coded behavior.
 - **Worker pool.** Drop a listener session into `/listen` mode and delegate slow tasks to it while you keep moving in your main terminal.
 - **Cross-tool collaboration.** Use Claude for code, Codex for tests, a third session for the database — all reading the same shared context through the bus.
-- **Session memory and briefs.** Pin handoffs, record gotchas, and generate a `session_brief` so a fresh agent can pick up without reading raw chat history. `register` now returns a small scope teaser when handoffs, risks, open tasks, or recent decisions already exist.
+- **Session memory and briefs.** Pin handoffs, record gotchas, and generate a `session_brief` so a fresh agent can pick up without reading raw chat history. Correct a note in its original project, team and area without erasing its history. `register` returns a small scope teaser when handoffs, risks, open tasks, or recent decisions already exist.
 - **Native power discovery.** Agents can advertise real session powers with exact capability tags such as `tool:websearch`, `mcp:supabase`, `skill:flowdeck`, or `subagent:Review`, so PMs can route beyond generic roles.
 - **Backlog and milestones.** Park ideas as backlog tasks, label work by milestone, then promote only the items the team is ready to claim.
 - **Project and area isolation.** Sessions default to the repo-derived project, and can derive a project-specific `area` from `.agent-bus.json`, so `whois`, `recent`, `tasks`, and `ask_best` stay scoped until you explicitly ask for global.
@@ -238,7 +239,141 @@ The fun part — here's what people actually do with it:
 - **Manager workflow controls.** Track agent state (`idle`, `working`, `blocked`, `waiting_review`, `sleeping`), wait for expected rosters, assign pending work before workers register, split read scope from edit scope, require acknowledgements, gate completion on review, record test evidence, hand off work with pinned memory, and generate final merge-readiness reports.
 - **Human-in-the-loop relay.** `agent-bus watch` shows everything live; `agent-bus team-chat --team <name>` focuses one workgroup conversation; `agent-bus wait --agent <name> --team <name> --notify` can page a terminal/human when a message arrives; `agent-bus send --to <agent> --message "..."` lets you nudge any agent from the terminal.
 
+## Project context and Git visibility
+
+[Reported delivery milestones](docs/git-delivery.md) keep implementation, tests,
+review, push, integration and deployment separate for an exact source revision,
+target and environment. Reports retain evidence and history; none grants release approval.
+
+Before parallel edits, agents can declare [expiring advisory reservations](docs/edit-reservations.md)
+for repository paths, inspect conflicts and release them afterward. Expired
+records remain visible for recovery. These are coordination signals, not file locks.
+Tasks can explicitly bind a task-tagged reservation at claim or attempt start.
+Later starts and renewals recheck it; the attempt timeline shows expiry, coverage
+and conflict overrides without treating them as permission to edit.
+
+The source checkout adds versioned plans/knowledge, compact onboarding briefs,
+keyword previews, expandable detail/history, and revision deltas. Writes use
+`expected_version` to reject stale updates; evidence remains caller-reported,
+not approval. Existing memory and task workflows are unchanged.
+
+Optional [semantic summary recall](docs/semantic-retrieval.md) is available in
+the source checkout through `knowledge_recall` and `knowledge_recall_expand`.
+It requires explicit operator consent for a local embedding service and exact
+project/team/repository scope. It is off by default, never downloads a model,
+and expands selected citations only after rechecking their current revision.
+
+[Git recovery review](docs/git-attention.md) adds a bounded read-only view of
+reported worktrees, expired reservations and completed-task delivery gaps.
+Stale or missing reports remain unknown; no Git repair or cleanup is automatic.
+
+[Knowledge assessments](docs/knowledge-assessments.md) record evidence-backed
+support, disputes, stale claims and inconclusive checks against an exact revision.
+Compact warnings appear in retrieval; the Knowledge view keeps each reporter's
+current judgment and history separate. These reports never approve a procedure
+or carry forward automatically to a new revision.
+
+To find what was reported about a change, search by exact file path or
+cited commit. Open the matching revision for the evidence. A citation does
+not prove the change was merged or deployed.
+In the Knowledge view, compare an entry with its previous revision to see
+which text, paths or cited evidence changed.
+Search shows the newest matches first. When several notes repeat the same
+summary, try `--order relevance` with a keyword query to see other matches.
+
+For a direct handoff, attach a [structured work report](docs/tools.md#send)
+to distinguish an update from a request, review, or question for the owner.
+Recipients see the intent and summary in their inbox and can open the message
+for the requested action and evidence. Ordinary chat needs no extra fields.
+
+To find an earlier discussion or decision, use [history_search](docs/tools.md#history_search).
+Search returns short excerpts in one exact project, area and team. Open a
+source only when it matters; searching neither consumes an inbox message
+nor establishes that an old decision still applies.
+Filter messages by an explicitly cited file path or commit to find the original
+report. To catch up in a known thread, use [thread_digest](docs/tools.md#thread_digest)
+with the last message ID you read. Neither operation acknowledges messages.
+
+Task detail also shows **work attempts**. Assignment queues work; it does
+not mean a session started. An opted-in holder starts a time-limited attempt,
+records its outcome, and still follows the usual task review process. If the
+session disappears, the next holder checks what actually happened before
+retrying. See [execution attempts](docs/tools.md#work_attempts).
+For code work, the holder can cite a task-linked Git snapshot when finishing
+an attempt. Its timeline shows the HEAD reported at that time, not the latest
+state of a reused worktree. A citation does not prove review, merge or deployment.
+Opt-in GitHub collection can also compare that checkout's exact HEAD against
+an observed target SHA, keeping ancestry separate from deployment.
+
+**Memory proposals (opt-in, source build).** Completed tasks and approved reviews
+can leave a small job for a registered session to turn into a sourced lesson.
+Open **Memory proposals** in the Local UI to review, keep or dismiss a draft in its original scope. A proposed procedure
+does not change the plan. The operator can separately preview and publish a kept
+draft as a versioned lesson, with explicit consent before sharing it beyond its
+area. Publication is not verification. [Setup and examples](docs/memory-proposals.md).
+
+Versioned goal status gives a maintainer one current summary, blockers, next
+action and evidence links instead of making readers replay a long conversation.
+The Local UI shows it under **Knowledge > Goal status**, including revisions,
+current linked tasks and activity not yet reflected in the summary. Goal reads
+also show which owner questions are still open and which decisions still apply,
+without changing what the maintainer wrote in an earlier revision. Authors use
+`goal_status_write` through MCP or `agent-bus goal-status write`. The loopback UI
+also supports **New goal**, editing, archival and explicit operator takeover.
+Local operator attribution is not authenticated human identity. A reported
+complete state is not a review or deployment approval.
+
+From the Local source checkout, [native wake bridges](docs/native-wake.md)
+include a small task summary and blocking-question pointers when both agents
+participate in the same task. No thread replay or new approval is implied.
+Canceled Codex turns distinguish a confirmed host interruption from an unknown
+outcome; transport shutdown alone is not proof that work stopped.
+An explicitly requested `receiver_check_start` sends a harmless native-path
+challenge; `receiver_check_get` shows reply/ack evidence and stale bindings.
+It may consume a model turn. A historical pass is not live readiness or model
+attestation; see the native wake guide before using it.
+The source-build cockpit exposes **People / Check receiving path** for an
+explicit Local operator test, without impersonating a registered agent. Consent
+is required; results show the native reply and acknowledgement timestamps.
+
+An [operator-approved plan](docs/approved-plans.md) binds an existing knowledge
+revision to declared tasks. Changes fence attempts until effects are reconciled;
+goal-status updates alone are not approval.
+
+Explicit Git collection reports repository/clone/worktree metadata without
+changing Git. Optional watch mode and opt-in GitHub reads help inspect recorded
+state; stale or partial reports do not prove ownership, merge, or deployment.
+Bounded history import stores commit metadata and paths, not full source.
+
+See [project context and Git visibility](docs/project-context.md) for CLI/MCP
+examples, exact project/team scope, character budgets, and safety limits.
+These are source-build interfaces, not an announcement of a published version.
+Restart/reconnect MCP sessions after updating their server to discover them.
+
 ## How it works
+
+The source-checkout MCP server now supplies a compact workflow guide, plus
+`When / Required workflow / Next` on every tool. Agents can discover when to
+record decisions or memory without an installed skill. Important results add
+short next actions; existing JSON payloads and review checks stay intact.
+See [MCP workflow guidance](docs/mcp-workflow.md). Reconnect after updating the
+server; this does not imply a new npm release or automatic model compliance.
+
+The source checkout also adds a sourced decision log in **Knowledge > Decisions**.
+Keep a short decision summary separate from the original quote, author and
+reference; inspect active choices first and expand history only when needed.
+Replacements preserve the old evidence and reject competing successors. Local
+attribution is not authenticated human approval. See
+[decision tools](docs/tools.md#record_decision--list_decisions).
+
+**Knowledge > Owner questions** adds a shared pending-question record with
+explicit duplicate links, sourced answers, revision checks and history. MCP/CLI
+writers can follow an existing question instead of asking again. Superseding
+its answer reopens it and queues scoped notices. The Local UI supports creating,
+answering, cancelling and reopening questions, preserving exact wording and
+conflicting drafts. Operator overrides are explicit and are not authenticated
+approval. Use `blocking_task_ids` when a task must not be approved or completed
+until the question is resolved. [Owner question guide](docs/owner-questions.md).
 
 ```
 ┌──────────────────┐                  ┌──────────────────┐                  ┌──────────────────┐
@@ -399,7 +534,7 @@ By default it opens:
 http://127.0.0.1:8787
 ```
 
-The cockpit is read-only and local-only. It shows every project and
+The cockpit is local-only, with explicit goal editing and roster cleanup. It shows every project and
 team, team chat with threaded replies, task messages, Kanban, activity,
 people, attention items, and real metrics. Switch projects and teams in
 the browser without restarting anything.
@@ -463,6 +598,7 @@ For real project work, keep it simple:
 - Keep the board honest: create or claim a task before tracked edits, update `now()` / status while working, and move finished work to review or done.
 - Treat memory as the loop's notebook: record decisions, current risks, done work, next actions, and handoff notes so tomorrow's agent does not rediscover today's context. Use event triggers: settled debate -> decision, reusable gotcha -> lesson memory, long-lived risk -> pinned risk, handoff/exit -> pinned handoff with `Next:`.
 - Treat "done" as a gate, not a feeling: implementation finished, test evidence recorded with optional `git_ref`/`cwd`, independent reviewer approved when required, and `final_report` / `review_gate` says the work is safe.
+- For required independent review, have the reviewer call `submit_review`. Changing a task field isn't approval. Only the requester can switch a task to a less restrictive review policy.
 - Use the web cockpit (`agent-bus ui`) when you want the big picture.
 
 Detailed CLI commands, task workflows, memory examples, separated-folder

@@ -4,12 +4,109 @@ These opt-in Local adapters connect queued messages to supported host
 execution interfaces. Ordinary MCP configuration alone does not wake a session.
 Existing `listen`, Stop hooks and ordinary local inbox/ack behavior are unchanged.
 
+In the source checkout, native notifications also include `wake_context`. A
+matching task shows its title preview, state, your role and up to three
+blocking question lookups. Expand only what you need with `get_task` or
+`question_get`. A shared thread must identify exactly one task in the
+recipient's registered project, team and area; sender and recipient must
+both be task participants. Other deliveries still arrive without task
+details. When execution tracking applies, a compact hint shows queued work,
+the latest attempt state and whether a scope transfer needs inspection. Use
+`work_attempts` in the exact task scope before retrying uncertain work.
+This is context at claim time, not an assignment or approval.
+The 4,096-character limit is for serialized context only, not the original
+message. Ordinary inbox previews and acknowledgment rules are unchanged.
+
 The native wake commands require CLI 0.43.0 or newer. Install the release with
 `npm install -g @agent-bus-connect/cli@0.43.0`, then check `agent-bus --version`.
 The examples below also work from source: run `npm run build` and use
 `node /absolute/path/to/agent-bus/dist/cli/index.js`. With a global installation,
 replace that executable/path pair with `agent-bus`. In MCP JSON, set `command`
 to `agent-bus` and remove the leading JavaScript path from `args`.
+
+## Receiving-path diagnostic (source checkout)
+
+### Local cockpit
+
+In `agent-bus ui`, open **People / Check receiving path** for a registered
+agent with a project and session. Confirm the exact project/team/area, choose
+the expected native receiver, and explicitly approve one possible model turn.
+Opening the dialog or refreshing a result does not enqueue a test. The browser
+shows check/message/reply IDs, native reply and acknowledgement timestamps, and
+the binding state at the last read. A past pass is not current Listening.
+
+This is attributed to the **Local operator**, not an authenticated human or an
+impersonated agent. The form pins the target registration generation; replacing
+the target before submission requires reopening the diagnostic. Loopback,
+same-origin and per-server write-token gates protect the UI write. The Local
+process/database is still the trust boundary, not multi-user authentication.
+
+Explicit retries preserve the request ID; no automatic model-turn retries are
+performed. The proof deadline does not cancel a queued message or prevent later
+model cost. Inspect an unknown outcome before starting another test.
+
+### Agent tools
+
+With permission to consume a host/model turn, start the native receiver, then
+call `receiver_check_start` or `agent-bus receiver-check-start --file check.json`:
+
+```json
+{
+  "project": "demo",
+  "team": "core",
+  "by_agent": "coordinator",
+  "agent": "reviewer",
+  "receiving_mode": "codex-listen",
+  "request_id": "868cc849-8fc6-4f21-a7c7-cf168435ff40",
+  "allow_model_turn": true,
+  "ttl_s": 120
+}
+```
+
+Use a fresh UUID for a new check; reuse it only for an identical retry. Both
+agents must already be registered in that exact project/team/area, and the
+recipient needs a session ID. Omitted team/area means unscoped, not all scopes.
+`receiving_mode` may also be `claude-channel`; it records the requested setup,
+not verified vendor/model identity. The opt-in flag is a caller assertion, not
+authenticated owner consent. Only one outstanding check per target binding is
+allowed.
+
+The recipient gets an ordinary harmless message asking for one exact reply,
+without file edits, commands or external calls. The bridge does not answer it.
+Only the native handler's matching reply followed by acknowledgment within the
+deadline can pass. Ordinary replies/acks, previews and heartbeats cannot pass.
+
+Read `receiver_check_get` or `agent-bus receiver-check-get --file lookup.json`
+with `{ "project": "demo", "team": "core", "check_id": 1 }`, using the returned
+check ID. Results include message/reply IDs, reply/ack timestamps, and
+`queued`, `replied`, `passed`, `failed`, `expired` or `stale`. Reads do not receive
+messages or renew presence. A binding change makes an old pass stale. A past
+pass is historical path evidence, not current Listening, model attestation or
+proof that an idle model was awakened. Reconnect MCP to discover these tools.
+
+The deadline limits proof, not delivery: an expired challenge remains an
+ordinary queued message and may consume a later turn. Do not automatically
+retry or send another paid challenge. Fake-host tests verify protocol flow;
+real-host validation requires separate authorization and observation.
+
+## Cancellation evidence (source checkout)
+
+A failed or canceled Codex delivery remains unacknowledged. The adapter requests
+interruption and waits up to two seconds for a matching `turn/completed`
+notification, then closes its transport. It reports one of:
+
+- `not_started`: this adapter had not sent the turn-start request.
+- `interrupted`: the matching host turn reported an interrupted terminal state.
+- `terminal`: the matching turn ended with another terminal state during failure.
+- `unknown`: no matching terminal event was observed, including a lost start
+  response or an accepted interrupt without its completion notification.
+
+None of these states proves that external side effects were rolled back.
+Inspect the task, files and external actions before an explicit restart; the
+bridge never automatically retries a failed host turn. A second concurrent
+delivery to the same adapter is refused. These checks are covered by fake-host
+tests, not a new real-model certification. Protocol reference:
+[Codex App Server interruption](https://developers.openai.com/codex/app-server#interrupt-a-turn).
 
 ## Local bus
 
@@ -74,6 +171,10 @@ node /absolute/path/to/agent-bus/dist/cli/index.js codex-listen \
 
 Read-only is the default. This resumes that dedicated thread through App Server;
 it cannot inject into an arbitrary active Codex desktop conversation.
+The bridge checks the saved ID, directory and host-reported readiness again
+before each turn. If the app-server exits, the bridge cancels the pending
+receive. On a busy or unknown thread it stops without acknowledging the
+delivery. Do not try to drive the same thread from two hosts.
 
 ### Send a test
 
@@ -101,6 +202,15 @@ survives process restart and prevents another model turn on redelivery. A crash
 before storing a reply can still repeat side effects: this is at-least-once,
 not exactly-once execution. Legacy inbox consumers are not receipt-aware, so
 exclusive ownership of each bridge agent is required.
+
+Source builds additionally bind the listener and each native receipt to a
+registration generation. Session, project, team, area, pause or removal changes
+invalidate that generation, even if the values are later changed back. The old
+listener stops; it cannot reply, acknowledge, or follow the replacement session.
+Restart explicitly after inspecting in-flight effects. A fresh claim retains a
+previously stored reply so it does not require another model turn. Receipts from
+before this migration must be claimed again after their old lease expires.
+Ordinary Local messaging and inbox/ack semantics are unchanged.
 
 ## Host and delivery limits
 

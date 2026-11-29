@@ -1,5 +1,7 @@
 import kleur from "kleur";
 import type { Message } from "../bus.js";
+import { previewMessageWork } from "../core/message-work.js";
+import { compactWork, formatWork } from "./message-work.js";
 
 const palette = [
   kleur.cyan,
@@ -22,7 +24,7 @@ export function colorFor(agent: string): (s: string) => string {
   return chosen;
 }
 
-export function formatMessage(m: Message, opts: { maxContentChars?: number | null } = {}): string {
+export function formatMessage(m: Message, opts: { maxContentChars?: number | null; fullWork?: boolean } = {}): string {
   const time = new Date(m.created_at).toLocaleTimeString();
   const from = colorFor(m.from_agent)(m.from_agent);
   const to = colorFor(m.to_agent)(m.to_agent);
@@ -34,7 +36,8 @@ export function formatMessage(m: Message, opts: { maxContentChars?: number | nul
         : kleur.gray("msg");
   const replyRef = m.reply_to ? kleur.gray(` ↪#${m.reply_to}`) : "";
   const maxContentChars = opts.maxContentChars === undefined ? 400 : opts.maxContentChars;
-  return `${kleur.gray(time)} #${m.id} ${from} ${kleur.gray("→")} ${to} ${tag}${replyRef}\n  ${formatContent(m.content, maxContentChars)}`;
+  const report = m.work ? "\n  " + (opts.fullWork ? formatWork(m.work) : compactWork(previewMessageWork(m.work))) : "";
+  return `${kleur.gray(time)} #${m.id} ${from} ${kleur.gray("→")} ${to} ${tag}${replyRef}\n  ${formatContent(m.content, maxContentChars)}${report}`;
 }
 
 export function formatContent(s: string, max: number | null): string {

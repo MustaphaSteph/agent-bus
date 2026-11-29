@@ -1,8 +1,115 @@
 # CLI reference
 
+`agent-bus knowledge recall --file query.json` accepts exact `project`, nullable
+`team` and `repo_id`, `query`, optional `key_prefix`, and optional
+`refresh_index: true`. It uses only an operator-configured Local embedding
+service; no provider setup/model download occurs. A separate CLI process has
+no cached vectors, so semantic ranking needs an explicit refresh. Use
+`agent-bus knowledge recall-expand --file citation.json` with the exact returned
+citation and scope to expand relevant current source content. See
+[semantic retrieval](semantic-retrieval.md) for configuration and safety limits.
+
+## Approved Plans
+
+Operator plan controls: `agent-bus plan get|approve|reconcile-task`. These bind
+existing knowledge to explicit tasks without treating a goal update as approval.
+See [approved plans](approved-plans.md) for version and reconciliation checks.
+
+## Git Recovery Review
+
+`agent-bus git-attention --file query.json` reads reported worktrees, expired
+reservations or completed-task delivery gaps. Require exact project/team,
+repository and target; retain them with the returned continuation cursor.
+No Git commands or repairs are performed. See [coverage and recovery](git-attention.md).
+
+## Knowledge Assessments
+
+Source-checkout commands `knowledge-assess`, `knowledge-assessments`, and
+`knowledge-assessment-changes` take `--file <path>` with their MCP JSON arguments.
+Assess a specific `knowledge_version`; `expected_version` is your assessment
+stream's version. Corrections never replace another writer's judgment or
+approve knowledge. Use the changes command's separate handled cursor to learn
+about assessment-only writes. See [examples and scope rules](knowledge-assessments.md).
+
 The `agent-bus` binary. Run `agent-bus --help` for an auto-generated list.
 
 ## Daily commands
+
+### Project context and Git visibility (source checkout)
+
+`git-delivery-record --file report.json` appends an evidence-cited reported
+milestone; `git-delivery --file query.json` reads exact-revision current reports
+or history. See [target/environment separation and retry rules](git-delivery.md).
+
+Advisory edit coordination uses `edit-reserve --file reservation.json`,
+`edit-reservations --file query.json`, and
+`edit-reservation-update --file update.json`. Inputs use the exact MCP JSON
+shape; see [expiry, conflicts and recovery](edit-reservations.md). These do not
+lock files, replace task claims or authorize Git changes.
+
+`task-claim <task-id> --agent <name>` claims an open task. To enroll an edit
+guard, supply all three: `--reservation-repo`, `--reservation-id`, and
+`--reservation-version`. These same options apply to
+`work-attempt-update --action start`; renewal/finish use the pinned reference.
+An existing binding is checked even when these options are omitted.
+`--allow-conflicts` on task-claim only overrides legacy task-scope conflicts,
+not reservation conflicts. Inspect the returned `edit_guard` before editing.
+
+`question list/get/follow/open/update` provides shared owner questions with exact
+`--project`, optional `--area`, `--team`, `--repo`. `open` and `update` read JSON
+using `--file` and require `--by`. [Question examples and limits](owner-questions.md).
+
+`goal-status write --project demo --team core --by context-writer --file goal.json`
+appends a complete status revision. Use `goal-status list --project demo --team core`
+for previews and `goal-status get release --project demo --team core --revision 1`
+for historical detail. `--revision` is the status version, not the CLI's global
+`--version` flag. See the [goal JSON and ownership rules](project-context.md#current-goal-status).
+
+Use a source-built binary; these additions do not imply a new published npm
+version. [Full guide and example JSON](project-context.md). Restart/reconnect
+MCP sessions after updating the server; CLI help reflects the running binary.
+
+```bash
+agent-bus context --project demo --team core --budget-chars 6000
+agent-bus knowledge write --project demo --team core --repo demo-repo --by context-writer --file plan.json
+agent-bus knowledge search --project demo --team core --query context --status proposed --limit 10
+agent-bus knowledge search --project demo --team core --repo demo-repo --commit a1b2c3d
+agent-bus knowledge search --project demo --team core --query context --order relevance
+agent-bus knowledge get plan:context --project demo --team core --repo demo-repo --version 1
+agent-bus knowledge changes --project demo --team core --after 0 --budget-chars 6000
+agent-bus git-track --project demo --team core --repo demo-repo --by context-writer --cwd "$PWD" --all-worktrees --watch 30
+agent-bus git-overview --project demo --team core --repo demo-repo --stale-after-ms 300000
+agent-bus git-history --project demo --team core --repo demo-repo --by context-writer --cwd "$PWD" --limit 20
+```
+
+Register `context-writer` before writes/collection. All commands require exact
+`--project`; omitted `--team` means unteamed. `--repo` is optional for knowledge
+and context, required for `git-track`/`git-history`. Knowledge writes take full
+JSON revisions with CAS `expected_version`, not patches. Archival keeps history.
+`search` supports `--query`, exact `--path`, `--kind`, `--status`, and `--before`
+for the returned next cursor. `changes` supports `--after`, `--path`, `--kind`.
+`context`, `search`, and `changes` accept `--limit`, `--preview-chars`, and
+`--budget-chars` (characters, not tokens).
+
+`git-track --target <ref>` selects a cached target; `--task <id>` records an
+association, not ownership. `--watch` accepts 5..86400 seconds until Ctrl-C and
+installs no service. `--github OWNER/REPO --github-target main` opts into live
+authenticated `gh` reads after matching `origin`; cached refs remain separate.
+Add `--github-revision <full-HEAD-SHA>` for an exact comparison with that
+observed target SHA. All selected worktrees must match. It records ancestry,
+not a deployment or proof that a change was never reverted.
+`git-overview` also accepts `--clone`, `--worktree`, `--limit` (default 50,
+maximum 100), and `--before <cursor>`. While `has_more` is true, pass the returned
+opaque string `next_cursor` unchanged to `--before`, retaining all filters.
+The final cursor is null. Git cursors are strings, unlike knowledge cursors.
+Pages are ordered by observation time then ID descending, not a frozen snapshot;
+refresh from the first page for newer reports. The Git UI offers **Load more**.
+`truncated` mirrors page `has_more`; `conflicts_truncated` and snapshot/provider
+truncation independently describe bounded warnings and collection coverage.
+Collection never fetches, checks out, merges, deletes, or cleans worktrees.
+It records metadata/digests, not source; bounded/ignored-file coverage is partial.
+Stale or inconsistent reports are unknown, not proof of merge or deployment.
+History imports bounded commit metadata and paths; commit subjects are untrusted.
 
 ### `agent-bus setup`
 
@@ -19,6 +126,16 @@ Supports `--mode`, `--clients`, `--name`, `--replace`,
 `--dry-run`, `--yes`, and the development-only `--local-server` option.
 See [setup guide](setup.md) for paths, backup behavior, and security details.
 
+### `agent-bus receiver-check-start` / `agent-bus receiver-check-get`
+
+Source-build diagnostic commands accept `--file <path>` with exact-scope JSON.
+Start requires explicit `allow_model_turn: true`, a stable UUID `request_id`,
+registered sender/target and requested receiving mode. It sends a real queued
+challenge, potentially consuming a model turn. Get takes scope and `check_id`;
+it is read-only. Only native reply plus acknowledgement can pass, and binding
+changes make old proof stale. Expiry does not cancel the ordinary message.
+See [diagnostic examples and limits](native-wake.md#receiving-path-diagnostic-source-checkout).
+
 ### `agent-bus claude-channel` / `agent-bus codex-listen`
 
 Local wake bridges (CLI 0.43.0+); no account needed. Both accept
@@ -32,6 +149,11 @@ Use the same `AGENT_BUS_DIR` for sender and receivers. Neither notification nor
 printing acknowledges: the host must handle and reply first. Stop other inbox
 consumers for these agent names. Existing `listen` still acknowledges after
 printing and is not a substitute. See [full Local setup](native-wake.md).
+The source adapter reports cancellation evidence separately from delivery:
+not_started, interrupted, terminal, or unknown. A missing confirmation leaves
+work pending; inspect effects before restarting.
+The source checkout adds a bounded task context packet to native deliveries.
+The original message still arrives if a task cannot be matched safely.
 
 ### `agent-bus watch`
 
@@ -78,6 +200,36 @@ agent-bus send --from codex-pm --to claude-developer "Please check the edge case
 agent-bus send --from codex-pm --to claude-developer --team ios-ui --message "Sync on navigation."
 agent-bus send --from codex-pm --to claude-developer --thread t_abc123 "Continuing that thread."
 ```
+
+For a structured **direct** message, keep the normal body and add
+`--work-file review.json`. For example:
+
+```json
+{
+  "intent": "review_request",
+  "action_required": true,
+  "summary": "Parser checks passed locally",
+  "requested_action": "Review the parser change",
+  "test_scope": "Parser unit tests",
+  "environment": "local",
+  "outcome": "passed",
+  "production_touched": "no",
+  "evidence": [{"kind": "file", "label": "Parser tests", "ref": "test/parser.ts:14"}]
+}
+```
+
+```bash
+agent-bus send --to reviewer --work-file review.json "Please review the parser."
+```
+
+Use `info` with `action_required: false` and no requested action. Use
+`request`, `review_request`, or `owner_decision_request` with
+`action_required: true` and an explicit `requested_action`. Optional fields
+include `waiting_on`, `task_id`, and `goal_id` (with optional `repo_id`).
+Reported outcomes are `passed`, `failed`, `blocked`, `not_run`, or `unknown`;
+`passed` requires a test scope and evidence. Production impact is `yes`,
+`no`, or `unknown`. Neither an outcome nor an owner decision request is
+verification or approval.
 
 ### `agent-bus ask-async`
 
@@ -160,13 +312,20 @@ selection; switch projects and teams live in the browser afterward. The
 selection is encoded in the URL hash (`#p=…&t=…&v=…`) so views are
 shareable and survive reload.
 
+Source-build **People / Check receiving path** opens an opt-in diagnostic for
+an exact-scope registered session. It attributes the request to the Local
+operator, requires approval for a possible model turn and shows native reply/ack
+timestamps. Opening or refreshing is read-only. A past pass is not current
+Listening; deadline expiry does not cancel the queued message. See
+[receiving-path diagnostics](native-wake.md#receiving-path-diagnostic-source-checkout).
+
 Default URL:
 
 ```text
 http://127.0.0.1:8787
 ```
 
-JSON endpoints (read-only, same origin):
+JSON endpoints (same origin; explicit writes listed below):
 
 - `GET /api/scopes` — all projects → teams with live counts (the rails).
 - `GET /api/state?project=&area=&team=` — agents, tasks, activity,
@@ -188,12 +347,28 @@ JSON endpoints (read-only, same origin):
   history and refuses active tasks unless `release_tasks` is true.
 - `POST /api/delete-team` — remove one live team scope. Preserves
   history and refuses active tasks unless `release_tasks` is true.
+- `GET /api/context/goal-form?project=&team=&repo_id=&goal_id=` returns the
+  current goal form and a per-server request token. Omit goal_id for creation.
+  Loopback only; requires `X-Agent-Bus-UI: read`.
+- `POST /api/context/goal-write` creates/revises/archives a local-operator goal.
+  Requires the form's request token in `X-Agent-Bus-UI`, JSON and matching Origin.
+  Send the goal write fields without by_agent or data.owner; takeover must be
+  explicit. Stale expected_version returns 409. This is not human authentication.
+- `GET /api/context/question-form?project=&team=&area=&repo_id=&action=&id=`
+  returns a current question form and per-server request token. Action defaults
+  to `open`; answer/cancel/reopen require id. Same loopback/read-header protection.
+- `POST /api/context/question-write` creates a question or atomically records its
+  answer decision. Same JSON/Origin/token protection as goal writes. Existing
+  questions require expected_version; answers also require expected_decision_id
+  (null for no prior answer), summary and exact answer. Another recorder's answer
+  or requester's cancellation requires explicit takeover. The UI preserves
+  conflicts and labels these writes Local operator, not authenticated identity.
 
 The UI is local-only and mostly read-only: it binds to `127.0.0.1`, uses
-the current `AGENT_BUS_DIR`, and refreshes automatically. The only
-mutating controls are explicit roster cleanup actions in People/team
-views: remove member and delete team. Both preserve audit history and
-confirm before reopening active tasks.
+the current `AGENT_BUS_DIR`, and refreshes automatically. Mutating controls are
+explicit goal/question editing and roster cleanup actions in People/team views. Member
+and team cleanup preserve audit history and confirm before reopening active
+tasks. Goal edits preserve revisions and never grant review/release approval.
 
 **Message kinds and threads.** The cockpit chat distinguishes stored
 message kinds, plus a task-notification visual treatment, and renders
@@ -611,7 +786,66 @@ By default, `message` prints the full content. `--preview-chars N`
 limits the human-readable renderer to `N` characters, and `--json`
 always includes the full stored content when content is enabled.
 
+For structured messages, previews show only the sender's reported intent,
+action requirement, summary, outcome, and production impact. Use `message <id>`
+without preview flags, or **View reported work** in the Local UI, to inspect
+the remaining fields and evidence. Credential-free HTTPS references are
+clickable in the UI; commit hashes and repository-relative paths are text.
+References are not fetched automatically.
+
+### `agent-bus history-search`
+
+Search one kind of Local history in an **exact** project, team and area.
+An omitted team or area selects only rows with no team or area, not every
+team or area. There is no implicit current-repository scope or wildcard.
+
+```bash
+agent-bus history-search --project atlas --team core --kind message --query "parser" --agent reviewer
+agent-bus history-search --project atlas --team core --kind message --file-path src/parser.ts --commit a91f0b8
+agent-bus history-search --project atlas --kind decision --goal-id parser --status all --json
+agent-bus history-source --project atlas --team core --kind message --id 42
+```
+
+Supply at least one literal `--query`, entity filter (`--agent`, `--thread-id`,
+`--goal-id`, `--task-id`), or creation-time bound (`--since-ms` inclusive,
+`--until-ms` exclusive; Unix milliseconds). A thread filter is for messages
+only. An agent is a sender or recipient for messages and the recorder for
+decisions. Task and goal filters use explicit links, not IDs found in prose.
+Decisions default to active; `--status superseded` or `--status all` includes
+history. Status and cursor alone are not search criteria.
+
+Text matching is a literal substring with SQLite's default ASCII case folding.
+Message search includes body, reported summary and requested action; decision
+search includes the decision, rationale and source wording. Results identify
+the matching field and include a short excerpt, not the full source.
+
+Each call returns descending IDs, up to `--limit` matches (1–20, default 8),
+from at most 256 exact-scope candidates plus a continuation check. **An empty
+page is not necessarily the end.** Pass the returned `next_before_id` as
+`--before-id` with the same filters; stop when it is `null`. The text output
+also prints an exact-scope `history-source` command for each hit.
+
+In the Local cockpit, choose **History search**, enter the exact scope and
+filters, then submit. **Search older records** uses the returned cursor.
+Opening a result reads its full source; **Back to results** retains the search
+and page. Search and source reads do not claim, acknowledge or deliver
+messages, update agent presence, or invoke a model.
+
 ### Agent state and reports
+
+`decision` accepts `--source-file <json>` with an `agent`, `external_quote`
+or `message` source (see [decision tools](tools.md#record_decision--list_decisions)).
+Use `--supersedes <id>` to append a replacement, retaining the same
+`--task`, `--goal`, `--repo` links and recorder scope. Supply `--project`,
+`--area`, `--team` matching the recorder for sourced/linked records.
+An imported quote is not verified human approval.
+
+To find an earlier choice, use `decision --list --query "release" --status all`.
+Expand one record with `--id <id> --source-preview 16000 --json`; default source
+previews are 240 characters. `--before <id>` retrieves older records and
+`--status active|superseded|all` selects history (default active). JSON output
+includes source provenance and replacement links. Local scope filters are not
+access control. No task invalidation or release approval is implied.
 
 ```bash
 agent-bus sleep worker-b
@@ -845,3 +1079,98 @@ areas in the selected project, `--team all` for all teams in the
 selected project/area, or concrete names for specific scopes.
 CLI relay/admin commands (`inject`, `register`) default to null/global
 project and area instead of deriving from cwd.
+
+## Thread digest
+
+`thread-digest` is a read-only, derived view of one exact thread. Supply a
+project and thread ID; omit team or area only to match SQL NULL. There is no
+wildcard or current-directory scope inference.
+
+```sh
+agent-bus thread-digest --project atlas --team core --thread-id t_review --json
+agent-bus thread-digest --project atlas --team core --thread-id t_review --after-message-id 42 --limit 4
+```
+
+IDs ascend. The default message limit is 8 (maximum 20). Pass the returned
+`next_after_message_id` as the next cursor; a null cursor marks the end. An
+empty page retains the supplied cursor in `through_message_id`. There is no
+claim, acknowledgement, reply, evidence fetch or model call.
+
+The excerpt prefers the sender's work summary. Reported evidence is a count
+and at most two compact labels. `awaiting_answer` and `answered` describe
+transport asks; `action_requested` reports sender intent and proves neither
+completion nor approval. Evidence is page-local: earlier requests are not
+covered. Up to two newest decisions per message are shown, including
+superseded decisions, only when their stored source is that exact message.
+
+Keep the original scope, thread, message cursor and limit for expansion:
+add `--message-id 44` for the full message, or `--message-id 44 --decision-id 12`
+for its source-linked decision. For omitted decisions use `--message-id 44
+--before-decision-id 12` with the cursor shown; the response returns up to eight
+compact decisions and `next_before_decision_id`. Expansion never follows a URL.
+In the Local cockpit, open **Thread digest**, choose the scope, then use the
+message, decision and pagination links. Returning to the digest preserves its page.
+
+### Task work attempts
+
+`work-attempts` reads a task's JSON timeline. Supply its exact project, team
+and area; omitting team or area means NULL, not the current shell scope. The
+Local cockpit's task drawer has the same read-only **Work attempts** timeline.
+Opening it does not claim work, acknowledge a message, or change a task.
+
+```sh
+agent-bus work-attempts --project atlas --team core --task-id 42
+```
+
+Attempts and events are newest first. Pass `next_before_id` to `--before-id`
+for older attempts (default 8, `--limit` 1–20). Pass `next_before_event_id` to
+`--before-event-id` for older work events (20 per page). Each cursor is
+exclusive and independent; null means no older page. A source message ID
+identifies an explicitly linked actionable direct request; the read does not
+fetch the message or its evidence.
+
+`work-attempt-update` is explicit. The agent must be the current holder with
+an active, exact-scope registration and matching session. Run these examples
+in a private directory; the start command creates a new mode-0600 token file
+and refuses to overwrite it. Neither command prints a credential.
+
+```sh
+agent-bus work-attempt-update --project atlas --team core --task-id 42 --agent builder --session-id s42 --action start --lease-token-out ./attempt.token
+agent-bus work-attempt-update --project atlas --team core --task-id 42 --agent builder --session-id s42 --action renew --attempt-id 7 --lease-token-file ./attempt.token
+agent-bus work-attempt-update --project atlas --team core --task-id 42 --agent builder --session-id s42 --action finish --attempt-id 7 --lease-token-file - --outcome succeeded --summary 'Focused tests passed' < ./attempt.token
+```
+
+Only start returns a new token, written to the specified file. Never place a
+raw token in argv or shell history. Start and renew accept `--lease-s` (1–900
+seconds); start also accepts a positive `--plan-revision`. Finish records
+`succeeded`, `failed` or `blocked` with a summary. These are reports, not task
+completion or independent approval.
+
+On finish, add `--git-observation-id <id>` to cite an existing observation
+tagged with that task in the same project and team. Supply an observation ID,
+not a commit SHA. A later Git report will not replace the citation; the CLI
+does not inspect or change the checkout as part of finishing an attempt.
+
+After an uncertain attempt, inspect actual external effects first. Reconcile
+with `--action reconcile --attempt-id 7 --outcome blocked --summary '…'`
+and the same task and holder flags, without a token. Reconciliation may also
+report `retry`; it never starts work automatically. A new holder in the same
+scope cannot requeue the former holder's claimed batch. The retry limit is
+three attempts per batch.
+
+After a cross-scope move, a non-null `scope_gate_event_id` blocks start with
+`ATTEMPT_UNCERTAIN`. It identifies a notice in the **current** scope, not a
+prior attempt. After inspection, the current holder uses `--scope-event-id`
+instead of `--attempt-id` with reconcile, outcome and summary. The response
+is `{scope_gate: ...}`, not an execution attempt. Its report appears on the
+work event; resolving the notice neither starts work nor completes the task.
+
+## Memory proposal commands
+
+`memory-jobs --review unreviewed|keep|dismiss` filters submitted drafts in the
+exact scope. The CLI can read the human disposition; it cannot record one.
+After an operator publishes a kept draft, `memory-job-get` includes the key
+and version of the published lesson. Publication is a separate dashboard action.
+
+`memory-jobs`, `memory-job-get`, and `memory-job-update` let a participating
+session inspect, claim and submit sourced drafts. See [flags and examples](memory-proposals.md).

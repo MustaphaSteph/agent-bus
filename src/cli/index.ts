@@ -73,6 +73,12 @@ import {
 } from "../util/project.js";
 import { parseSince, printActivity, printCockpit, printNow } from "./coordination.js";
 import { registerLocalWakeCommands } from "./wake/commands.js";
+import { registerProjectContextCommands } from "./project-context.js";
+import { registerHistoryCommands } from "./history.js";
+import { registerThreadDigest } from "./thread-digest.js";
+import { registerWorkAttempts } from "./work-attempts.js";
+import { registerApprovedPlanCommands } from "./approved-plans.js";
+import { registerMemoryJobs } from "./memory-jobs.js";
 import { registerSetupCommands } from "./setup.js";
 import { formatMessage, previewText } from "./format.js";
 import { installHook, uninstallHook } from "./install-hook.js";
@@ -85,6 +91,13 @@ import { teamChat } from "./team-chat.js";
 import { tasks } from "./tasks.js";
 import { startUi } from "./ui.js";
 import { watch } from "./watch.js";
+import { decisionSourceSchema } from "../core/decisions.js";
+import { messageWorkSchema, type MessageWorkPreview } from "../core/message-work.js";
+import { compactWork, withWorkPreview } from "./message-work.js";
+
+function workSuffix(work?: MessageWorkPreview | null) {
+  return work ? "\n  " + compactWork(work) : "";
+}
 
 const program = new Command();
 program
@@ -93,6 +106,12 @@ program
   .version(packageVersion());
 
 registerLocalWakeCommands(program);
+registerProjectContextCommands(program);
+registerHistoryCommands(program);
+registerThreadDigest(program);
+registerWorkAttempts(program);
+registerApprovedPlanCommands(program);
+registerMemoryJobs(program);
 registerSetupCommands(program);
 
 function normalizeTeamOption(value: string | undefined): string | undefined {
@@ -150,10 +169,6 @@ function moveTaskPhase(taskId: number, by: string, phase: string, message?: stri
 }
 
 function completeTask(taskId: number, by: string, result: string): void {
-  const task = getTask(taskId);
-  if (task.state === "claimed") {
-    updateTask({ agent: by, task_id: taskId, state: "working", phase: task.phase ?? "finishing" });
-  }
   const done = updateTask({
     agent: by,
     task_id: taskId,
@@ -631,7 +646,7 @@ program
         } else {
           console.log(`${kleur.green("message available")} ${messages.length} pending message(s) for ${opts.agent}`);
           for (const message of messages) {
-            console.log(`#${message.id} ${message.from_agent} ${message.kind} len=${message.content_length}${message.truncated ? " truncated" : ""}: ${message.content_preview}`);
+            console.log(`#${message.id} ${message.from_agent} ${message.kind} len=${message.content_length}${message.truncated ? " truncated" : ""}: ${message.content_preview}${workSuffix(message.work_preview)}`);
           }
         }
         return;
@@ -676,15 +691,15 @@ program
     }
     const requestedPreview = Number(opts.previewChars);
     const maxPreview = Number.isFinite(requestedPreview) && requestedPreview >= 0 ? requestedPreview : 240;
-    const oneLine = (message: { id: number; from_agent: string; content: string; status?: string }): string =>
-      `#${message.id} ${message.from_agent}: ${previewText(message.content, maxPreview)}`;
+    const oneLine = (message: typeof status.unread[number]): string =>
+      `#${message.id} ${message.from_agent}: ${previewText(message.content, maxPreview)}${workSuffix(message.work_preview)}`;
     console.log(status.summary);
     console.log(kleur.bold("Unread:"));
     console.log(formatList(status.unread.map(oneLine)));
     console.log(kleur.bold("In flight:"));
-    console.log(formatList(status.in_flight.map((message) => `#${message.id} claimed_by=${message.claimed_by ?? "-"} until=${message.claim_deadline ?? "-"}`)));
+    console.log(formatList(status.in_flight.map((message) => `#${message.id} claimed_by=${message.claimed_by ?? "-"} until=${message.claim_deadline ?? "-"}${workSuffix(message.work_preview)}`)));
     console.log(kleur.bold("Delivered recent:"));
-    console.log(formatList(status.delivered_recent.map((message) => `#${message.id} [${message.status}] ${message.from_agent}: ${previewText(message.content, maxPreview)}`)));
+    console.log(formatList(status.delivered_recent.map((message) => `#${message.id} [${message.status}] ${message.from_agent}: ${previewText(message.content, maxPreview)}${workSuffix(message.work_preview)}`)));
   });
 
 program
@@ -715,7 +730,7 @@ program
       console.log(JSON.stringify(previews, null, 2));
       return;
     }
-    console.log(formatList(previews.map((message) => `#${message.id} ${message.from_agent} ${message.kind} len=${message.content_length}${message.truncated ? " truncated" : ""}: ${message.content_preview}`)));
+    console.log(formatList(previews.map((message) => `#${message.id} ${message.from_agent} ${message.kind} len=${message.content_length}${message.truncated ? " truncated" : ""}: ${message.content_preview}${workSuffix(message.work_preview)}`)));
   });
 
 program
@@ -913,6 +928,7 @@ program
   .requiredOption("--to <agent>", "recipient agent")
   .option("--from <agent>", "sender name", "human")
   .option("--message <text>", "message body")
+  .option("--work-file <path>", "optional sender-reported work JSON for this direct message")
   .option("--thread <id>", "existing thread id")
   .option("--priority <priority>", "low, normal, high, or urgent")
   .option("--project <name>", "sender project scope (default current repo; use all for global)")
@@ -923,6 +939,7 @@ program
     to: string;
     from: string;
     message?: string;
+    workFile?: string;
     thread?: string;
     priority?: string;
     project?: string;
@@ -933,6 +950,7 @@ program
     if (message === undefined) {
       throw new Error("send requires a message body via --message or positional argument");
     }
+    const work = opts.workFile === undefined ? undefined : messageWorkSchema.parse(JSON.parse(readFileSync(opts.workFile, "utf8")));
     const scope = resolveScopeOptions(opts.project, opts.area, opts.team);
     register({
       name: opts.from,
@@ -946,6 +964,7 @@ program
       from: opts.from,
       to: opts.to,
       content: message,
+      ...(work ? { work } : {}),
       thread_id: opts.thread,
       priority: opts.priority as MessagePriority | undefined,
     });
@@ -1358,6 +1377,12 @@ program
     }
     console.log(kleur.bold(`#${result.task.id} ${result.task.title}`));
     console.log(`state=${result.task.state} phase=${result.task.phase ?? "-"} holder=${result.task.claimed_by ?? "-"}`);
+    if (result.pending_owner_questions.length) {
+      console.log(kleur.bold("Blocking owner questions:"));
+      for (const lookup of result.pending_owner_questions) console.log("question_get " + JSON.stringify(lookup));
+      if (result.has_more_owner_questions) console.log("More blocking questions exist; increase --last.");
+    }
+    if (result.owner_question_gate.risks.some(r => r.question_id === null)) console.log("A dependency in this task's previous scope needs owner reconciliation.");
     console.log(kleur.bold("Events:"));
     console.log(formatList(result.events.map((row) => `#${row.id} [${row.event_type}] ${row.by_agent}: ${row.message}${row.phase ? ` phase=${row.phase}` : ""}`)));
     console.log(kleur.bold("Test evidence:"));
@@ -1433,15 +1458,17 @@ program
       ...scoped,
     });
     if (opts.json === true) {
-      console.log(JSON.stringify(result, null, 2));
+      console.log(JSON.stringify(opts.previewChars && "content" in result.message
+        ? { ...result, message: withWorkPreview(result.message) } : result, null, 2));
       return;
     }
     const message = result.message;
     if ("content" in message) {
-      console.log(formatMessage(message, { maxContentChars: opts.previewChars ? Number(opts.previewChars) : null }));
+      console.log(formatMessage(message, { maxContentChars: opts.previewChars ? Number(opts.previewChars) : null, fullWork: !opts.previewChars }));
     } else {
       console.log(`#${message.id} ${message.from_agent} → ${message.to_agent} ${message.kind} [${message.status}] len=${message.content_length}${message.truncated ? " truncated" : ""}`);
       console.log(message.content_preview);
+      if (message.work_preview) console.log(compactWork(message.work_preview));
     }
     console.log(kleur.bold("Next:"));
     console.log(formatList(result.suggested_next_actions));
@@ -1558,16 +1585,32 @@ program
   .option("--decision <text>", "decision text")
   .option("--rationale <text>", "why this was decided")
   .option("--implemented", "mark decision implemented")
+  .option("--source-file <path>", "source JSON: agent, external_quote or message; never secrets")
+  .option("--supersedes <id>", "replace an active decision without deleting it", Number)
+  .option("--task <id>", "linked task in exact scope", Number)
+  .option("--goal <id>", "linked goal")
+  .option("--repo <id>", "repository identity of linked goal")
   .option("--list", "list decisions")
+  .option("--status <status>", "active (default), superseded or all")
+  .option("--query <text>", "literal search in decision, rationale and source wording")
+  .option("--id <id>", "read a specific decision; use --status all for history", Number)
+  .option("--before <id>", "read older IDs", Number)
+  .option("--source-preview <chars>", "source wording preview, default 240; max 16000", Number)
+  .option("--json", "print structured data")
   .option("--project <name>", "project scope (use all for global)")
   .option("--area <name>", "area scope (use all for global)")
-  .action((opts: { by?: string; decision?: string; rationale?: string; implemented?: boolean; list?: boolean; project?: string; area?: string }) => {
-    const scope = resolveScopeOptions(opts.project, opts.area);
+  .option("--team <name>", "team scope (use all for global)")
+  .action((opts: { by?: string; decision?: string; rationale?: string; implemented?: boolean; list?: boolean; project?: string; area?: string; team?: string; sourceFile?: string; supersedes?: number; task?: number; goal?: string; repo?: string; status?: "active" | "superseded" | "all"; query?: string; id?: number; before?: number; sourcePreview?: number; json?: boolean }) => {
+    const scope = resolveScopeOptions(opts.project, opts.area, opts.team);
     if (opts.list) {
-      const rows = listDecisions({ ...scope });
+      const rows = listDecisions({ ...scope, status: opts.status, query: opts.query, id: opts.id, before_id: opts.before, goal_id: opts.goal, task_id: opts.task, repo_id: opts.repo, source_preview_chars: opts.sourcePreview });
+      if (opts.json) { console.log(JSON.stringify(rows, null, 2)); return; }
       for (const row of rows) {
         const mark = row.implemented ? "done" : "open";
-        console.log(`#${row.id} [${mark}] ${row.decision}${row.rationale ? kleur.gray(` - ${row.rationale}`) : ""}`);
+        console.log(`#${row.id} [${row.status}; ${mark}] ${row.decision}${row.rationale ? kleur.gray(` - ${row.rationale}`) : ""}`);
+        console.log(`  Source: ${row.source.verification}; author: ${row.source.author}${row.source.reference ? `; reference: ${row.source.reference}` : ""}`);
+        if (row.source.text) console.log(`  Wording: ${row.source.text}${row.source.text_truncated ? " [truncated]" : ""}`);
+        if (row.supersedes_id || row.superseded_by) console.log(`  Supersedes: ${row.supersedes_id ?? "none"}; replaced by: ${row.superseded_by ?? "none"}`);
       }
       return;
     }
@@ -1579,8 +1622,11 @@ program
       implemented: opts.implemented,
       project: scope.project ?? null,
       area: scope.area ?? null,
+      team: scope.team,
+      source: opts.sourceFile ? decisionSourceSchema.parse(JSON.parse(readFileSync(opts.sourceFile, "utf8"))) : undefined,
+      supersedes_id: opts.supersedes, task_id: opts.task, goal_id: opts.goal, repo_id: opts.repo,
     });
-    console.log(`${kleur.green("recorded")} decision #${row.id}`);
+    console.log(opts.json ? JSON.stringify(row, null, 2) : `${kleur.green("recorded")} decision #${row.id} (${row.source.verification})`);
   });
 
 program

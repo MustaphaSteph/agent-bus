@@ -25,6 +25,8 @@ export function registerLocalWakeCommands(program: Command): void {
       const stop = () => controller.abort();
       const invoke = (tool: string, input: unknown, signal = controller.signal) => callLocalWake(tool, input, signal);
       await invoke("directory", {});
+      const binding = await invoke("binding", { agent: opts.agent }) as { binding_generation: number };
+      if (!Number.isSafeInteger(binding.binding_generation) || binding.binding_generation < 1) throw new Error("Invalid local receiver binding");
       const dir = join(busDir(), "wake"); mkdirSync(dir, { recursive: true, mode: 0o700 });
       const identity = JSON.stringify(["local", workspace, opts.agent, opts.project ?? null, opts.team ?? null]);
       const path = join(dir, createHash("sha256").update(identity).digest("hex"));
@@ -53,11 +55,13 @@ export function registerLocalWakeCommands(program: Command): void {
           channel = await createClaudeChannel({ agent: opts.agent, workspace, local: true, signal: controller.signal, reply });
           await Promise.race([channel.ready, new Promise<never>((_, reject) => controller.signal.addEventListener("abort", () => reject(new Error("Channel closed before initialization")), { once: true }))]);
         } else {
-          codex = new CodexWake({ thread: opts.thread!, cwd: resolve(opts.cwd!), sandbox: opts.sandbox! });
+          codex = new CodexWake({ thread: opts.thread!, cwd: resolve(opts.cwd!), sandbox: opts.sandbox!, onDisconnect: error => {
+            if (!controller.signal.aborted) { fatal = error; controller.abort(); }
+          } });
           await codex.start();
         }
         await listenDeliveries({ agent: opts.agent, scope: { project: opts.project, team: opts.team }, cursor: journal.cursor, signal: controller.signal,
-          call: (tool, input, signal) => invoke(tool, input, signal),
+          call: (tool, input, signal) => invoke(tool, tool === "inbox" ? { ...input, ...binding } : input, signal),
           status: value => console.error(`${new Date().toISOString()} ${value}`),
           saveCursor: id => { journal.cursor = id; journal.handled = []; save(); },
           handle: async (message, signal) => {

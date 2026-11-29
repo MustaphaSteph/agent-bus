@@ -1,27 +1,51 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import kleur from "kleur";
 import {
   activityTimeline,
   cockpit,
   deleteTeam,
   directory,
+  getKnowledge,
   getMessage,
+  getMemoryJob,
+  listMemoryJobs,
+  lookupLocalMemoryJobDuplicate,
   listDecisions,
   listMemories,
   listTasks,
   messagePage,
   messageThread,
   recentMessages,
+  receiverCheckOperatorForm,
+  receiverCheckStartAsOperator,
+  receiverCheckGet,
+  publishLocalMemoryJob,
   removeAgent,
+  reviewLocalMemoryJob,
   scopes,
   taskResult,
   timeseries,
+  writeLocalGoalStatus,
+  writeLocalQuestion,
   type MessagePreview,
 } from "../bus.js";
 import { BusError } from "../util/errors.js";
 import { dbPath } from "../util/paths.js";
 import { packageVersion } from "../util/package-info.js";
 import { resolveScopeOptions, type ScopeOptions } from "./project-scope.js";
+import { contextClientJs, contextCss, contextResponse, escapeContext as esc, localGoalForm, localQuestionForm } from "./context-ui.js";
+import { isWorkEvidenceUrl, type MessageWork } from "../core/message-work.js";
+import { workRows, withWorkPreview } from "./message-work.js";
+import { historyPage } from "./history-ui.js";
+import { handleSemanticUi } from "./semantic-ui.js";
+import { memoryJobsPage, memoryReviewConflictPage, parseMemoryPublishRequest, parseMemoryReviewRequest } from "../ui/memory-jobs.js";
+import { threadDigestPage } from "./thread-digest-ui.js";
+import { attemptDrawerScript, taskAttemptPage } from "./work-attempts-ui.js";
+import { assessmentFormPage } from "./knowledge-assessment-ui.js";
+import { assessKnowledgeAsOperator } from "../bus.js";
+import { receiverCheckDialog, receiverCheckCss, receiverCheckClientJs } from "./receiver-check-ui.js";
+import { approvedPlansHtml, approvedPlansCss, approvedPlansJs, approvedPlansRead, approvedPlansWrite } from "./approved-plans-ui.js";
 
 export interface UiOptions {
   host?: string;
@@ -61,9 +85,7 @@ export async function startUi(opts: UiOptions = {}): Promise<void> {
   const host = opts.host ?? "127.0.0.1";
   const port = opts.port ?? 8787;
   const scope = resolveScopeOptions(opts.project, opts.area, opts.team);
-  const server = createServer((req, res) => {
-    void handleRequest(req, res, scope);
-  });
+  const server = createUiServer(scope);
   await new Promise<void>((resolveStart, rejectStart) => {
     server.once("error", rejectStart);
     server.listen(port, host, () => {
@@ -86,9 +108,151 @@ export async function startUi(opts: UiOptions = {}): Promise<void> {
   }
 }
 
-async function handleRequest(req: IncomingMessage, res: ServerResponse, defaultScope: ScopeOptions): Promise<void> {
+export function createUiServer(scope: ScopeOptions = {}): ReturnType<typeof createServer> {
+  const writeToken = randomBytes(32).toString("hex");
+  return createServer((req, res) => { void handleRequest(req, res, scope, writeToken); });
+}
+
+function localGoalRequestAllowed(req: IncomingMessage, writeToken: string, write: boolean): boolean {
+  try {
+    const target = new URL(`http://${req.headers.host}`);
+    const loopback = ["127.0.0.1", "localhost", "[::1]"];
+    if (target.username || target.password || target.pathname !== "/" || target.search || target.hash ||
+        !loopback.includes(target.hostname) || Number(target.port || 80) !== req.socket.localPort ||
+        !["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress ?? "")) return false;
+    if (req.headers["sec-fetch-site"] === "cross-site" || req.headers.origin && req.headers.origin !== target.origin) return false;
+    if (!write) return req.headers["x-agent-bus-ui"] === "read";
+    return req.headers.origin === target.origin && req.headers["x-agent-bus-ui"] === writeToken &&
+      req.headers["content-type"]?.split(";", 1)[0]?.trim().toLowerCase() === "application/json";
+  } catch { return false; }
+}
+
+function localProposalRequestAllowed(req: IncomingMessage, write: boolean): boolean {
+  const port = req.socket.localPort;
+  if (!port || !["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress ?? "")) return false;
+  const host = req.headers.host?.toLowerCase();
+  if (req.headersDistinct.host?.length !== 1 || !["localhost", "127.0.0.1", "[::1]"].some(name =>
+    host === name + ":" + port || port === 80 && host === name)) return false;
+
+  // Address-bar and bookmark navigations have no Origin and may have no Referer.
+  const site = req.headers["sec-fetch-site"];
+  if (site !== undefined && site !== "same-origin" && (write || site !== "none")) return false;
+  const origin = new URL("http://" + host).origin;
+  if (["origin", "referer", "sec-fetch-site"].some(k => (req.headersDistinct[k]?.length ?? 0) > 1)) return false;
+  if ((write || req.headers.origin !== undefined) && req.headers.origin !== origin) return false;
+  try { return req.headers.referer === undefined || new URL(req.headers.referer).origin === origin; }
+  catch { return false; }
+}
+
+async function postProposalAction(req: IncomingMessage, res: ServerResponse, url: URL, writeToken: string) {
+  const reject = (status: number, message: string) => send(res, status, message, "text/plain; charset=utf-8");
+  if (req.headersDistinct["content-type"]?.length !== 1 ||
+      !/^application\/x-www-form-urlencoded(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?$/i.test(req.headers["content-type"] ?? "") ||
+      req.headers["content-encoding"] !== undefined) return reject(415, "Expected a UTF-8 form.");
+  const maxBytes = 1024;
+  if (Number(req.headers["content-length"]) > maxBytes) return reject(413, "Review form too large.");
+  let parsed: ReturnType<typeof parseMemoryReviewRequest> | ReturnType<typeof parseMemoryPublishRequest>;
+  try {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const chunk of req.iterator({destroyOnReturn:false})) {
+      size += chunk.length;
+      if (size > maxBytes) { req.resume(); return reject(413, "Review form too large."); }
+      chunks.push(chunk);
+    }
+    const raw = new TextDecoder("utf-8", {fatal:true}).decode(Buffer.concat(chunks));
+    // URLSearchParams alone replaces malformed percent-encoded UTF-8 with U+FFFD.
+    decodeURIComponent(raw);
+    decodeURIComponent(url.search);
+    const parse = url.searchParams.has("publish_key") ? parseMemoryPublishRequest : parseMemoryReviewRequest;
+    parsed = parse(url, new URLSearchParams(raw));
+  } catch { return reject(400, "Invalid proposal form or query."); }
+  const supplied = Buffer.from(parsed.token ?? ""), expected = Buffer.from(writeToken);
+  if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) return reject(403, "Invalid review token.");
+  const detailUrl = new URL(url);
+  if (detailUrl.searchParams.has("publish_key")) detailUrl.searchParams.delete("publish_key");
+  if ("key" in parsed.input) publishLocalMemoryJob(parsed.input);
+  else reviewLocalMemoryJob(parsed.input);
+  res.setHeader("location", "/memory-jobs" + detailUrl.search);
+  send(res, 303, "", "text/plain");
+}
+
+function sendProposalError(res: ServerResponse, error: unknown, url: URL, isPost: boolean): void {
+  const plain = (status: number, message: string) => send(res, status, message, "text/plain; charset=utf-8");
+  // JSON and SQLite diagnostics may contain stored workspace data.
+  if (error instanceof BusError) {
+    switch (error.code) {
+      case "MEMORY_JOB_CONFLICT":
+        return isPost ? send(res, 409, memoryReviewConflictPage(url), "text/html; charset=utf-8")
+          : plain(409, "Proposal preview conflicts with the current record.");
+      case "MEMORY_JOB_NOT_FOUND": return plain(404, "Proposal not found in this scope.");
+      case "MEMORY_JOB_FORBIDDEN": return plain(403, "Proposal action is not permitted.");
+      case "MEMORY_JOB_DISABLED": return plain(403, "Memory maintenance is disabled.");
+      case "INVALID_INPUT": return plain(400, "Invalid proposal data or request.");
+    }
+  }
+  plain(500, "Proposal unavailable.");
+}
+
+async function handleRequest(req: IncomingMessage, res: ServerResponse, defaultScope: ScopeOptions, writeToken: string): Promise<void> {
   const url = new URL(req.url ?? "/", "http://agent-bus.local");
   try {
+    if (await handleSemanticUi(req, res, url, writeToken, {
+      navigationAllowed: () => localProposalRequestAllowed(req, false),
+      postAllowed: () => localGoalRequestAllowed(req, writeToken, true) && localProposalRequestAllowed(req, true),
+    })) return;
+    if (["/approved-plans", "/approved-plans.css", "/approved-plans.js"].includes(url.pathname)) {
+      if (req.method !== "GET") { send(res, 405, "Use GET", "text/plain"); return; }
+      if (!localProposalRequestAllowed(req, false)) { send(res, 403, "Local navigation required", "text/plain"); return; }
+      res.setHeader("content-security-policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+      res.setHeader("referrer-policy", "same-origin");
+      send(res, 200, url.pathname.endsWith(".css") ? approvedPlansCss : url.pathname.endsWith(".js") ? approvedPlansJs : approvedPlansHtml,
+        url.pathname.endsWith(".css") ? "text/css; charset=utf-8" : url.pathname.endsWith(".js") ? "application/javascript; charset=utf-8" : "text/html; charset=utf-8");
+      return;
+    }
+    if (["current", "source", "effects", "preview", "confirm"].some(action => url.pathname === "/api/approved-plans/" + action)) {
+      const operation = url.pathname.split("/").at(-1)!, write = operation === "preview" || operation === "confirm";
+      if (req.method !== (write ? "POST" : "GET")) { sendJson(res, { error: { code: "METHOD_NOT_ALLOWED", message: "Unsupported plan method" } }, 405); return; }
+      if (!localGoalRequestAllowed(req, writeToken, write) || !localProposalRequestAllowed(req, write)) {
+        sendJson(res, { error: { code: "FORBIDDEN", message: "Plans require the same-origin loopback UI and its request token" } }, 403); return;
+      }
+      try {
+        if (req.headers["content-encoding"] !== undefined || write && url.search) throw new BusError("INVALID_INPUT", "Encoded requests and write query parameters are not supported");
+        sendJson(res, write ? approvedPlansWrite(operation, await readJsonBody(req), writeToken) : approvedPlansRead(url, writeToken));
+      } catch (error) {
+        sendJson(res, { error: { code: error instanceof BusError ? error.code : "INVALID_INPUT",
+          message: error instanceof BusError ? error.message : "Invalid plan request. Inspect the exact scope and required fields again." } }, 400);
+      }
+      return;
+    }
+    if (url.pathname === "/memory-jobs") {
+      res.setHeader("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+      res.setHeader("referrer-policy", "same-origin");
+      if (req.method !== "GET" && req.method !== "POST") { res.setHeader("allow","GET, POST"); send(res,405,"Use GET or POST","text/plain"); return; }
+      if (!localProposalRequestAllowed(req, req.method === "POST")) { send(res,403,"Local navigation required.","text/plain"); return; }
+      try {
+        if (req.method === "POST") { await postProposalAction(req, res, url, writeToken); return; }
+        const operatorForm={
+          token:writeToken,lookupDuplicate:lookupLocalMemoryJobDuplicate,
+          lookupKnowledge:({project,team,key,version}:Parameters<typeof getKnowledge>[0])=>getKnowledge({project,team,key,version}),
+        };
+        const page=await memoryJobsPage(url,(op,input)=>op==="memory_jobs"?listMemoryJobs(input):getMemoryJob(input),"/","",operatorForm);
+        send(res,page.status,page.html,"text/html; charset=utf-8");
+      } catch (error) { sendProposalError(res, error, url, req.method === "POST"); }
+      return;
+    }
+    if (["/thread-digest", "/thread-digest/page", "/thread-digest/source"].includes(url.pathname)) {
+      if (req.method !== "GET") { send(res, 405, "Use GET", "text/plain"); return; }
+      const page = threadDigestPage(url);
+      send(res, page.status, page.html, "text/html; charset=utf-8");
+      return;
+    }
+    if (["/history", "/history/search", "/history/source"].includes(url.pathname)) {
+      if (req.method !== "GET") { send(res, 405, "Use GET", "text/plain"); return; }
+      const page = historyPage(url, renderWork);
+      send(res, page.status, page.html, "text/html; charset=utf-8");
+      return;
+    }
     if (url.pathname === "/" || url.pathname === "/index.html") {
       send(res, 200, html(), "text/html; charset=utf-8");
       return;
@@ -103,6 +267,65 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse, defaultS
     }
     if (url.pathname === "/api/scopes") {
       sendJson(res, scopes());
+      return;
+    }
+    if (["/api/receiver-check/form","/api/receiver-check/start","/api/receiver-check/get"].includes(url.pathname)) {
+      const write=url.pathname.endsWith("/start");
+      if(req.method!==(write?"POST":"GET")){sendJson(res,{error:{code:"METHOD_NOT_ALLOWED",message:"Unsupported diagnostic method"}},405);return;}
+      if(!localGoalRequestAllowed(req,writeToken,write)){sendJson(res,{error:{code:"FORBIDDEN",message:"Diagnostics require the same-origin loopback UI and its request token"}},403);return;}
+      try {
+        if(req.headers["content-encoding"]!==undefined)throw new BusError("INVALID_INPUT","Encoded diagnostic requests are not supported");
+        if(write){
+          if(url.search)throw new BusError("INVALID_INPUT","Diagnostic writes do not accept query parameters");
+          sendJson(res,receiverCheckStartAsOperator(await readJsonBody(req)));
+        }else{
+          if(new Set(url.searchParams.keys()).size!==[...url.searchParams.keys()].length)throw new BusError("INVALID_INPUT","Duplicate diagnostic fields");
+          const input:Record<string,unknown>=Object.fromEntries(url.searchParams);
+          if(url.pathname.endsWith("/form"))sendJson(res,{input:receiverCheckOperatorForm(input),write_token:writeToken});
+          else {if(typeof input.check_id==="string" && /^[1-9][0-9]*$/.test(input.check_id))input.check_id=Number(input.check_id);sendJson(res,receiverCheckGet(input));}
+        }
+      }catch(error){sendJson(res,{error:{code:error instanceof BusError?error.code:"INVALID_INPUT",message:error instanceof BusError?error.message:"Diagnostic request could not be processed"}},400);}
+      return;
+    }
+    if (url.pathname === "/api/context/assessment-form" || url.pathname === "/api/context/assessment-write") {
+      const write = url.pathname.endsWith("assessment-write");
+      if (req.method !== (write ? "POST" : "GET")) { sendJson(res, { error: { code:"METHOD_NOT_ALLOWED",message:"Unsupported assessment method" } },405); return; }
+      if (!localGoalRequestAllowed(req,writeToken,write)) { sendJson(res,{error:{code:"FORBIDDEN",message:"Assessment editing requires the same-origin loopback UI and its request token"}},403);return; }
+      if (!write) sendJson(res,{...assessmentFormPage(url),write_token:writeToken});
+      else {
+        if (url.search) throw new BusError("INVALID_INPUT","Assessment writes do not accept query parameters.");
+        let body: Record<string, unknown>;
+        try { body=await readJsonBody(req); } catch { throw new BusError("INVALID_INPUT","Expected a JSON assessment object within 64 KiB"); }
+        sendJson(res,assessKnowledgeAsOperator(body));
+      }
+      return;
+    }
+    if (url.pathname === "/api/context/goal-form" || url.pathname === "/api/context/goal-write") {
+      const write = url.pathname.endsWith("goal-write");
+      if (req.method !== (write ? "POST" : "GET")) { sendJson(res, { error: { code: "METHOD_NOT_ALLOWED", message: "Unsupported goal method" } }, 405); return; }
+      if (!localGoalRequestAllowed(req, writeToken, write)) { sendJson(res, { error: { code: "FORBIDDEN", message: "Goal editing requires the same-origin loopback UI and its request token" } }, 403); return; }
+      if (!write) sendJson(res, { ...localGoalForm(url), write_token: writeToken });
+      else {
+        let body: Record<string, unknown>;
+        try { body = await readJsonBody(req); } catch { throw new BusError("INVALID_INPUT", "Expected a JSON goal object within 64 KiB"); }
+        sendJson(res, writeLocalGoalStatus(body));
+      }
+      return;
+    }
+    if (url.pathname === "/api/context/question-form" || url.pathname === "/api/context/question-write") {
+      const write = url.pathname.endsWith("question-write");
+      if (req.method !== (write ? "POST" : "GET")) { sendJson(res, { error: { code: "METHOD_NOT_ALLOWED", message: "Unsupported question method" } }, 405); return; }
+      if (!localGoalRequestAllowed(req, writeToken, write)) { sendJson(res, { error: { code: "FORBIDDEN", message: "Question editing requires the same-origin loopback UI and its request token" } }, 403); return; }
+      if (!write) sendJson(res, { ...localQuestionForm(url), write_token: writeToken });
+      else {
+        let body: Record<string, unknown>;
+        try { body = await readJsonBody(req); } catch { throw new BusError("INVALID_INPUT", "Expected a JSON question object within 64 KiB"); }
+        sendJson(res, writeLocalQuestion(body));
+      }
+      return;
+    }
+    if (url.pathname.startsWith("/api/context/")) {
+      sendJson(res, contextResponse(url, req.method));
       return;
     }
     if (url.pathname === "/api/remove-agent" && req.method === "POST") {
@@ -162,25 +385,35 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse, defaultS
     if (url.pathname === "/api/thread") {
       const root = url.searchParams.get("root");
       if (root) {
-        sendJson(res, messageThread(Number(root)));
+        const thread = messageThread(Number(root));
+        sendJson(res, { ...thread, root: withWorkPreview(thread.root), replies: thread.replies.map(withWorkPreview) });
         return;
       }
     }
+    const attempts = /^\/api\/tasks\/(\d+)\/work-attempts$/.exec(url.pathname);
+    if (attempts) {
+      if (req.method !== "GET") { send(res,405,"Read only","text/plain"); return; }
+      sendJson(res,taskAttemptPage(attempts[1]!,url.searchParams));
+      return;
+    }
     const taskMatch = /^\/api\/tasks\/(\d+)$/.exec(url.pathname);
     if (taskMatch) {
-      sendJson(res, taskResult(Number(taskMatch[1])));
+      const result = taskResult(Number(taskMatch[1]));
+      sendJson(res, { ...result, messages: result.messages.map(withWorkPreview) });
       return;
     }
     const messageMatch = /^\/api\/messages\/(\d+)$/.exec(url.pathname);
     if (messageMatch) {
-      sendJson(res, getMessage({ message_id: Number(messageMatch[1]), include_content: url.searchParams.get("full") === "1" }));
+      const result = getMessage({ message_id: Number(messageMatch[1]), include_content: url.searchParams.get("full") === "1" });
+      sendJson(res, "content" in result.message && result.message.work && url.searchParams.get("view") === "work"
+        ? { content: result.message.content, html: renderWork(result.message.work) } : result);
       return;
     }
     sendJson(res, { error: { code: "NOT_FOUND", message: "not found" } }, 404);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const code = error instanceof BusError ? error.code : "UI_ERROR";
-    sendJson(res, { error: { code, message } }, error instanceof BusError ? 400 : 500);
+    sendJson(res, { error: { code, message } }, code === "QUESTION_CONFLICT" || code === "KNOWLEDGE_ASSESSMENT_CONFLICT" || url.pathname === "/api/context/goal-write" && message.startsWith("KNOWLEDGE_VERSION_CONFLICT") ? 409 : code === "KNOWLEDGE_ASSESSMENT_FORBIDDEN" ? 403 : error instanceof BusError ? 400 : 500);
   }
 }
 
@@ -240,14 +473,23 @@ function scopeFromQuery(url: URL, fallback: ScopeOptions): ScopeOptions {
   };
 }
 
+function renderWork(work: MessageWork) {
+  return `<section class="message-work"><h3>Reported work</h3><dl>${workRows(work).map(([label, value]) =>
+    `<dt>${label}</dt><dd>${esc(value)}</dd>`).join("")}</dl>${work.evidence.length ? `<h4>Reported evidence</h4><ul>${work.evidence.map(e => {
+      const ref = isWorkEvidenceUrl(e.ref) ? `<a href="${esc(e.ref)}" target="_blank" rel="noopener noreferrer">${esc(e.ref)}</a>` : `<code>${esc(e.ref)}</code>`;
+      return `<li>${esc(e.label)} (${esc(e.kind)})<br>${ref}</li>`;
+    }).join("")}</ul>` : ""}</section>`;
+}
+
 function buildState(scope: ScopeOptions): UiState {
   const agents = directory(scope);
   const board = cockpit({ ...scope, limit: 80 });
-  const activity = activityTimeline({ ...scope, limit: 80 });
+  const activity = activityTimeline({ ...scope, limit: 80 }).map(item =>
+    item.source === "message" ? { ...item, message: withWorkPreview(item.message) } : item);
   const rawMessages = recentMessages({ ...scope, limit: 80 });
   const messages = rawMessages.map((message): MessagePreview => {
     const truncated = message.content.length > 360;
-    const { content, ...metadata } = message;
+    const { content, ...metadata } = withWorkPreview(message);
     return {
       ...metadata,
       content_preview: truncated ? content.slice(0, 360) : content,
@@ -326,6 +568,13 @@ function html(): string {
       <div class="viewitem" data-view="kanban"><span class="g">▤</span>Kanban<span class="c" id="vc-kanban"></span></div>
       <div class="viewitem" data-view="activity"><span class="g">◴</span>Activity<span class="c" id="vc-activity"></span></div>
       <div class="viewitem" data-view="people"><span class="g">◉</span>People<span class="c" id="vc-people"></span></div>
+      <button type="button" class="viewitem ctx-nav" data-view="knowledge">Knowledge</button>
+      <button type="button" class="viewitem ctx-nav" data-view="git">Git tracking</button>
+      <a class="viewitem ctx-nav" href="/history">History search</a>
+      <a class="viewitem ctx-nav" href="/semantic">Knowledge recall</a>
+      <a class="viewitem ctx-nav" href="/approved-plans">Approved plans</a>
+      ${process.env.AGENT_BUS_MEMORY_MAINTENANCE === "1" ? '<a id="memory-jobs-link" class="viewitem ctx-nav" href="/memory-jobs">Memory proposals</a>' : ''}
+      <a class="viewitem ctx-nav" href="/thread-digest">Thread digest</a>
       <div class="s-grp">Projects <span id="projCount"></span></div>
       <div id="projects"></div>
     </nav>
@@ -341,6 +590,8 @@ function html(): string {
   </div>
   <div class="drawer-wrap" id="drawer"></div>
   <div class="pal-wrap" id="pal"></div>
+  <dialog id="workDialog" aria-labelledby="workHeading"><form method="dialog"><h2 id="workHeading">Message</h2><button>Close</button></form><div data-work-body></div></dialog>
+  ${receiverCheckDialog}
   <script src="/app.js"></script>
 </body>
 </html>`;
@@ -450,6 +701,10 @@ svg.spark{width:100%;height:26px;display:block;margin-top:6px}
 .bub .bub-text strong{color:var(--text);font-weight:700}
 .bub .collapsed{color:var(--amber);font-size:11px;margin-top:7px;background:rgba(244,192,106,.06);border:1px solid rgba(244,192,106,.22);border-radius:8px;padding:6px 10px;cursor:pointer}
 .bub .collapsed:hover{background:rgba(244,192,106,.12)}
+.work-preview,.message-work,#workDialog{overflow-wrap:anywhere;min-width:0}.work-preview{display:grid;gap:4px;margin-top:8px;border-top:1px solid var(--line);padding-top:6px;font-size:12px}.work-preview small{color:var(--muted)}
+.work-preview button,#workDialog button{justify-self:start;font:inherit;color:var(--blue);background:transparent;border:1px solid var(--line);border-radius:4px;padding:4px 8px;cursor:pointer}
+#workDialog{width:min(540px,calc(100% - 24px));max-height:85dvh;padding:16px;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:8px}#workDialog::backdrop{background:rgba(0,0,0,.65)}#workDialog form{display:flex;align-items:center;justify-content:space-between}#workDialog h2,#workDialog h3{font-size:16px}#workDialog .work-content{white-space:pre-wrap}
+.message-work dl{display:grid;grid-template-columns:minmax(6rem,30%) minmax(0,1fr);gap:6px 12px;font-size:13px}.message-work dt{color:var(--muted)}.message-work dd{margin:0}.message-work ul{padding-left:18px}.message-work li{margin:8px 0}.message-work a{color:var(--blue)}
 .bub .id{font-family:var(--mono);font-size:9.5px;color:var(--soft);margin-top:6px}
 .bub .replies-link{margin-top:8px;font-size:11.5px;color:var(--blue);cursor:pointer;display:inline-flex;gap:5px;border:1px solid rgba(110,168,254,.3);border-radius:8px;padding:4px 9px;background:rgba(110,168,254,.06)}
 .bub .replies-link:hover{border-color:var(--blue);color:var(--text)}
@@ -549,6 +804,10 @@ svg.spark{width:100%;height:26px;display:block;margin-top:6px}
 .dk-close:hover{color:var(--text);border-color:var(--accent)}
 .dk-meta{display:flex;gap:8px;flex-wrap:wrap;margin-top:13px}
 .dk-body{padding:18px 22px 30px;display:grid;gap:20px}
+#workAttempts{min-width:0;font-size:13px;text-transform:none;letter-spacing:0;color:var(--text)}
+#workAttempts summary{cursor:pointer;font-weight:600;padding:6px 0}
+#workAttempts .dec{margin:0}
+#workAttempts button{font:inherit;color:var(--muted);background:var(--panel-2);border:1px solid var(--line);border-radius:6px;padding:6px 10px;margin:6px 6px 6px 0}
 .dl{display:grid;grid-template-columns:108px 1fr;gap:7px 12px;font-size:12.5px;margin:0}
 .dl dt{color:var(--soft)}.dl dd{margin:0;color:var(--text);overflow-wrap:anywhere}
 .dsec{font-size:11px;text-transform:uppercase;letter-spacing:.09em;color:var(--soft);margin-bottom:10px}
@@ -586,7 +845,17 @@ svg.spark{width:100%;height:26px;display:block;margin-top:6px}
 .pal-row .ph{font-family:var(--mono);font-size:10px;color:var(--soft)}
 .pal-empty{padding:18px;text-align:center;color:var(--soft);font-size:12px}
 @media(max-width:1180px){.shell{grid-template-columns:220px 1fr}.right{display:none}.metrics-strip{grid-template-columns:repeat(2,1fr)}}
-`;
+@media(max-width:700px){
+  body:has(#mainBody .work-preview) .shell{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
+  body:has(#mainBody .work-preview) .sidebar{max-height:6rem;border-bottom:1px solid var(--line)}
+  body:has(#mainBody .work-preview) :is(.kpis,.metrics-strip){display:none}
+  body:has(#mainBody .work-preview) .tr{min-width:0}body:has(#mainBody .work-preview) .brand{width:auto;flex:none}
+  body:has(#mainBody .work-preview) .center{padding:6px}
+  body:has(#mainBody .work-preview) .chat-head{flex-wrap:wrap;gap:6px}
+  .grp:has(.work-preview){grid-template-columns:30px minmax(0,1fr);padding:5px 8px;gap:8px}
+  .bub:has(.work-preview){max-width:100%}
+}
+` + contextCss() + receiverCheckCss;
 }
 
 // Task-notification classification — single source of truth shared by the
@@ -617,6 +886,19 @@ const CLIENT_JS = [
   // task-notification regexes injected from the server's single source of truth (classifyTaskMessage)
   `var TASK_VERB_RE=new RegExp(${JSON.stringify(TASK_VERB_RE.source)},"i"),TASK_STATE_RE=new RegExp(${JSON.stringify(TASK_STATE_RE.source)},"i");`,
   "function api(p){return fetch(p,{cache:'no-store'}).then(function(r){return r.json();});}",
+  `function workPreviewHtml(m){
+    var w=m&&m.work_preview;if(!w)return '';
+    return '<div class="work-preview"><strong>Reported work: '+esc(w.summary)+'</strong><small>Intent: '+esc(w.intent)+' · Action required: '+(w.action_required?'yes':'no')+' · Outcome: '+esc(w.outcome)+' · Production touched: '+esc(w.production_touched)+'</small><button type="button" onclick="openReportedWork('+Number(m.id)+')">View reported work</button></div>';
+  }
+  function openReportedWork(id){
+    var dialog=document.getElementById('workDialog'),body=dialog.querySelector('[data-work-body]'),loading=document.createElement('p');
+    loading.textContent='Loading...';body.replaceChildren(loading);document.getElementById('workHeading').textContent='Message #'+id;
+    dialog.onclose=function(){if(!dialog.open)body.replaceChildren();};dialog.showModal();
+    api('/api/messages/'+id+'?full=1&view=work').then(function(r){
+      if(!dialog.open||!loading.isConnected)return;if(!r.html)throw new Error(r.error?r.error.message:'No reported work.');
+      body.innerHTML='<p class="work-content">'+esc(r.content)+'</p>'+r.html;
+    }).catch(function(e){if(dialog.open&&loading.isConnected)loading.textContent=e.message;});
+  }`,
   "function postApi(p,b){return fetch(p,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b||{}),cache:'no-store'}).then(function(r){return r.json();});}",
   "function esc(v){return String(v==null?'':v).replace(/[&<>\"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[c];});}",
   "function mdInline(s){s=s.replace(/\\*\\*([^*]+)\\*\\*/g,'<strong>$1</strong>');s=s.replace(/`([^`]+)`/g,'<code>$1</code>');return s;}",
@@ -641,7 +923,7 @@ const CLIENT_JS = [
   // selection
   "function setView(v){ui.sel.view=v;document.querySelectorAll('.team-row').forEach(function(x){x.classList.remove('active');});afterSel();}",
   "function pickTeam(pk,tk){ui.sel.project=pk;ui.sel.team=tk;ui.sel.view='chat';afterSel();}",
-  "function afterSel(){writeHash();render();tick();}",
+  "function afterSel(){closeDrawer();writeHash();render();tick();}",
   "window.setView=setView;window.pickTeam=pickTeam;",
   "function activeTasksForAgent(name){return (ui.state.tasks||[]).filter(function(t){return t.claimed_by===name&&['claimed','working','blocked'].indexOf(t.state)>=0;});}",
   "function deleteMember(name){var active=activeTasksForAgent(name);var msg='Remove '+name+' from the live roster?\\n\\nHistory is preserved.'+(active.length?'\\n\\nActive tasks: '+active.map(function(t){return '#'+t.id;}).join(', '):'');if(!confirm(msg))return;postApi('/api/remove-agent',{name:name}).then(function(r){if(r.error&&r.error.code==='AGENT_HAS_ACTIVE_TASKS'){if(confirm(r.error.message+'\\n\\nRelease these tasks back to open and remove the member?'))return postApi('/api/remove-agent',{name:name,release_tasks:true});return r;}return r;}).then(function(r){if(!r)return;if(r.error){alert(r.error.code+': '+r.error.message);return;}tick();});}",
@@ -657,14 +939,15 @@ const CLIENT_JS = [
   "function refreshLatest(){var p=qScope();p.set('limit','30');return api('/api/messages?'+p.toString()).then(function(r){if(r.error||!r.messages)return;var newest=ui.chat.msgs.length?ui.chat.msgs[ui.chat.msgs.length-1].id:0;var added=r.messages.filter(function(m){return m.id>newest;});if(added.length)ui.chat.msgs=ui.chat.msgs.concat(added);});}",
   "window.loadEarlier=loadEarlier;",
   // top-level render
-  "function render(){if(!ui.scopes||!ui.state){return;}if(!ui.inited){initSelection();ui.inited=true;}document.getElementById('scopeText').textContent=ui.sel.team?(projDisplay(ui.sel.project)+' / #'+(ui.sel.team==='__null__'?'unteamed':ui.sel.team)):projDisplay(ui.sel.project);document.getElementById('clock').textContent=new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'});renderKpis();renderSidebar();renderMetrics();renderMain();renderRight();}",
+  "function render(){if(!ui.scopes||!ui.state){return;}if(!ui.inited){initSelection();ui.inited=true;}document.getElementById('scopeText').textContent=ui.sel.team?(projDisplay(ui.sel.project)+' / #'+(ui.sel.team==='__null__'?'unteamed':ui.sel.team)):projDisplay(ui.sel.project);document.getElementById('clock').textContent=new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'});renderKpis();renderSidebar();renderMetrics();renderMain();renderRight();receiverCheckSync();}",
   // Land on Attention — the first question a returning human asks is \"what needs me?\"
   "function initSelection(){if(location.hash){return;}var ps=ui.scopes.projects;if(ps&&ps.length){ui.sel.project=projKey(ps[0].project);ui.sel.team=null;ui.sel.view='attention';writeHash();}}",
   // kpis
   "function renderKpis(){var t=ui.scopes.totals;var arr=[[t.projects,'projects'],[t.teams,'teams'],[t.agents_online,'online'],[t.active_tasks,'tasks'],[t.attention,'attn',true]];document.getElementById('kpis').innerHTML=arr.map(function(k){return '<div class=\"kchip '+(k[2]?'alert':'')+'\"><span class=\"v\">'+k[0]+'</span><span class=\"l\">'+k[1]+'</span></div>';}).join('');}",
   // sidebar
   "function renderSidebar(){var st=ui.state.stats;document.getElementById('vc-attention').textContent=st.attention||'';document.getElementById('vc-kanban').textContent=(ui.state.tasks||[]).length;document.getElementById('vc-activity').textContent=(ui.state.activity||[]).length;document.getElementById('vc-people').textContent=(ui.state.agents||[]).length;document.getElementById('projCount').textContent=ui.scopes.totals.projects;",
-  "  document.querySelectorAll('.viewitem').forEach(function(it){it.classList.toggle('active',!ui.sel.team&&it.dataset.view===ui.sel.view);});",
+  "  document.querySelectorAll('.viewitem').forEach(function(it){it.classList.toggle('active',it.dataset.view===ui.sel.view);});",
+  "  var jobsLink=document.getElementById('memory-jobs-link');if(jobsLink){var jq=new URLSearchParams();['project','team'].forEach(function(k){var v=ui.sel[k];if(v&&v!=='*'&&v!=='__null__')jq.set(k,v);});jobsLink.href='/memory-jobs'+(jq.size?'?'+jq:'');}",
   "  document.getElementById('projects').innerHTML=ui.scopes.projects.map(function(p){var pk=projKey(p.project);var lbl=projDisplay(p.project==='*'?'*':pk);var ini=p.project===null?'~':initials(p.project);var open=(ui.sel.project===pk);var teams=p.teams.map(function(t){var tk=t.team===null?'__null__':t.team;var tn=t.team===null?'(unteamed)':'# '+t.team;var active=ui.sel.team===tk&&ui.sel.project===pk;return '<div class=\"team-row '+(active?'active':'')+'\" onclick=\"event.stopPropagation();pickTeam(\\''+esc(pk)+'\\',\\''+esc(tk)+'\\')\"><span class=\"d '+(t.online?'on':'')+'\"></span><span class=\"tn\">'+esc(tn)+'</span>'+(t.attention?'<span class=\"badge\">'+t.attention+'</span>':'<span class=\"tc\">'+(t.active_tasks?t.active_tasks+'t':t.agents_total+'a')+'</span>')+'</div>';}).join('');return '<div class=\"proj '+(open?'active open':'')+'\"><div class=\"proj-row\" onclick=\"this.parentElement.classList.toggle(\\'open\\')\"><span class=\"chev\">&#9654;</span><span class=\"pava\">'+esc(ini)+'</span><span class=\"pname\">'+esc(projDisplay(pk))+'</span>'+(p.attention?'<span class=\"badge\">'+p.attention+'</span>':'<span class=\"pmeta\">'+p.agents_online+'/'+p.agents_total+'</span>')+'</div><div class=\"teams\">'+teams+'</div></div>';}).join('');}",
   // metrics strip (real)
   "function renderMetrics(){var m=ui.metrics||{messages:[],activity:[],totals:{messages:0},deltas:{messages_pct:0},daily:{tasks_created:[]}};var st=ui.state.stats;var d=m.deltas.messages_pct;var dcls=d>0?'up':d<0?'down':'';var dtxt=(d>0?'+':'')+d+'% vs prev';",
@@ -675,7 +958,7 @@ const CLIENT_JS = [
   "  h+='<div class=\"mtile\"><h3>Attention</h3><div class=\"big\" style=\"color:'+(st.attention?'var(--red)':'var(--text)')+'\">'+st.attention+'</div><div class=\"sub\">'+ui.state.cockpit.board.blocked_tasks.length+' blocked · '+ui.state.cockpit.board.overdue_tasks.length+' overdue · '+ui.state.cockpit.board.waiting_review.length+' review</div></div>';",
   "  document.getElementById('metrics').innerHTML=h;}",
   // main view dispatch
-  "function renderMain(){var v=ui.sel.view;if(v==='chat')return renderChat();var BODY=document.getElementById('mainBody');var top=BODY.scrollTop;var lefts=[];BODY.querySelectorAll('.board').forEach(function(b){lefts.push(b.scrollLeft);});var cols=[];BODY.querySelectorAll('.bcol .bbody').forEach(function(b){cols.push(b.scrollTop);});if(v==='kanban')renderKanban();else if(v==='activity')renderActivity();else if(v==='people')renderPeople();else renderAttention();BODY.scrollTop=top;BODY.querySelectorAll('.board').forEach(function(b,i){if(lefts[i]!=null)b.scrollLeft=lefts[i];});BODY.querySelectorAll('.bcol .bbody').forEach(function(b,i){if(cols[i]!=null)b.scrollTop=cols[i];});}",
+  "function renderMain(){var v=ui.sel.view;var context=v==='knowledge'||v==='git';document.body.classList.toggle('context-view',context);if(context)return renderContextView();contextUi.request++;contextUi.key=null;if(v==='chat')return renderChat();var BODY=document.getElementById('mainBody');var top=BODY.scrollTop;var lefts=[];BODY.querySelectorAll('.board').forEach(function(b){lefts.push(b.scrollLeft);});var cols=[];BODY.querySelectorAll('.bcol .bbody').forEach(function(b){cols.push(b.scrollTop);});if(v==='kanban')renderKanban();else if(v==='activity')renderActivity();else if(v==='people')renderPeople();else renderAttention();BODY.scrollTop=top;BODY.querySelectorAll('.board').forEach(function(b,i){if(lefts[i]!=null)b.scrollLeft=lefts[i];});BODY.querySelectorAll('.bcol .bbody').forEach(function(b,i){if(cols[i]!=null)b.scrollTop=cols[i];});}",
   // chat (bubbles)
   "function dayLabel(ms){var d=new Date(ms),t=new Date();return d.toDateString()===t.toDateString()?'Today':d.toLocaleDateString([], {month:'short',day:'numeric'});}",
   "function renderChat(mode){var HEAD=document.getElementById('mainHead'),BODY=document.getElementById('mainBody'),FOOT=document.getElementById('mainFoot');var members={};var msgs=ui.chat.msgs;for(var i=0;i<msgs.length;i++){members[msgs[i].from_agent]=1;}var mh='';for(var k in members){mh+='<span class=\"mini-ava\" style=\"background:'+ava(k).grad+'\">'+esc(initials(k))+'</span>';}",
@@ -684,7 +967,7 @@ const CLIENT_JS = [
   "  var answered={};for(var a=0;a<msgs.length;a++){if(msgs[a].reply_to!=null)answered[msgs[a].reply_to]=1;}",
   "  var byId={};for(var b=0;b<msgs.length;b++){byId[msgs[b].id]=msgs[b];}",
   "  var taskByThread={};(ui.state&&ui.state.tasks||[]).forEach(function(t){if(t.thread_id)taskByThread[t.thread_id]=t.id;});",
-  "  var isNotif=function(m){if(m.kind==='ask'||m.kind==='reply')return false;var c=m.content_preview||'';var n=TASK_VERB_RE.test(c)||TASK_STATE_RE.test(c);var idm=/task #(\\d+)/i.exec(c);return n&&(idm!=null||taskByThread[m.thread_id]!=null);};",
+  "  var isNotif=function(m){if(m.work_preview||m.kind==='ask'||m.kind==='reply')return false;var c=m.content_preview||'';var n=TASK_VERB_RE.test(c)||TASK_STATE_RE.test(c);var idm=/task #(\\d+)/i.exec(c);return n&&(idm!=null||taskByThread[m.thread_id]!=null);};",
   "  var shown=ui.hideTaskMsgs?msgs.filter(function(m){return !isNotif(m);}):msgs;var hiddenCount=msgs.length-shown.length;",
   "  var toggle='<button class=\"chip-toggle '+(ui.hideTaskMsgs?'on':'')+'\" onclick=\"toggleTaskMsgs()\">'+(ui.hideTaskMsgs?'task noise hidden ('+hiddenCount+')':'hide task noise')+'</button>';",
   "  HEAD.innerHTML='<div class=\"ttl\">'+(ui.sel.team?'# '+esc(ui.sel.team==='__null__'?'unteamed':ui.sel.team):esc(projDisplay(ui.sel.project)))+' <span class=\"members\">'+mh+'</span></div><div class=\"meta\">'+toggle+' '+teamAction+' <span>'+shown.length+' loaded'+(ui.chat.hasMore?' · more available':'')+'</span></div>';",
@@ -694,10 +977,10 @@ const CLIENT_JS = [
   "  shown.forEach(function(m){var day=dayLabel(m.created_at);if(day!==lastDay){html+='<div class=\"daydiv\">'+day+'</div>';lastDay=day;lastSender=null;}var av=ava(m.from_agent);var self=ui.state.scope&&false;var ng=m.from_agent!==lastSender;var q=(m.reply_to!=null&&byId[m.reply_to])?byId[m.reply_to]:null;",
   "    html+='<div class=\"grp\">'+(ng?'<div class=\"ava '+(av.online?'online':'')+'\" style=\"background:'+av.grad+'\">'+esc(av.ini)+'</div>':'<div></div>')+'<div class=\"col\">';",
   "    if(ng)html+='<div class=\"head\"><span class=\"nm\">'+esc(m.from_agent)+'</span><span class=\"role\">'+esc(av.role||'agent')+'</span><span class=\"tm\">'+fmtTime(m.created_at)+'</span></div>';",
-  "    var tcontent=(m.content_preview||'');var tidm=/task #(\\d+)/i.exec(tcontent);var tnotify=TASK_VERB_RE.test(tcontent)||TASK_STATE_RE.test(tcontent);var isTask=(m.kind!=='ask'&&m.kind!=='reply')&&tnotify&&(tidm!=null||taskByThread[m.thread_id]!=null);var taskId=tidm?Number(tidm[1]):taskByThread[m.thread_id];var kc=m.kind==='ask'?'ask':m.kind==='reply'?'reply':(isTask?'task':'msg');html+='<div class=\"bub '+kc+'\">';",
+  "    var tcontent=(m.content_preview||'');var tidm=/task #(\\d+)/i.exec(tcontent);var tnotify=TASK_VERB_RE.test(tcontent)||TASK_STATE_RE.test(tcontent);var isTask=!m.work_preview&&(m.kind!=='ask'&&m.kind!=='reply')&&tnotify&&(tidm!=null||taskByThread[m.thread_id]!=null);var taskId=tidm?Number(tidm[1]):taskByThread[m.thread_id];var kc=m.kind==='ask'?'ask':m.kind==='reply'?'reply':(isTask?'task':'msg');html+='<div class=\"bub '+kc+'\">';",
   "    if(q)html+='<div class=\"quote\">↩ replying to <b>'+esc(q.from_agent)+'</b>: '+esc(q.content_preview.slice(0,64))+'…</div>';",
   "    var expanded=ui.chat.expanded[m.id];html+='<div class=\"bub-text\">'+md(expanded&&ui.chat.full[m.id]!=null?ui.chat.full[m.id]:m.content_preview)+'</div>';",
-  "    if(m.truncated)html+='<div class=\"collapsed\" onclick=\"expandMsg('+m.id+')\">'+(expanded?'⤡ Show less':'⤢ Large message · '+m.content_length+' chars · click to expand')+'</div>';",
+  "    html+=workPreviewHtml(m);if(m.truncated&&!m.work_preview)html+='<div class=\"collapsed\" onclick=\"expandMsg('+m.id+')\">'+(expanded?'⤡ Show less':'⤢ Large message · '+m.content_length+' chars · click to expand')+'</div>';",
   "    html+='<div class=\"kind-row\"><span class=\"kpill '+kc+'\">'+(m.kind==='ask'?'ask':m.kind==='reply'?'reply':(isTask?'task':'message'))+'</span>';",
   "    if(m.kind==='ask')html+='<span class=\"kpill '+(answered[m.id]?'done':'await')+'\">'+(answered[m.id]?'✓ answered':'⏳ awaiting reply')+'</span>';",
   "    else if(m.kind==='reply'&&!q)html+='<span class=\"kpill reply\">↩ in reply</span>';",
@@ -722,7 +1005,7 @@ const CLIENT_JS = [
   "  if(!miles.length){BODY.innerHTML=kboard(tasks);}else{var rest=tasks.filter(function(t){return !t.milestone;});var H='<div class=\"kwrap\">';miles.forEach(function(mst){var group=tasks.filter(function(t){return t.milestone===mst;});H+='<div class=\"mile-h\">◆ '+esc(mst)+' <span class=\"mc\">'+group.length+'</span></div>'+kboard(group);});if(rest.length)H+='<div class=\"mile-h\" style=\"color:var(--soft)\">no milestone <span class=\"mc\">'+rest.length+'</span></div>'+kboard(rest);H+='</div>';BODY.innerHTML=H;}",
   "  FOOT.innerHTML='<span class=\"count\">'+tasks.length+' tasks'+(miles.length?' · grouped by milestone':'')+'</span><span class=\"readonly\">read-only</span>';}",
   // activity
-  "function renderActivity(){var HEAD=document.getElementById('mainHead'),BODY=document.getElementById('mainBody'),FOOT=document.getElementById('mainFoot');var items=(ui.state.activity||[]).slice().reverse();HEAD.innerHTML='<div class=\"view-head\"><div class=\"vt\">◴ Activity</div><div class=\"vsub\">recent first</div></div>';BODY.innerHTML='<div class=\"tlfeed\">'+(items.length?items.map(function(it){return '<div class=\"tlitem\"><div class=\"td '+esc(it.source)+'\"></div><div><div class=\"tx\"><span class=\"src\">'+esc(it.source.replace('_',' '))+'</span>'+esc(it.summary)+'</div><div class=\"tts\">'+fmtTime(it.at)+' · '+ago(it.at)+' ago</div></div></div>';}).join(''):'<div class=\"empty\">No activity yet.</div>')+'</div>';FOOT.innerHTML='<span class=\"count\">'+items.length+' events</span><span class=\"readonly\">read-only</span>';}",
+  "function renderActivity(){var HEAD=document.getElementById('mainHead'),BODY=document.getElementById('mainBody'),FOOT=document.getElementById('mainFoot');var items=(ui.state.activity||[]).slice().reverse();HEAD.innerHTML='<div class=\"view-head\"><div class=\"vt\">◴ Activity</div><div class=\"vsub\">recent first</div></div>';BODY.innerHTML='<div class=\"tlfeed\">'+(items.length?items.map(function(it){return '<div class=\"tlitem\"><div class=\"td '+esc(it.source)+'\"></div><div><div class=\"tx\"><span class=\"src\">'+esc(it.source.replace('_',' '))+'</span>'+esc(it.summary)+'</div>'+workPreviewHtml(it.message)+'<div class=\"tts\">'+fmtTime(it.at)+' · '+ago(it.at)+' ago</div></div></div>';}).join(''):'<div class=\"empty\">No activity yet.</div>')+'</div>';FOOT.innerHTML='<span class=\"count\">'+items.length+' events</span><span class=\"readonly\">read-only</span>';}",
   // people
   "var PORDER=['Blocked','Waiting review','Working','Idle','Stale / away','Sleeping'];",
   "function pbucket(a){if(a.presence==='paused')return 'Sleeping';if(a.presence==='stale')return a.status==='sleeping'?'Sleeping':'Stale / away';if(a.status==='blocked')return 'Blocked';if(a.status==='waiting_review')return 'Waiting review';if(a.status==='sleeping')return 'Sleeping';if(a.status==='working')return 'Working';return 'Idle';}",
@@ -745,22 +1028,23 @@ const CLIENT_JS = [
   "  document.getElementById('right').innerHTML=h;}",
   // view item clicks + boot
   "function hashParams(){return new URLSearchParams(location.hash.replace(/^#/,''));}",
-  "function closeDrawer(){document.getElementById('drawer').classList.remove('open');var q=hashParams();if(q.has('task')){q.delete('task');history.replaceState(null,'','#'+q.toString());}}window.closeDrawer=closeDrawer;",
-  "function openTask(id){var q=hashParams();q.set('task',String(id));history.replaceState(null,'','#'+q.toString());var d=document.getElementById('drawer');d.classList.add('open');d.innerHTML='<div class=\"drawer-bd\" onclick=\"closeDrawer()\"></div><div class=\"drawer-panel\"><div class=\"empty\">Loading task #'+id+'…</div></div>';api('/api/tasks/'+id).then(function(r){if(r.error){d.innerHTML='<div class=\"drawer-bd\" onclick=\"closeDrawer()\"></div><div class=\"drawer-panel\"><div class=\"empty\">'+esc(r.error.message||'not found')+'</div></div>';return;}renderTaskDetail(r);});}window.openTask=openTask;",
-  "function renderTaskDetail(d){var t=d.task;var owner=t.claimed_by||t.pending_assignee||t.requested_by;var ev=(d.events||[]).slice().reverse();var tr=d.test_results||[];var th=(d.messages||[]).slice(-12);var H='';",
+  attemptDrawerScript,
+  "function closeDrawer(){drawerVersion++;document.getElementById('drawer').classList.remove('open');var q=hashParams();if(q.has('task')){q.delete('task');history.replaceState(null,'','#'+q.toString());}}window.closeDrawer=closeDrawer;",
+  "function openTask(id){var current=drawerTicket();var q=hashParams();q.set('task',String(id));history.replaceState(null,'','#'+q.toString());var d=document.getElementById('drawer');d.classList.add('open');d.innerHTML='<div class=\"drawer-bd\" onclick=\"closeDrawer()\"></div><div class=\"drawer-panel\"><div class=\"empty\">Loading task #'+id+'…</div></div>';api('/api/tasks/'+id).then(function(r){if(!current())return;if(r.error){d.innerHTML='<div class=\"drawer-bd\" onclick=\"closeDrawer()\"></div><div class=\"drawer-panel\"><div class=\"empty\">'+esc(r.error.message||'not found')+'</div></div>';return;}if(!r.task||r.task.id!==id){drawerError(current,'Unexpected task.');return;}renderTaskDetail(r,current);}).catch(function(e){drawerError(current,e.message);});}window.openTask=openTask;",
+  "function renderTaskDetail(d,current){var t=d.task;var owner=t.claimed_by||t.pending_assignee||t.requested_by;var ev=(d.events||[]).slice().reverse();var tr=d.test_results||[];var th=(d.messages||[]).slice(-12);var H='';",
   "  H+='<div class=\"dk-head\"><span class=\"dk-close\" onclick=\"closeDrawer()\">✕ close</span><span class=\"dk-id\">#'+t.id+' · '+esc(t.state)+'</span><div class=\"dk-title\">'+esc(t.title)+'</div><div class=\"dk-meta\"><span class=\"mtag\">'+esc(t.mode||'task')+'</span><span class=\"mtag\">phase: '+esc(t.phase||'—')+'</span>'+(t.milestone?'<span class=\"mtag\">milestone: '+esc(t.milestone)+'</span>':'')+(t.review_required?'<span class=\"kpill review\">review: '+esc(t.review_state)+'</span>':'')+(t.stale?'<span class=\"kpill\" style=\"color:var(--amber);border-color:rgba(244,192,106,.4)\">stale</span>':'')+'</div></div><div class=\"dk-body\">';",
   "  H+='<dl class=\"dl\"><dt>owner</dt><dd>'+esc(owner||'-')+'</dd><dt>requested by</dt><dd>'+esc(t.requested_by)+'</dd><dt>project</dt><dd>'+esc(t.project||'—')+'</dd><dt>team</dt><dd>#'+esc(t.team||'none')+'</dd><dt>ack</dt><dd>'+(t.ack_required?(t.acknowledged_at?'acknowledged'+(t.acknowledged_by?' by '+esc(t.acknowledged_by):''):'pending'):'not required')+'</dd><dt>review</dt><dd>'+(t.review_required?esc(t.review_state)+(t.reviewed_by?' by '+esc(t.reviewed_by):''):'not required')+'</dd><dt>edit scope</dt><dd>'+esc((t.edit_scope||[]).join(', ')||'—')+'</dd><dt>updated</dt><dd>'+ago(t.updated_at)+' ago</dd></dl>';",
   "  if(t.description)H+='<div><div class=\"dsec\">Description</div><div class=\"dec\">'+esc(t.description)+'</div></div>';",
   "  if(t.result)H+='<div><div class=\"dsec\">Result</div><div class=\"dec\">'+esc(t.result)+'</div></div>';",
   "  H+='<div><div class=\"dsec\">Events ('+ev.length+')</div>'+(ev.length?'<div class=\"tlfeed\" style=\"padding:0\">'+ev.map(function(e){return '<div class=\"tlitem\"><div class=\"td task_event\"></div><div><div class=\"tx\">'+esc(e.by_agent)+' · '+esc(e.event_type)+(e.phase?' → '+esc(e.phase):'')+'</div><div class=\"tx\" style=\"color:var(--muted)\">'+esc(e.message)+'</div><div class=\"tts\">'+fmtTime(e.created_at)+'</div></div></div>';}).join('')+'</div>':'<div class=\"empty\">no events</div>')+'</div>';",
   "  if(tr.length)H+='<div><div class=\"dsec\">Test results</div>'+tr.map(function(r){return '<div class=\"dec\"><span style=\"color:'+(r.status==='passed'?'var(--green)':r.status==='failed'?'var(--red)':'var(--soft)')+'\">['+esc(r.status)+']</span> '+esc(r.command)+(r.output_summary?' — '+esc(r.output_summary):'')+'</div>';}).join('')+'</div>';",
-  "  H+='<div><div class=\"dsec\">Thread ('+(d.messages||[]).length+')</div>'+(th.length?th.map(function(m){return '<div class=\"dmsg\"><div class=\"dmsg-h\">'+esc(m.from_agent)+' → '+esc(m.to_agent)+' · '+esc(m.kind)+'</div><div class=\"dmsg-b\">'+esc((m.content||'').slice(0,800))+'</div></div>';}).join(''):'<div class=\"empty\">no thread</div>')+'</div>';",
-  "  H+='</div>';document.getElementById('drawer').innerHTML='<div class=\"drawer-bd\" onclick=\"closeDrawer()\"></div><div class=\"drawer-panel\">'+H+'</div>';}",
-  "function openThread(rootId){var d=document.getElementById('drawer');d.classList.add('open');d.innerHTML='<div class=\"drawer-bd\" onclick=\"closeDrawer()\"></div><div class=\"drawer-panel\"><div class=\"empty\">Loading thread…</div></div>';api('/api/thread?root='+rootId).then(function(r){if(r.error){d.innerHTML='<div class=\"drawer-bd\" onclick=\"closeDrawer()\"></div><div class=\"drawer-panel\"><div class=\"empty\">'+esc(r.error.message||'not found')+'</div></div>';return;}renderThreadDrawer(r);});}window.openThread=openThread;",
-  "function threadMsgHtml(m,isRoot){var av=ava(m.from_agent);return '<div class=\"grp\"><div class=\"ava '+(av.online?'online':'')+'\" style=\"background:'+av.grad+'\">'+esc(av.ini)+'</div><div class=\"col\"><div class=\"head\"><span class=\"nm\">'+esc(m.from_agent)+'</span><span class=\"role\">'+esc(m.kind)+'</span><span class=\"tm\">'+fmtTime(m.created_at)+'</span></div><div class=\"bub '+(isRoot?'msg':'reply')+'\"><div class=\"bub-text\">'+md(m.content||'')+'</div><div class=\"id\">#'+m.id+' → '+esc(m.to_agent)+'</div></div></div></div>';}",
+  "  H+='<div><div class=\"dsec\">Thread ('+(d.messages||[]).length+')</div>'+(th.length?th.map(function(m){return '<div class=\"dmsg\"><div class=\"dmsg-h\">'+esc(m.from_agent)+' → '+esc(m.to_agent)+' · '+esc(m.kind)+'</div><div class=\"dmsg-b\">'+esc((m.content||'').slice(0,800))+'</div>'+workPreviewHtml(m)+'</div>';}).join(''):'<div class=\"empty\">no thread</div>')+'</div>';",
+  "  H+='<details id=\"workAttempts\" class=\"dsec\"></details></div>';document.getElementById('drawer').innerHTML='<div class=\"drawer-bd\" onclick=\"closeDrawer()\"></div><div class=\"drawer-panel\">'+H+'</div>';mountWorkAttempts(t,current);}",
+  "function openThread(rootId){var current=drawerTicket();var d=document.getElementById('drawer');d.classList.add('open');d.innerHTML='<div class=\"drawer-bd\" onclick=\"closeDrawer()\"></div><div class=\"drawer-panel\"><div class=\"empty\">Loading thread…</div></div>';api('/api/thread?root='+rootId).then(function(r){if(!current())return;if(r.error){d.innerHTML='<div class=\"drawer-bd\" onclick=\"closeDrawer()\"></div><div class=\"drawer-panel\"><div class=\"empty\">'+esc(r.error.message||'not found')+'</div></div>';return;}renderThreadDrawer(r);}).catch(function(e){drawerError(current,e.message);});}window.openThread=openThread;",
+  "function threadMsgHtml(m,isRoot){var av=ava(m.from_agent);return '<div class=\"grp\"><div class=\"ava '+(av.online?'online':'')+'\" style=\"background:'+av.grad+'\">'+esc(av.ini)+'</div><div class=\"col\"><div class=\"head\"><span class=\"nm\">'+esc(m.from_agent)+'</span><span class=\"role\">'+esc(m.kind)+'</span><span class=\"tm\">'+fmtTime(m.created_at)+'</span></div><div class=\"bub '+(isRoot?'msg':'reply')+'\"><div class=\"bub-text\">'+md(m.content||'')+'</div>'+workPreviewHtml(m)+'<div class=\"id\">#'+m.id+' → '+esc(m.to_agent)+'</div></div></div></div>';}",
   "function renderThreadDrawer(r){var root=r.root;var H='';H+='<div class=\"dk-head\"><span class=\"dk-close\" onclick=\"closeDrawer()\">✕ close</span><span class=\"dk-id\">thread · rooted at #'+root.id+'</span><div class=\"dk-title\">'+r.count+' '+(r.count===1?'reply':'replies')+'</div></div><div class=\"dk-body\">';H+='<div class=\"dsec\">Root message</div>'+threadMsgHtml(root,true);H+='<div class=\"dsec\">Replies</div>'+(r.replies.length?r.replies.map(function(m){return threadMsgHtml(m,false);}).join(''):'<div class=\"empty\">no replies yet</div>');H+='</div>';document.getElementById('drawer').innerHTML='<div class=\"drawer-bd\" onclick=\"closeDrawer()\"></div><div class=\"drawer-panel\">'+H+'</div>';}",
   // command palette (Cmd/Ctrl+K): jump to any view, project, team, agent, or task
-  "function palItems(q){q=(q||'').toLowerCase();var items=[];['attention','kanban','activity','people','chat'].forEach(function(v){items.push({k:'view',t:v.charAt(0).toUpperCase()+v.slice(1)+' view',h:'',run:function(){setView(v);}});});",
+  "function palItems(q){q=(q||'').toLowerCase();var items=[];['attention','kanban','activity','people','chat','knowledge','git'].forEach(function(v){items.push({k:'view',t:v.charAt(0).toUpperCase()+v.slice(1)+' view',h:'',run:function(){setView(v);}});});",
   "  (ui.scopes&&ui.scopes.projects||[]).forEach(function(p){var pk=projKey(p.project);items.push({k:'project',t:projDisplay(pk),h:p.agents_online+'/'+p.agents_total+' online',run:function(){ui.sel.project=pk;ui.sel.team=null;ui.sel.view='attention';afterSel();}});(p.teams||[]).forEach(function(t){var tk=t.team===null?'__null__':t.team;items.push({k:'team',t:projDisplay(pk)+' / #'+(t.team===null?'unteamed':t.team),h:t.attention?t.attention+' attn':'',run:function(){pickTeam(pk,tk);}});});});",
   "  (ui.state&&ui.state.agents||[]).forEach(function(a){items.push({k:'agent',t:a.name,h:a.status+(a.listening?' · listening':''),run:function(){setView('people');}});});",
   "  (ui.state&&ui.state.tasks||[]).forEach(function(t){items.push({k:'task',t:'#'+t.id+' '+t.title,h:t.state,run:function(){openTask(t.id);}});});",
@@ -770,10 +1054,12 @@ const CLIENT_JS = [
   "function palKey(e){if(e.key==='ArrowDown'){ui._palIdx=Math.min((ui._palItems||[]).length-1,(ui._palIdx||0)+1);renderPal();e.preventDefault();}else if(e.key==='ArrowUp'){ui._palIdx=Math.max(0,(ui._palIdx||0)-1);renderPal();e.preventDefault();}else if(e.key==='Enter'){palExec(ui._palIdx||0);e.preventDefault();}else{ui._palIdx=0;}}",
   "function openPal(){var p=document.getElementById('pal');p.classList.add('open');p.innerHTML='<div class=\"pal-bd\" onclick=\"closePal()\"></div><div class=\"pal-panel\"><input id=\"palIn\" placeholder=\"Jump to view, project, team, agent, or task…\" autocomplete=\"off\"/><div class=\"pal-list\" id=\"palList\"></div></div>';ui._palIdx=0;var inp=document.getElementById('palIn');inp.addEventListener('input',renderPal);inp.addEventListener('keydown',palKey);inp.focus();renderPal();}",
   "function closePal(){document.getElementById('pal').classList.remove('open');}window.closePal=closePal;window.openPal=openPal;",
-  "document.addEventListener('keydown',function(e){if(e.key==='Escape'){closeDrawer();closePal();}if((e.metaKey||e.ctrlKey)&&(e.key==='k'||e.key==='K')){e.preventDefault();openPal();}});",
+  "document.addEventListener('keydown',function(e){if(document.getElementById('workDialog').open)return;if(e.key==='Escape'){closeDrawer();closePal();}if((e.metaKey||e.ctrlKey)&&(e.key==='k'||e.key==='K')){e.preventDefault();openPal();}});",
   "(function(){var ck=document.getElementById('cmdkBtn');if(ck)ck.onclick=openPal;})();",
-  "document.querySelectorAll('.viewitem').forEach(function(it){it.onclick=function(){setView(it.dataset.view);};});",
-  "window.addEventListener('hashchange',function(){readHash();render();tick();});",
+  "document.querySelectorAll('.viewitem[data-view]').forEach(function(it){it.onclick=function(){setView(it.dataset.view);};});",
+  "window.addEventListener('hashchange',function(){readHash();var id=ui._deepTask;closeDrawer();render();tick();if(id){openTask(id);ui._deepTask=null;}});",
   "(function(){var mb=document.getElementById('mainBody');if(mb)mb.addEventListener('scroll',function(){ui.chat.atBottom=(mb.scrollHeight-mb.scrollTop-mb.clientHeight)<80;});})();",
+  contextClientJs(),
+  receiverCheckClientJs(),
   "readHash();Promise.resolve(tick()).then(function(){if(ui._deepTask){openTask(ui._deepTask);ui._deepTask=null;}});setInterval(tick,3000);",
 ].join("\n");

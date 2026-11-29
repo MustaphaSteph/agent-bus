@@ -6,6 +6,8 @@ import {
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import { messageWorkJsonSchema, messageWorkSchema } from "../core/message-work.js";
+import { EditReservationRef, editReservationRefJson } from "../core/edit-reservations.js";
 import {
   ack,
   acknowledgeTask,
@@ -75,6 +77,9 @@ import {
 import { BusError } from "../util/errors.js";
 import { packageVersion } from "../util/package-info.js";
 import { deriveScope } from "../util/project.js";
+import { projectContextTools, dispatchProjectContext } from "./project-context.js";
+import { decisionFieldsSchema, decisionFiltersSchema, decisionFieldProperties, decisionFilterProperties } from "../core/decisions.js";
+import { describeWorkflow, LOCAL_SERVER_INSTRUCTIONS, resultGuidance, workflowForTool } from "./workflow-guidance.js";
 
 // MCP servers inherit cwd from the spawning session, so this is the
 // project/area context for everything this process handles. Derived once at
@@ -131,6 +136,7 @@ const DeleteTeamInput = z.object({
 });
 
 const SendInput = z.object({
+  work: messageWorkSchema.optional(),
   from: z.string().min(1),
   to: z.string().min(1),
   message: z.string(),
@@ -168,6 +174,7 @@ const AckInput = z.object({
 });
 
 const GetMessageInput = z.object({
+  exact_scope: z.boolean().optional(),
   message_id: z.number().int().positive(),
   preview_chars: z.number().int().nonnegative().max(4000).optional(),
   include_content: z.boolean().optional(),
@@ -316,6 +323,7 @@ const ClaimTaskInput = z.object({
   agent: z.string().min(1),
   task_id: z.number().int().positive(),
   allow_conflicts: z.boolean().optional(),
+  edit_reservation: EditReservationRef.optional(),
 });
 
 const AssignTaskInput = z.object({
@@ -511,6 +519,7 @@ const RecentInput = z.object({
 });
 
 const RecordDecisionInput = z.object({
+  ...decisionFieldsSchema.shape,
   by_agent: z.string().min(1),
   decision: z.string().min(1),
   rationale: z.string().nullable().optional(),
@@ -518,9 +527,11 @@ const RecordDecisionInput = z.object({
   project: ProjectField,
   area: AreaField,
   team: TeamField,
-});
+}).strict();
 
 const ListDecisionsInput = z.object({
+  source_message_id: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
+  ...decisionFiltersSchema.shape,
   project: ProjectFilterField,
   area: AreaFilterField,
   team: TeamFilterField,
@@ -682,6 +693,7 @@ const TOOLS = [
         from: { type: "string", description: "Your registered agent name" },
         to: { type: "string", description: "Recipient agent name" },
         message: { type: "string", description: "Message body (no size cap)" },
+        work: messageWorkJsonSchema,
         thread_id: {
           type: "string",
           description:
@@ -782,6 +794,8 @@ const TOOLS = [
       type: "object",
       properties: {
         message_id: { type: "number", description: "Message id to fetch" },
+        exact_scope: { type:"boolean", description:"Recheck the exact project/area/team of a search citation; omitted area and team mean unscoped." },
+        project:{type:"string"}, area:{type:"string"}, team:{type:"string"},
         preview_chars: {
           type: "number",
           description: "Return a preview with at most this many content chars instead of full content",
@@ -1208,13 +1222,14 @@ const TOOLS = [
     name: "claim_task",
     description:
       "Atomically claim an 'open' task. Only succeeds if state='open' AND claimed_by IS NULL — " +
-      "concurrent claims for the same task return TASK_NOT_CLAIMABLE.",
+      "concurrent claims for the same task return TASK_NOT_CLAIMABLE. Optional edit_reservation enrolls an exact task-tagged reservation; existing enrollment is checked even when omitted. Reservation coverage is advisory, not permission to edit outside task scope.",
     inputSchema: {
       type: "object",
       properties: {
         agent: { type: "string", description: "Your registered agent name" },
         task_id: { type: "number" },
         allow_conflicts: { type: "boolean" },
+        edit_reservation: editReservationRefJson,
       },
       required: ["agent", "task_id"],
     },
@@ -1639,10 +1654,11 @@ const TOOLS = [
   },
   {
     name: "record_decision",
-    description: "Persist a project decision with rationale and implemented flag.",
+    description: "Append a decision summary with separate source wording/provenance and optional supersession/task/goal links. No Local source is authenticated human approval.",
     inputSchema: {
       type: "object",
       properties: {
+        ...decisionFieldProperties,
         by_agent: { type: "string" },
         decision: { type: "string" },
         rationale: { type: ["string", "null"] },
@@ -1656,10 +1672,12 @@ const TOOLS = [
   },
   {
     name: "list_decisions",
-    description: "List persisted decisions for the current project/area.",
+    description: "Search active decisions by default. Inspect historical replacements with status=all; read a relevant id with a larger source_preview_chars to expand exact wording. Results retain chronological array order; before_id is the lowest loaded ID for older pages.",
     inputSchema: {
       type: "object",
       properties: {
+        ...decisionFilterProperties,
+        source_message_id: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER, description: "Only decisions sourced from this exact message. Requires exact_scope:true and an explicit project. Omitted team/area mean NULL." },
         project: { type: "string" },
         area: { type: "string" },
         team: { type: "string" },
@@ -1671,7 +1689,7 @@ const TOOLS = [
   {
     name: "remember",
     description:
-      "Persist a structured memory for future sessions: summary, handoff, risk, todo, fact, blocker, lesson, gotcha, or a custom kind.",
+      "Persist a reusable summary, handoff, risk, todo, fact, blocker, lesson, gotcha, or a custom kind. Use supersedes_id to correct a memory only in its exact project, team and area.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1776,17 +1794,21 @@ const TOOLS = [
 
 const server = new Server(
   { name: "agent-bus", version: packageVersion() },
-  { capabilities: { tools: {} } },
+  { capabilities: { tools: {} }, instructions: LOCAL_SERVER_INSTRUCTIONS },
 );
 
-server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }));
+server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...TOOLS, ...projectContextTools].map(tool => {
+  const workflow = workflowForTool(tool.name);
+  if (!workflow) throw new Error(`Missing workflow guidance for ${tool.name}`);
+  return { ...tool, description: describeWorkflow(tool.description, workflow) };
+}) }));
 
 server.setRequestHandler(CallToolRequestSchema, async (req) => {
   const { name, arguments: args } = req.params;
   try {
     const result = await dispatch(name, args ?? {});
     return {
-      content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+      content: [{ type: "text", text: JSON.stringify(result, null, 2) }, ...resultGuidance(name, args, result)],
     };
   } catch (err) {
     const isBusError = err instanceof BusError;
@@ -1802,6 +1824,12 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
 });
 
 async function dispatch(tool: string, raw: unknown): Promise<unknown> {
+  if (tool === "send" && raw && typeof raw === "object" && (Object.hasOwn(raw, "work_json") || Object.hasOwn(raw, "work_preview")))
+    throw new Error("Supply structured reports in work; storage and preview fields are not send inputs.");
+  if (["send_team", "send_channel", "ask", "ask_async", "ask_best", "ask_team", "reply", "reply_thread", "delegate", "delegate_team"].includes(tool)
+      && raw && typeof raw === "object" && Object.hasOwn(raw, "work"))
+    throw new Error("Structured work is supported on direct send only; do not drop an action or evidence from a request.");
+  if (projectContextTools.some(item => item.name === tool)) return dispatchProjectContext(tool, raw);
   switch (tool) {
     case "register": {
       const input = RegisterInput.parse(raw);
@@ -1828,6 +1856,7 @@ async function dispatch(tool: string, raw: unknown): Promise<unknown> {
         from: input.from,
         to: input.to,
         content: input.message,
+        work: input.work,
         thread_id: input.thread_id,
       });
     }
@@ -2082,6 +2111,7 @@ async function dispatch(tool: string, raw: unknown): Promise<unknown> {
     }
     case "list_decisions": {
       const input = ListDecisionsInput.parse(raw);
+      if (input.exact_scope || input.source_message_id !== undefined) return listDecisions(input);
       return listDecisions({
         ...input,
         project: input.project ?? (SESSION_SCOPE.project ?? undefined),

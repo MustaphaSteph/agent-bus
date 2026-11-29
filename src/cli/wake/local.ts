@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { wakeInbox, wakeReply, wakeAck, whois } from "../../bus.js";
+import { wakeInbox, wakeReply, wakeAck, wakeBinding, whois } from "../../bus.js";
 import { BusError } from "../../util/errors.js";
 import { DeliveryError } from "../delivery.js";
 
@@ -10,8 +10,10 @@ export async function callLocalWake(tool: string, input: unknown, signal: AbortS
   signal.throwIfAborted();
   try {
     if (tool === "directory") return whois();
+    if (tool === "binding") return wakeBinding(z.object({ agent: z.string() }).parse(input).agent);
     if (tool === "inbox") return await wakeInbox(z.object({ agent: z.string(), project: z.string().optional(), team: z.string().optional(),
-      since_id: z.number().int().nonnegative().optional(), wait_s: z.number().nonnegative().optional() }).parse(input), signal);
+      since_id: z.number().int().nonnegative().optional(), wait_s: z.number().nonnegative().optional(),
+      binding_generation: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional() }).parse(input), signal);
     if (tool === "reply") {
       const args = z.object({ from: z.string(), message_id: z.number().int().positive(), claim_token: z.string(), message: z.string() }).parse(input);
       return wakeReply({ ...args, agent: args.from });

@@ -1,0 +1,233 @@
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { z } from "zod";
+import * as bus from "../bus.js";
+import { knowledgePlanRef, planScopeSchema, type PlanScope } from "../core/plan-change.js";
+import { BusError } from "../util/errors.js";
+
+const id = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+const reason = z.string().min(1).max(1000).refine(s => !!s.trim() && !s.includes("\0"));
+const receipt = z.string().min(1).max(16000);
+const sourceInput = planScopeSchema.extend({ key: z.string().min(1).max(128), expected_knowledge_version: id,
+  expected_approval_id: id.or(z.literal(0)) }).strict();
+const effectsInput = planScopeSchema.extend({ task_id: id, expected_approval_id: id }).strict();
+const approveInput = sourceInput.extend({ action: z.literal("approve"), inspection: receipt, confirmed_source_reviewed: z.literal(true),
+  task_ids: z.array(id).max(25).refine(ids => new Set(ids).size === ids.length), reason }).strict();
+const reconcileInput = effectsInput.extend({ action: z.literal("reconcile"), inspection: receipt,
+  confirmed_effects_reviewed: z.literal(true), reason }).strict();
+const previewInput = z.discriminatedUnion("action", [approveInput, reconcileInput]);
+type PreviewInput = z.infer<typeof previewInput>;
+function fail(message: string): never { throw new BusError("INVALID_INPUT", message); }
+const signingKey = randomBytes(32);
+const receiptKey = (serverToken: string) => createHmac("sha256", signingKey).update(serverToken).digest();
+const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const scopeOf = (s: PlanScope): PlanScope => ({ project: s.project, team: s.team, repo_id: s.repo_id });
+
+// Receipts bind inspection and preview, not authenticated human identity or execution permission.
+function seal(secret: string, kind: string, value: unknown): string {
+  const data = Buffer.from(JSON.stringify({ kind, value, expires: Date.now() + 15 * 60_000 })).toString("base64url");
+  return data + "." + createHmac("sha256", receiptKey(secret)).update(data).digest("hex");
+}
+function unseal(secret: string, token: string, kind: string): unknown {
+  const [data, signature, extra] = token.split(".");
+  if (!data || !signature || extra || !/^[a-f0-9]{64}$/.test(signature)) fail("Invalid review receipt. Inspect again.");
+  const expected = createHmac("sha256", receiptKey(secret)).update(data).digest();
+  if (!timingSafeEqual(expected, Buffer.from(signature, "hex"))) fail("Invalid review receipt. Inspect again.");
+  const parsed = z.object({ kind: z.literal(kind), value: z.unknown(), expires: z.number() }).strict().parse(JSON.parse(Buffer.from(data, "base64url").toString()));
+  if (parsed.expires < Date.now()) fail("Review expired. Inspect again.");
+  return parsed.value;
+}
+function requireReceipt(secret: string, token: string, kind: string, value: unknown) {
+  if (unseal(secret, token, kind) !== digest(value)) fail("PLAN_APPROVAL_STALE: inspected data changed. Reload and inspect again.");
+}
+function head(s: PlanScope, expected?: number) {
+  const current = bus.getApprovedPlan(scopeOf(s));
+  if (expected !== undefined && (current.current?.id ?? 0) !== expected)
+    fail("PLAN_APPROVAL_STALE: approval head changed. Reload and inspect again.");
+  return current;
+}
+function source(s: z.infer<typeof sourceInput>) {
+  const current = head(s, s.expected_approval_id);
+  const record = bus.getKnowledge({ project: s.project, team: s.team ?? undefined, repo_id: s.repo_id ?? undefined,
+    key: s.key, version: s.expected_knowledge_version });
+  const latest = bus.getKnowledge({ project: s.project, team: s.team ?? undefined, repo_id: s.repo_id ?? undefined, key: s.key });
+  if (!record || latest?.id !== record.id) fail("PLAN_APPROVAL_STALE: inspect the current full knowledge revision.");
+  knowledgePlanRef(record);
+  return { scope: scopeOf(s), current, source: record };
+}
+function taskInScope(s: PlanScope, taskId: number) {
+  const task = bus.getTask(taskId);
+  if (task.project !== s.project || task.team !== s.team) fail("PLAN_SCOPE_MISMATCH: task moved. Inspect its current scope separately.");
+  return task;
+}
+function effects(s: z.infer<typeof effectsInput>) {
+  const current = head(s, s.expected_approval_id);
+  if (!current.current?.approval.affected_task_ids.includes(s.task_id)) fail("Task is not declared in this approval.");
+  const task = taskInScope(s, s.task_id);
+  const taskScope = { project: s.project, team: s.team ?? undefined, area: task.area ?? undefined, task_id: task.id };
+  const attempts: ReturnType<typeof bus.listWorkAttempts>["attempts"] = [];
+  const work_events: ReturnType<typeof bus.listWorkAttempts>["work_events"] = [];
+  let before_id: number | undefined, before_event_id: number | undefined;
+  let moreAttempts = true, moreEvents = true, pages = 0;
+  while (moreAttempts || moreEvents) {
+    if (++pages > 50) fail("Effects history exceeds this review limit. Inspect through the CLI; no UI reconciliation is available.");
+    const page = bus.listWorkAttempts({ ...taskScope, before_id, before_event_id, limit: 20 });
+    if (moreAttempts) attempts.push(...page.attempts);
+    if (moreEvents) work_events.push(...page.work_events);
+    moreAttempts = moreAttempts && page.next_before_id !== null;
+    moreEvents = moreEvents && page.next_before_event_id !== null;
+    before_id = page.next_before_id ?? undefined;
+    before_event_id = page.next_before_event_id ?? undefined;
+  }
+  return { scope: scopeOf(s), current, task, attempts, work_events };
+}
+function prepare(input: PreviewInput, secret: string) {
+  if (input.action === "approve") {
+    const inspected = source(input);
+    requireReceipt(secret, input.inspection, "source", inspected);
+    const previous = inspected.current.current?.approval;
+    if (previous?.affected_task_ids.some(id => !input.task_ids.includes(id))) fail("Include every previously declared task in the successor.");
+    if (previous?.plan.revision_id === inspected.source.id) fail("This revision is already approved. Inspect a successor revision.");
+    const tasks = input.task_ids.map(id => {
+      const task = taskInScope(input, id);
+      const timeline = bus.listWorkAttempts({ project: input.project, team: input.team ?? undefined, area: task.area ?? undefined, task_id: id });
+      const bound = timeline.approved_plan;
+      if (bound && ("unavailable" in bound || bound.plan.repo_id !== input.repo_id)) fail("Task belongs to another approved-plan scope.");
+      return { id: task.id, title: task.title, project: task.project, team: task.team, area: task.area,
+        state: task.state, claimed_by: task.claimed_by, updated_at: task.updated_at };
+    });
+    return { action: input.action, scope: scopeOf(input), previous: inspected.current.current,
+      next: knowledgePlanRef(inspected.source), tasks, reason: input.reason,
+      effect: "Gate every declared task, interrupt running attempts, clear prior review verdicts and queue fresh revalidation. No process is stopped; no effects are rolled back." };
+  }
+  const inspected = effects(input);
+  requireReceipt(secret, input.inspection, "effects", inspected);
+  const gates = z.array(z.object({ task_id: id, needs_reconciliation: z.union([z.literal(0), z.literal(1)]) }).passthrough()).parse(inspected.current.tasks);
+  if (!gates.some(gate => gate.task_id === input.task_id && gate.needs_reconciliation === 1)) fail("This task's plan change is already reconciled. Read the current approval.");
+  if (inspected.attempts.some(a => ["running", "needs_reconciliation"].includes(a.state)))
+    throw new BusError("ATTEMPT_UNCERTAIN", "Inspect and reconcile unresolved attempts separately, then inspect effects again.");
+  return { action: input.action, ...inspected, reason: input.reason,
+    effect: "Clear only this task's plan-change gate. This is not task completion, rollback, or approval of prior effects." };
+}
+
+export function approvedPlansRead(url: URL, secret: string) {
+  const raw: Record<string, unknown> = Object.create(null);
+  for (const [key, value] of url.searchParams) {
+    if (Object.hasOwn(raw, key) || !value) fail("Duplicate or empty plan field.");
+    raw[key] = ["task_id", "expected_knowledge_version", "expected_approval_id"].includes(key)
+      ? /^(0|[1-9][0-9]*)$/.test(value) ? Number(value) : NaN : value;
+  }
+  raw.team ??= null; raw.repo_id ??= null;
+  const operation = url.pathname.split("/").at(-1);
+  if (operation === "current") {
+    const scope = planScopeSchema.parse(raw), result = head(scope);
+    const plan = result.current?.approval.plan;
+    const approved_source = plan ? bus.getKnowledge({ project: plan.project, team: plan.team ?? undefined,
+      repo_id: plan.repo_id ?? undefined, key: plan.key, version: plan.version }) : null;
+    return { scope, ...result, approved_source, write_token: secret };
+  }
+  const data = operation === "source" ? source(sourceInput.parse(raw)) : effects(effectsInput.parse(raw));
+  return { ...data, inspection: seal(secret, operation!, digest(data)) };
+}
+export function approvedPlansWrite(operation: string, raw: unknown, secret: string) {
+  if (operation === "preview") {
+    const input = previewInput.parse(raw), preview = prepare(input, secret);
+    return { preview, confirmation: seal(secret, "preview", { input, fingerprint: digest(preview) }) };
+  }
+  const request = z.object({ confirmation: receipt, confirmed: z.literal(true) }).strict().parse(raw);
+  const saved = z.object({ input: previewInput, fingerprint: z.string() }).strict().parse(unseal(secret, request.confirmation, "preview"));
+  const preview = prepare(saved.input, secret);
+  if (digest(preview) !== saved.fingerprint) fail("PLAN_APPROVAL_STALE: preview changed. Inspect again.");
+  const { action, inspection: _inspection, ...input } = saved.input;
+  if (action === "approve") {
+    const { confirmed_source_reviewed: _reviewed, ...approval } = approveInput.omit({ action: true, inspection: true }).parse(input);
+    return bus.approvePlanAsLocalOperator(approval);
+  }
+  return bus.reconcilePlanTaskAsLocalOperator(input);
+}
+
+export const approvedPlansHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Approved plans | Agent Bus</title>
+<link rel="stylesheet" href="/approved-plans.css"><script src="/approved-plans.js" defer></script></head>
+<body><header><a href="/">Agent Bus</a><h1>Approved plans</h1><span>Local operator</span></header><main>
+<form id="scope"><div class="fields"><label>Project<input name="project" required maxlength="128"></label>
+<label>Team (empty means none)<input name="team" maxlength="128"></label><label>Repository (empty means none)<input name="repo_id" maxlength="128"></label></div>
+<button>Read current approval</button></form><p id="status" role="status" aria-live="polite"></p><p id="error" role="alert"></p>
+<div id="workspace" hidden><section><h2>Current approval</h2><div id="current"></div></section>
+<section><h2>Approve a revision</h2><form id="sourceForm"><div class="fields"><label>Plan knowledge key<input name="key" required maxlength="128"></label>
+<label>Expected knowledge version<input name="expected_knowledge_version" required type="number" min="1" step="1"></label>
+<label>Expected approval head ID<input name="expected_approval_id" required type="number" min="0" step="1"></label></div><button>Inspect full revision</button></form>
+<div id="source"></div><form id="approvalForm" hidden><label>Declared task IDs (comma-separated, or none)<input name="task_ids" required maxlength="500"></label>
+<label>Approval reason<textarea name="reason" required maxlength="1000"></textarea></label>
+<label class="check"><input name="reviewed" type="checkbox" required>I inspected the full exact revision and declare these affected tasks.</label><button>Preview approval</button></form></section>
+<section><h2>Task effects and reconciliation</h2><form id="effectsForm"><div class="fields"><label>Task ID<input name="task_id" required type="number" min="1" step="1"></label>
+<label>Expected approval head ID<input name="expected_approval_id" required type="number" min="1" step="1"></label></div><button>Inspect prior effects</button></form><div id="effects"></div>
+<form id="reconcileForm" hidden><label>Effects inspection and reconciliation reason<textarea name="reason" required maxlength="1000"></textarea></label>
+<label class="check"><input name="reviewed" type="checkbox" required>I inspected prior effects and separately reconciled uncertain attempts.</label><button>Preview reconciliation</button></form></section>
+<section id="previewSection" hidden><h2>Change preview</h2><div id="preview"></div><form id="confirmForm"><label class="check"><input name="confirmed" type="checkbox" required>I confirm this exact change.</label><button id="confirm">Confirm change</button><button type="button" id="cancel">Cancel preview</button></form></section></div>
+</main></body></html>`;
+
+export const approvedPlansCss = `:root{color-scheme:dark;font-family:system-ui,sans-serif;color:#e5e7eb;background:#111315;font-size:14px;letter-spacing:0}
+*{box-sizing:border-box}body{margin:0}header{display:flex;align-items:center;gap:24px;padding:16px 24px;border-bottom:1px solid #3b4045;flex-wrap:wrap}header span{color:#a9b2bc}
+a{color:#69dac0}h1{font-size:20px;margin:0}h2{font-size:17px;margin:0 0 16px}h3{font-size:15px}main{max-width:1120px;margin:auto;padding:24px}
+section{padding:24px 0;border-top:1px solid #3b4045}.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px}
+label{display:block;margin:0 0 14px;overflow-wrap:anywhere}input,textarea,button{font:inherit;color:inherit;background:#202427;border:1px solid #69737d;border-radius:4px}
+input,textarea{display:block;width:100%;min-width:0;margin-top:6px;padding:10px}textarea{min-height:90px;resize:vertical}button{padding:10px 14px;min-height:42px;cursor:pointer;max-width:100%;white-space:normal;margin:0 8px 8px 0}
+button:hover{border-color:#69dac0}button:disabled{opacity:.5;cursor:wait}:focus-visible{outline:2px solid #69dac0;outline-offset:3px}.check{display:flex;align-items:flex-start;gap:10px}.check input{width:18px;height:18px;flex:none;margin:1px 0}
+p,pre,dd{overflow-wrap:anywhere}pre{white-space:pre-wrap;font:13px/1.6 ui-monospace,monospace;max-width:100%;margin:12px 0}dl{display:grid;grid-template-columns:minmax(100px,180px) minmax(0,1fr);gap:8px}dt{color:#a9b2bc}dd{margin:0}
+details{border-left:2px solid #69737d;padding:8px 12px;margin:12px 0}summary{cursor:pointer;padding:4px}#error{color:#ffaba9}#status{color:#69dac0}.warning{color:#e8c778}.source-body{line-height:1.65;font-family:inherit;max-height:480px;overflow:auto;padding:12px;border:1px solid #69737d;border-radius:4px}
+[hidden]{display:none!important}@media(max-width:480px){header{padding:14px 16px;gap:12px}main{padding:16px}.fields{grid-template-columns:minmax(0,1fr)}dl{grid-template-columns:minmax(0,1fr)}dd{margin-bottom:8px}button{width:100%;margin-right:0}}`;
+
+export const approvedPlansJs = String.raw`(() => {
+  'use strict';
+  const $=id=>document.getElementById(id), field=(form,name)=>$(form).elements.namedItem(name);
+  let generation=0, scope=null, token=null, sourceRead=null, effectsRead=null, confirmation=null, busy=false;
+  const text=(tag,value,cls)=>{const el=document.createElement(tag);el.textContent=value;if(cls)el.className=cls;return el;};
+  const json=(root,title,value)=>{const details=document.createElement('details');details.append(text('summary',title),text('pre',JSON.stringify(value,null,2)));root.append(details);};
+  function clearPreview(){confirmation=null;$('previewSection').hidden=true;$('preview').replaceChildren();$('confirmForm').reset();}
+  function clearReview(){sourceRead=effectsRead=null;clearPreview();for(const id of ['source','effects'])$(id).replaceChildren();for(const id of ['approvalForm','reconcileForm']){$(id).reset();$(id).hidden=true;}}
+  function invalidate(){generation++;scope=token=null;busy=false;clearReview();$('workspace').hidden=true;$('current').replaceChildren();$('status').textContent='';$('error').textContent='';document.querySelectorAll('button').forEach(b=>b.disabled=false);}
+  function params(input){const p=new URLSearchParams();for(const [k,v] of Object.entries(input))if(v!==null)p.set(k,String(v));return p;}
+  const sameScope=s=>s&&scope&&['project','team','repo_id'].every(k=>s[k]===scope[k]);
+  function positive(form,name,zero=false){const value=field(form,name).value;if(!/^(0|[1-9][0-9]*)$/.test(value)||!Number.isSafeInteger(Number(value))||Number(value)<(zero?0:1))throw Error('Expected a safe decimal integer.');return Number(value);}
+  async function request(path,input,write=false){const response=await fetch('/api/approved-plans/'+path+(write?'':'?'+params(input)),{method:write?'POST':'GET',headers:write?{'content-type':'application/json','x-agent-bus-ui':token}:{'x-agent-bus-ui':'read'},...(write?{body:JSON.stringify(input)}:{})});const data=await response.json();if(!response.ok||data.error)throw Error(data.error?.message||'Request failed.');return data;}
+  async function run(work){if(busy)return;busy=true;const seq=++generation;const valid=()=>seq===generation;document.querySelectorAll('button').forEach(b=>b.disabled=true);$('error').textContent='';$('status').textContent='Loading...';try{await work(valid);if(valid()&&$('status').textContent==='Loading...')$('status').textContent='';}catch(e){if(valid()){clearPreview();$('error').textContent=e.message||'Request failed.';$('status').textContent='';$('error').scrollIntoView({block:'center'});}}finally{if(valid()){busy=false;document.querySelectorAll('button').forEach(b=>b.disabled=false);}}}
+  function showSource(root,record){const body=text('pre',record.content,'source-body');body.tabIndex=0;body.setAttribute('aria-label','Full exact source content');root.append(text('h3',record.title),text('p',record.key+' / v'+record.version+' / revision #'+record.id+' / '+record.status),text('p',record.summary),body);json(root,'Full revision record and provenance',record);}
+  function metadata(root,rows){const list=document.createElement('dl');for(const [name,value] of rows)list.append(text('dt',name),text('dd',value));root.append(list);}
+  const planLabel=p=>p?p.key+' / v'+p.version+' / revision #'+p.revision_id:'None';
+  function showPreview(p){const root=$('preview');root.replaceChildren();metadata(root,[['Project',p.scope.project],['Team',p.scope.team??'None'],['Repository',p.scope.repo_id??'None']]);
+    if(p.action==='approve'){metadata(root,[['Expected approval head',p.previous?.id??0],['Previous plan',planLabel(p.previous?.approval.plan)],['Proposed plan',planLabel(p.next)],['Reason',p.reason]]);root.append(text('h3','Declared tasks'));
+      for(const task of p.tasks)root.append(text('p','#'+task.id+' / '+task.title+' / '+task.state+' / owner: '+(task.claimed_by||'Unassigned')));if(!p.tasks.length)root.append(text('p','None explicitly declared.'));
+    }else metadata(root,[['Approval head',p.current.current.id],['Approved plan',planLabel(p.current.current.approval.plan)],['Task','#'+p.task.id+' / '+p.task.title],['Reason',p.reason]]);
+    root.append(text('p',p.effect,'warning'));json(root,'Exact preview record',p);
+  }
+  function showCurrent(data){if(!sameScope(data.scope)||typeof data.write_token!=='string'||!/^[a-f0-9]{64}$/.test(data.write_token)||!Array.isArray(data.tasks))throw Error('Invalid scoped approval response.');token=data.write_token;const root=$('current');root.replaceChildren();
+    if(!data.current)root.append(text('p','No approval in this exact scope. Expected approval head: 0.'));
+    else{const c=data.current,p=c.approval.plan;if(!sameScope(p))throw Error('Approval scope mismatch.');root.append(text('p','Approval #'+c.id+' / '+p.key+' v'+p.version+' / revision #'+p.revision_id),text('p',c.reason));json(root,'Exact approval and operator provenance',c);
+      for(const gate of data.tasks){const row=text('p','Task #'+gate.task_id+' / '+(gate.needs_reconciliation?'Reconciliation required':'Reconciled')+(gate.reason?' / '+gate.reason:''));root.append(row);const button=text('button','Inspect effects for task #'+gate.task_id);button.type='button';button.onclick=()=>{field('effectsForm','task_id').value=gate.task_id;field('effectsForm','expected_approval_id').value=c.id;$('effectsForm').requestSubmit();};root.append(button);}
+      if(data.approved_source){const details=document.createElement('details');details.append(text('summary','Approved full source revision'));showSource(details,data.approved_source);root.append(details);}}
+    root.append(text('p','Declared tasks only. Messages and active knowledge are not human approval. Local operator attribution is reported, not authenticated identity.','warning'));
+    field('sourceForm','expected_approval_id').value=data.current?.id??0;field('effectsForm','expected_approval_id').value=data.current?.id??'';
+  }
+  $('scope').addEventListener('input',invalidate);
+  $('scope').onsubmit=e=>{e.preventDefault();invalidate();scope={project:field('scope','project').value,team:field('scope','team').value||null,repo_id:field('scope','repo_id').value||null};const selected={...scope};history.replaceState(null,'','/approved-plans?'+params(selected));run(async valid=>{const data=await request('current',selected);if(!valid())return;showCurrent(data);$('workspace').hidden=false;});};
+  $('sourceForm').addEventListener('input',()=>{generation++;busy=false;sourceRead=null;clearPreview();$('source').replaceChildren();$('approvalForm').hidden=true;document.querySelectorAll('button').forEach(b=>b.disabled=false);});
+  $('effectsForm').addEventListener('input',()=>{generation++;busy=false;effectsRead=null;clearPreview();$('effects').replaceChildren();$('reconcileForm').hidden=true;document.querySelectorAll('button').forEach(b=>b.disabled=false);});
+  $('sourceForm').onsubmit=e=>{e.preventDefault();clearPreview();sourceRead=null;$('approvalForm').hidden=true;$('source').replaceChildren();run(async valid=>{const input={...scope,key:field('sourceForm','key').value,expected_knowledge_version:positive('sourceForm','expected_knowledge_version'),expected_approval_id:positive('sourceForm','expected_approval_id',true)};const data=await request('source',input);if(!valid())return;if(!sameScope(data.scope)||!sameScope(data.source)||data.source.key!==input.key||data.source.version!==input.expected_knowledge_version||(data.current.current?.id??0)!==input.expected_approval_id||typeof data.inspection!=='string')throw Error('Invalid source inspection response.');showSource($('source'),data.source);sourceRead={input,inspection:data.inspection};$('approvalForm').reset();$('approvalForm').hidden=false;});};
+  $('effectsForm').onsubmit=e=>{e.preventDefault();clearPreview();effectsRead=null;$('effects').replaceChildren();$('reconcileForm').hidden=true;run(async valid=>{const input={...scope,task_id:positive('effectsForm','task_id'),expected_approval_id:positive('effectsForm','expected_approval_id')};const data=await request('effects',input);if(!valid())return;if(!sameScope(data.scope)||data.task.id!==input.task_id||data.task.project!==scope.project||data.task.team!==scope.team||data.current.current?.id!==input.expected_approval_id||typeof data.inspection!=='string')throw Error('Invalid effects inspection response.');
+    const root=$('effects');root.append(text('h3','Task #'+data.task.id+' / '+data.task.title),text('p','Inspect actual files, external effects and the owner reports separately. Approval does not stop a process or undo effects.','warning'));json(root,'Task snapshot',data.task);
+    root.append(text('h3','Prior attempts'));for(const a of data.attempts){root.append(text('p','Attempt #'+a.id+' / '+a.state+' / '+(a.summary||'No outcome reported')));json(root,'Attempt #'+a.id+' evidence',a);}if(!data.attempts.length)root.append(text('p','No attempts in the current task scope.'));
+    json(root,'Work events',data.work_events);
+    const unresolved=data.attempts.some(a=>['running','needs_reconciliation'].includes(a.state));
+    if(unresolved){root.append(text('p','Unresolved attempts block reconciliation. The task owner must inspect effects and reconcile those records separately, then inspect again.','warning'));return;}
+    if(!data.current.tasks.some(gate=>gate.task_id===input.task_id&&gate.needs_reconciliation===1)){root.append(text('p','This task\'s plan change is already reconciled.'));return;}
+    effectsRead={input,inspection:data.inspection};$('reconcileForm').reset();$('reconcileForm').hidden=false;});};
+  function preview(input){clearPreview();run(async valid=>{const data=await request('preview',input,true);if(!valid())return;if(!sameScope(data.preview?.scope)||data.preview.action!==input.action||typeof data.confirmation!=='string')throw Error('Invalid change preview.');confirmation=data.confirmation;showPreview(data.preview);$('confirmForm').reset();$('confirm').textContent=input.action==='approve'?'Approve exact revision':'Reconcile task';$('previewSection').hidden=false;$('previewSection').scrollIntoView({block:'start'});});}
+  $('approvalForm').onsubmit=e=>{e.preventDefault();if(!sourceRead||busy)return;try{const raw=field('approvalForm','task_ids').value.trim();let ids=[];if(raw!=='none'){if(!/^[1-9][0-9]*(\s*,\s*[1-9][0-9]*)*$/.test(raw))throw Error('Declare comma-separated positive task IDs, or none.');ids=raw.split(',').map(Number);if(ids.some(id=>!Number.isSafeInteger(id))||ids.length>25||new Set(ids).size!==ids.length)throw Error('Declare at most 25 distinct safe task IDs.');}preview({action:'approve',...sourceRead.input,inspection:sourceRead.inspection,task_ids:ids,reason:field('approvalForm','reason').value,confirmed_source_reviewed:field('approvalForm','reviewed').checked});}catch(err){$('error').textContent=err.message;}};
+  $('reconcileForm').onsubmit=e=>{e.preventDefault();if(!effectsRead||busy)return;preview({action:'reconcile',...effectsRead.input,inspection:effectsRead.inspection,reason:field('reconcileForm','reason').value,confirmed_effects_reviewed:field('reconcileForm','reviewed').checked});};
+  for(const id of ['approvalForm','reconcileForm'])$(id).addEventListener('input',()=>{clearPreview();if(busy){generation++;busy=false;document.querySelectorAll('button').forEach(b=>b.disabled=false);}});
+  $('cancel').onclick=clearPreview;
+  $('confirmForm').onsubmit=e=>{e.preventDefault();if(!confirmation||busy)return;const saved=confirmation;run(async valid=>{await request('confirm',{confirmation:saved,confirmed:field('confirmForm','confirmed').checked},true);if(!valid())return;clearReview();$('status').textContent='Change recorded. Read current approval to inspect the latest state.';const data=await request('current',scope);if(valid())showCurrent(data);});};
+  addEventListener('popstate',invalidate);addEventListener('hashchange',invalidate);addEventListener('pagehide',invalidate);
+  const initial=new URLSearchParams(location.search);for(const key of ['project','team','repo_id'])field('scope',key).value=initial.get(key)||'';
+  if(field('scope','project').value)$('scope').requestSubmit();
+})();`;

@@ -57,6 +57,48 @@ try {
     assert.equal(replay.wake_handled, true);
     bus.wakeAck({ agent: "receiver", message_id: msg.id, claim_token: replay.claim_token });
   });
+  await test("wake context identifies only an unambiguous participant task and bounds its blocker pointers", async () => {
+    const scope = { project: "wake-context", area: "ui", team: "core" };
+    for (const name of ["wake-owner","wake-holder","wake-observer"]) bus.register({ name, ...scope, ...(name==="wake-holder"?{session_id:"wake-private-session"}:{}) });
+    const task = bus.createTask({ requested_by:"wake-owner", title:"Review changes", description:"PRIVATE_LONG_BODY".repeat(2000) });
+    bus.claimTask({ agent:"wake-holder", task_id:task.id });
+    const started=bus.changeWorkAttempt({...scope,task_id:task.id,agent:"wake-holder",session_id:"wake-private-session",action:"start"});
+    assert(started.attempt && started.lease_token);
+    for (let i = 0; i < 4; ++i) bus.openQuestion({ ...scope, by_agent:"wake-owner", key:"block-"+i, question:"Private question "+i,
+      blocking_task_ids:[task.id], decision_maker:"Owner" });
+    const next = async (from:string, to:string, thread_id:string) => {
+      // Real dependency notices are already queued; select our probe by priority, not by acknowledging the notices.
+      const msg = bus.send({ from, to, thread_id, content:"Discuss", priority:"urgent" });
+      const delivery = (await poll(to)).messages[0]!;
+      assert.equal(delivery.id, msg.id); assert.equal(row(msg.id).status, "pending");
+      return delivery.wake_context;
+    };
+    const packet = await next("wake-owner", "wake-holder", task.thread_id);
+    assert.equal(packet.status, "task");
+    if (packet.status !== "task") throw new Error("Task missing");
+    assert.deepEqual(packet.scope,scope); assert.equal(packet.authority,"context_only");
+    assert.deepEqual(packet.execution,{latest_attempt_id:started.attempt.id,state:"running",has_queued_work:false,transfer_check_required:false});
+    assert(!JSON.stringify(packet).includes(started.lease_token)); assert(!JSON.stringify(packet).includes("wake-private-session"));
+    getDb().prepare("UPDATE execution_attempts SET lease_until=0 WHERE id=?").run(started.attempt.id);
+    const expired=await next("wake-owner","wake-holder",task.thread_id);
+    assert(expired.status==="task"); assert.equal(expired.execution?.state,"needs_reconciliation");
+    assert.equal(packet.task.recipient_role,"holder"); assert.deepEqual(packet.task.lookup,{task_id:task.id});
+    assert.equal(packet.blocked_by_owner_question,true); assert.equal(packet.questions.length,3); assert.equal(packet.questions_omitted,true);
+    assert.equal(bus.getQuestion(packet.questions[0]!).question.state,"open");
+    assert.doesNotMatch(JSON.stringify(packet),/PRIVATE_LONG_BODY|Private question|claim_token/);
+    assert(JSON.stringify(packet).length <= 4096);
+    for (const [from,to,thread] of [["wake-observer","wake-holder",task.thread_id],["wake-owner","wake-observer",task.thread_id],
+      ["wake-owner","wake-holder","unrelated"]] as const) {
+      const result = await next(from,to,thread);
+      assert.equal(result.status,"no_linked_task"); assert(!("task" in result)); assert(!("execution" in result));
+    }
+    bus.register({name:"wake-holder",...scope,team:"changed",replace:true});
+    assert.equal((await next("wake-owner","wake-holder",task.thread_id)).status,"no_linked_task");
+    bus.register({name:"wake-holder",...scope,replace:true});
+    assert.equal((await next("wake-owner","wake-holder",task.thread_id)).status,"task");
+    bus.createTask({requested_by:"wake-owner",title:"Ambiguous",thread_id:task.thread_id});
+    assert.equal((await next("wake-owner","wake-holder",task.thread_id)).status,"no_linked_task");
+  });
   await test("ask becomes answered only after completion acknowledgement", async () => {
     const msg = bus.send({ from: "sender", to: "receiver", kind: "ask", content: "question" });
     const delivery = (await poll("receiver")).messages[0]!;
@@ -85,9 +127,13 @@ try {
     await bus.wakeInbox({ agent: "receiver", wait_s: 0.03 }, signal()); assert.equal(agent().listening_until, null);
   });
   await test("shared runner retries SQLite lock, replies before ack, saves cursor after ack", async () => {
-    const msg = bus.send({ from: "sender", to: "codex-local", content: "test" });
+    const task = bus.createTask({ requested_by: "sender", title: "Codex fixture task", description: "PRIVATE_LONG_BODY" });
+    bus.claimTask({ agent: "codex-local", task_id: task.id });
+    const msg = bus.send({ from: "sender", to: "codex-local", content: "test", thread_id: task.thread_id,
+      work: { intent: "request", action_required: true, summary: "Inspect fixture", requested_action: "Read the task",
+        evidence: [{kind:"artifact", label:"Private evidence", ref:"https://example.invalid/PRIVATE_EVIDENCE"}] } });
     const host = new CodexWake({ thread: "test-thread", cwd: dir, sandbox: "read-only", executable: process.execPath,
-      args: [new URL("./fixtures/codex-wake.mjs", import.meta.url).pathname, "success"] });
+      args: [new URL("./fixtures/codex-wake.mjs", import.meta.url).pathname, "expect-context"] });
     const controller = new AbortController(); let retries = 0; let calls = 0; let handled = 0; let ackCalls = 0;
     try {
       await host.start();
@@ -140,9 +186,13 @@ try {
   });
   await test("real local Claude stdio bridge receives two events; notification alone never acks", async () => {
     const events: number[] = [];
+    const packets = new Map<number,string>();
+    const task = bus.createTask({ requested_by: "sender", title: "Claude fixture task", description: "PRIVATE_LONG_BODY" });
+    bus.claimTask({ agent: "claude-local", task_id: task.id });
     const client = new Client({ name: "wake-test", version: "1" });
     client.setNotificationHandler(z.object({ method: z.literal("notifications/claude/channel"), params: z.object({ content: z.string() }) }), async notice => {
-      events.push((JSON.parse(notice.params.content) as { message_id: number }).message_id);
+      const id = (JSON.parse(notice.params.content) as { message_id: number }).message_id;
+      packets.set(id,notice.params.content); events.push(id);
     });
     const transport = new StdioClientTransport({ command: process.execPath,
       args: [resolve("dist/cli/index.js"), "claude-channel", "--agent", "claude-local"],
@@ -151,8 +201,15 @@ try {
     try {
       await client.connect(transport);
       for (let i = 0; i < 2; i++) {
-        const msg = bus.send({ from: "sender", to: "claude-local", content: `cycle ${i}` });
+        const msg = bus.send({ from: "sender", to: "claude-local", content: `cycle ${i}`, ...(i === 0 ? { thread_id: task.thread_id,
+          work: {intent:"info" as const, action_required:false, summary:"Review finished",
+            evidence:[{kind:"commit" as const,label:"PRIVATE_EVIDENCE",ref:"0123456789"}]} } : {}) });
         await until(() => events.includes(msg.id)); assert.equal(row(msg.id).status, "pending");
+        const packet = packets.get(msg.id)!;
+        assert.doesNotMatch(packet,/claim_token|claim_deadline|PRIVATE_LONG_BODY|PRIVATE_EVIDENCE/);
+        assert.equal(JSON.parse(packet).work_preview?.summary, i === 0 ? "Review finished" : undefined);
+        assert.equal(JSON.parse(packet).wake_context.status,i === 0 ? "task" : "no_linked_task");
+        if (i === 0) assert.match(packet,/Claude fixture task/);
         const bad = await client.callTool({ name: "channel_complete", arguments: { message_id: msg.id + 100, reply: "wrong" } });
         assert.equal(bad.isError, true); assert.equal(row(msg.id).status, "pending");
         const good = await client.callTool({ name: "channel_complete", arguments: { message_id: msg.id, reply: "Handled locally" } });
