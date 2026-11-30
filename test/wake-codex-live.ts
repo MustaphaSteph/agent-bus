@@ -14,6 +14,7 @@ const bus = await import("../src/bus.js");
 const { closeDb } = await import("../src/db.js");
 const { listenDeliveries } = await import("../src/cli/delivery.js");
 const { callLocalWake } = await import("../src/cli/wake/local.js");
+let thread: string | undefined;
 async function control(method: string, params: Record<string, unknown>): Promise<any> {
   const process = spawn("codex", ["app-server", "--listen", "stdio://"], { cwd, stdio: ["pipe", "pipe", "pipe"] });
   process.stderr.resume();
@@ -31,17 +32,17 @@ async function control(method: string, params: Record<string, unknown>): Promise
     process.stdin.write(JSON.stringify({ method: "initialized" }) + "\n");
     const result = await request(method, params);
     if (method === "thread/start") {
+      thread = result.thread.id; // Recorded before the seed turn so a failed turn still archives the test thread.
       // An empty thread has no durable rollout yet. Seed a harmless first turn
       // before stopping the original host and testing resume on our adapter.
       const done = new Promise<any>((resolve, reject) => { const timer = setTimeout(() => reject(new Error("Seed turn timeout")), 120000); finish = rpc => { clearTimeout(timer); resolve(rpc); }; });
       await request("turn/start", { threadId: result.thread.id, input: [{ type: "text", text: "Authorized isolated integration test. Do not read files or call tools. Reply exactly SEED_OK." }] });
-      const completed = await done; assert.equal(completed.params.turn.status, "completed");
+      const completed = await done; assert.equal(completed.params.turn.status, "completed", `Seed turn ${completed.params.turn.status}: ${completed.params.turn.error?.message ?? "no host message"}`);
       console.log("PASS real Codex test thread seeded and persisted");
     }
     return result;
   } finally { await new Promise<void>(resolve => { process.once("close", () => resolve()); process.kill("SIGKILL"); }); }
 }
-let thread: string | undefined;
 let host: CodexWake | undefined;
 try {
   const result = await control("thread/start", { cwd, sandbox: "read-only", approvalPolicy: "untrusted" });

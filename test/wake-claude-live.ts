@@ -36,7 +36,7 @@ try {
   await until(() => {
     const agent = getDb().prepare("SELECT listening_until FROM agents WHERE name = ?").get("claude-local") as { listening_until: number | null };
     return (agent.listening_until ?? 0) > Date.now();
-  }, 90000);
+  }, 600000); // A person has to read and accept the trust and channel screens first.
   for (const cycle of [1, 2]) {
     await delay(15000);
     const expected = `LOCAL_CLAUDE_WAKE_${cycle}_OK`;

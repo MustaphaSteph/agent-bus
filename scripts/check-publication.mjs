@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 
 const run = (...args) => execFileSync('git', args, { maxBuffer: 64 * 1024 * 1024 });
 const allowedRoots = new Set(['.github', '.githooks', 'docs', 'scripts', 'skills', 'src', 'test']);
-const allowedFiles = new Set(['.gitignore', 'LICENSE', 'README.md', 'AGENTS.md', 'CLAUDE.md', 'llms.txt', 'package.json', 'package-lock.json', 'tsconfig.json']);
+const allowedFiles = new Set(['.gitignore', 'LICENSE', 'README.md', 'AGENTS.md', 'CLAUDE.md', 'GEMINI.md', 'llms.txt', 'package.json', 'package-lock.json', 'tsconfig.json']);
 const forbiddenPath = /(?:cloud|wrangler|\.dev\.vars|(?:^|\/)\.env(?:\.|$)|\.pem$|\.key$)/i;
 const forbiddenText = /agent-bus-cloud|AGENT_BUS_CLOUD|cloud_workspace|workers\.dev|DurableObject|WORKSPACE_BUS|AUTH_PUBLIC_ORIGIN|OAUTH_KV|check:cloud|cloud claude-channel/;
 const textFile = /\.(?:ts|js|mjs|json|yaml|yml|toml|md|txt|html|css|sh|map)$/;
