@@ -287,6 +287,11 @@ function migrate(db: Database.Database): void {
       PRIMARY KEY (agent, request_id)
     );
     CREATE INDEX IF NOT EXISTS idx_inbox_requests_created ON inbox_requests(created_at);
+    -- Releases before per-message receipts re-lease by changing only the deadline. Their new
+    -- lease must not revive an earlier receipt, so drop the token such an update leaves behind.
+    CREATE TRIGGER IF NOT EXISTS message_claim_receipt_fence AFTER UPDATE OF claim_deadline ON messages
+      WHEN NEW.claim_deadline IS NOT OLD.claim_deadline AND OLD.claim_token IS NOT NULL AND NEW.claim_token IS OLD.claim_token
+      BEGIN UPDATE messages SET claim_token = NULL, claimed_at = NULL WHERE id = NEW.id; END;
   `);
 
   const agentCols = tableColumns(db, "agents");

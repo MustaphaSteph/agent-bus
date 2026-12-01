@@ -1854,10 +1854,10 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...TOOLS
   return { ...tool, description: describeWorkflow(tool.description, workflow) };
 }) }));
 
-server.setRequestHandler(CallToolRequestSchema, async (req) => {
+server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
   const { name, arguments: args } = req.params;
   try {
-    const result = await dispatch(name, args ?? {});
+    const result = await dispatch(name, args ?? {}, extra.signal);
     return {
       content: [{ type: "text", text: JSON.stringify(result, null, 2) }, ...resultGuidance(name, args, result)],
     };
@@ -1874,7 +1874,7 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
   }
 });
 
-async function dispatch(tool: string, raw: unknown): Promise<unknown> {
+async function dispatch(tool: string, raw: unknown, signal?: AbortSignal): Promise<unknown> {
   if (tool === "send" && raw && typeof raw === "object" && (Object.hasOwn(raw, "work_json") || Object.hasOwn(raw, "work_preview")))
     throw new Error("Supply structured reports in work; storage and preview fields are not send inputs.");
   if (["send_team", "send_channel", "ask", "ask_async", "ask_best", "ask_team", "reply", "reply_thread", "delegate", "delegate_team"].includes(tool)
@@ -1931,7 +1931,7 @@ async function dispatch(tool: string, raw: unknown): Promise<unknown> {
     case "ack":
       return ack(AckInput.parse(raw));
     case "ack_and_wait":
-      return ackAndWait(AckAndWaitInput.parse(raw));
+      return ackAndWait(AckAndWaitInput.parse(raw), signal);
     case "ask":
       return ask(AskInput.parse(raw));
     case "ask_async":

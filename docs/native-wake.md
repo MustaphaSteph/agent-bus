@@ -203,7 +203,7 @@ before storing a reply can still repeat side effects: this is at-least-once,
 not exactly-once execution. Legacy inbox consumers are not receipt-aware, so
 exclusive ownership of each bridge agent is required.
 
-Source builds additionally bind the listener and each native receipt to a
+The bridge also binds the listener and each native receipt to a
 registration generation. Session, project, team, area, pause or removal changes
 invalidate that generation, even if the values are later changed back. The old
 listener stops; it cannot reply, acknowledge, or follow the replacement session.

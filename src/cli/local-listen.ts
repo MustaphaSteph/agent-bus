@@ -12,7 +12,7 @@ export interface LocalListenerMessage { id: number }
 export interface LocalListenerOptions<M extends LocalListenerMessage> {
   receive: () => Promise<M[]>;
   /** Called after each message is printed; today's CLI acknowledges right after printing. */
-  deliver: (message: M) => void;
+  deliver: (message: M) => void | Promise<void>;
   signal?: AbortSignal;
   onError?: (error: unknown, retryInMs: number) => void;
   wait?: (ms: number, signal?: AbortSignal) => Promise<void>;
@@ -30,7 +30,12 @@ export async function runLocalListener<M extends LocalListenerMessage>(options: 
     try {
       const messages = await options.receive();
       failures = 0;
-      for (const message of messages) options.deliver(message);
+      // A failure on one message must not strand the rest of an already leased batch.
+      let failed: unknown;
+      for (const message of messages) {
+        try { await options.deliver(message); } catch (error) { failed ??= error; }
+      }
+      if (failed !== undefined) throw failed;
     } catch (error) {
       if (options.signal?.aborted) return;
       if (error instanceof BusError) throw error;

@@ -1055,7 +1055,8 @@ export async function wakeInbox(opts: Pick<InboxOptions, "agent" | "project" | "
           if (now() < deadline) markAgentListening(opts.agent, deadline);
           return { messages: [] };
         }
-        const token = randomUUID();
+        // One receipt per lease: the wake token is the message's own claim token.
+        const token = message.claim_token!;
         db.prepare(`INSERT INTO wake_receipts(message_id, token, binding_agent, binding_generation) VALUES (?, ?, ?, ?)
           ON CONFLICT(message_id) DO UPDATE SET token = excluded.token,
             binding_agent = excluded.binding_agent, binding_generation = excluded.binding_generation`)
@@ -1096,7 +1097,7 @@ function requireWakeReceipt(agent: string, id: number, token: string) {
   if (row.to_agent !== agent || !receipt || receipt.token !== token) throw new BusError("INVALID_INPUT", "Invalid wake receipt");
   if (receipt.binding_agent !== agent || receipt.binding_generation !== nativeWakeBinding(agent))
     throw new BusError("INVALID_INPUT", "Native wake receipt binding is stale; claim the delivery again");
-  if (row.status === "pending" && (row.claimed_by !== agent || (row.claim_deadline ?? 0) <= now())) throw new BusError("INVALID_INPUT", "Wake lease expired");
+  if (row.status === "pending" && (row.claim_token !== token || row.claimed_by !== agent || (row.claim_deadline ?? 0) <= now())) throw new BusError("INVALID_INPUT", "Wake lease expired");
   return { row, receipt };
 }
 
@@ -1548,13 +1549,16 @@ export interface AckAndWaitResult {
 }
 
 const INBOX_REQUEST_TTL_MS = 60 * 60 * 1000;
+// The newest ack_and_wait call per (agent, request_id) in this process owns the wait.
+const inboxWaiters = new Map<string, symbol>();
 
 /**
  * Acknowledge the previous message, then long-poll for the next one under a new lease.
  * New messages are never acknowledged here. Retrying with the same request_id while
  * its leases are live returns the same messages and receipts instead of claiming more.
+ * Aborting the signal stops the wait without claiming anything further.
  */
-export async function ackAndWait(opts: AckAndWaitOptions): Promise<AckAndWaitResult> {
+export async function ackAndWait(opts: AckAndWaitOptions, signal?: AbortSignal): Promise<AckAndWaitResult> {
   validateName(opts.agent);
   validateProject(opts.project);
   validateArea(opts.area);
@@ -1566,10 +1570,31 @@ export async function ackAndWait(opts: AckAndWaitOptions): Promise<AckAndWaitRes
   const limit = opts.limit ?? 1;
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 25) throw new BusError("INVALID_INPUT", "limit must be an integer from 1 to 25");
   if (opts.wait_s !== undefined && (!Number.isFinite(opts.wait_s) || opts.wait_s < 0)) throw new BusError("INVALID_INPUT", "Invalid wait_s");
-  const agent = requireAgent(opts.agent);
+  requireAgent(opts.agent);
   heartbeat(opts.agent);
   const db = getDb();
   db.prepare("DELETE FROM inbox_requests WHERE created_at < ?").run(now() - INBOX_REQUEST_TTL_MS);
+
+  // A record pins the exact receipts it issued and the filters it was issued under.
+  const filters = JSON.stringify([opts.project ?? null, opts.area ?? null, opts.team ?? null, opts.thread_id ?? null, limit]);
+  const readRecord = () => {
+    const row = db.prepare("SELECT message_ids, created_at FROM inbox_requests WHERE agent = ? AND request_id = ?")
+      .get(opts.agent, opts.request_id) as { message_ids: string; created_at: number } | undefined;
+    if (!row) return null;
+    let record: unknown;
+    try { record = JSON.parse(row.message_ids); } catch { return null; }
+    if (!record || typeof record !== "object" || !Array.isArray((record as { leases?: unknown }).leases)) return null;
+    const { leases, filters: recorded } = record as { leases: Array<{ id: number; token: string }>; filters: string };
+    if (recorded !== filters) throw new BusError("INVALID_INPUT", "request_id was already used with different filters or limit; use a new request_id");
+    return { leases, created_at: row.created_at };
+  };
+  // Only a lease this request was issued, still live under the same receipt, may be returned again.
+  const liveLeases = (leases: Array<{ id: number; token: string }>) => leases.flatMap(({ id, token }) => {
+    const row = db.prepare("SELECT * FROM messages WHERE id = ?").get(id) as MessageRow | undefined;
+    return row && row.status === "pending" && row.claimed_by === opts.agent && typeof token === "string" &&
+      row.claim_token === token && (row.claim_deadline ?? 0) >= now() ? [{ ...toMessage(row), claim_token: token }] : [];
+  });
+  const startedFrom = readRecord()?.created_at ?? null;
 
   let completed: AckAndWaitResult["completed"] = null;
   if (opts.ack) {
@@ -1577,42 +1602,48 @@ export async function ackAndWait(opts: AckAndWaitOptions): Promise<AckAndWaitRes
     completed = { message_id: done.id, acknowledged_at: done.delivered_at };
   }
 
-  const replay = () => {
-    const prior = db.prepare("SELECT message_ids FROM inbox_requests WHERE agent = ? AND request_id = ?")
-      .get(opts.agent, opts.request_id) as { message_ids: string } | undefined;
-    if (!prior) return null;
-    const ids = (JSON.parse(prior.message_ids) as unknown[]).filter((id): id is number => Number.isSafeInteger(id));
-    const live = ids.map((id) => db.prepare("SELECT * FROM messages WHERE id = ?").get(id) as MessageRow | undefined)
-      .filter((row): row is MessageRow => Boolean(row && row.status === "pending" && row.claimed_by === opts.agent &&
-        row.claim_token && (row.claim_deadline ?? 0) >= now()));
-    return live.length ? live.map((row) => ({ ...toMessage(row), claim_token: row.claim_token! })) : null;
-  };
-  const replayed = replay();
-  if (replayed) return { completed, messages: replayed, replayed: true, server_now: now() };
-  if (agent.paused) return { completed, messages: [], replayed: false, server_now: now() };
-
   const inboxOpts: InboxOptions = { agent: opts.agent, project: opts.project, area: opts.area, team: opts.team,
     thread_id: opts.thread_id, since_id: 0, limit, claim_s: opts.claim_s };
-  // Lease and record the request id atomically, so a retry can always find its leases.
-  const leaseAndRecord = () => db.transaction(() => {
+  type Step = { messages: Message[]; replayed: boolean; stop: boolean };
+  // Replay, lease and record under one write lock: overlapping calls with one
+  // request_id share a result, and an abandoned wait never claims for nobody.
+  const step = () => db.transaction((): Step => {
+    if (requireAgent(opts.agent).paused) return { messages: [], replayed: false, stop: true };
+    const record = readRecord();
+    if (record) {
+      const live = liveLeases(record.leases);
+      if (live.length) return { messages: live, replayed: true, stop: true };
+      // Another call with this request_id already took and finished its work.
+      if (record.created_at !== startedFrom) return { messages: [], replayed: true, stop: true };
+    }
+    // A newer call with this request_id replaced this one, so it must not claim for nobody.
+    if (inboxWaiters.get(waiterKey) !== call) return { messages: [], replayed: true, stop: true };
     const messages = readInbox(inboxOpts);
-    db.prepare(`INSERT INTO inbox_requests(agent, request_id, message_ids, created_at) VALUES (?, ?, ?, ?)
-      ON CONFLICT(agent, request_id) DO UPDATE SET message_ids = excluded.message_ids, created_at = excluded.created_at`)
-      .run(opts.agent, opts.request_id, JSON.stringify(messages.map((m) => m.id)), now());
-    return messages;
+    if (messages.length) db.prepare(`INSERT INTO inbox_requests(agent, request_id, message_ids, created_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT(agent, request_id) DO UPDATE SET message_ids = excluded.message_ids,
+        created_at = MAX(excluded.created_at, inbox_requests.created_at + 1)`)
+      .run(opts.agent, opts.request_id, JSON.stringify({ filters, leases: messages.map((m) => ({ id: m.id, token: m.claim_token })) }), now());
+    return { messages, replayed: false, stop: messages.length > 0 };
   }).immediate();
 
-  let messages = leaseAndRecord();
-  if (!messages.length && opts.wait_s) {
-    const deadline = now() + Math.min(opts.wait_s, MAX_INBOX_WAIT_S) * 1000;
-    markAgentListening(opts.agent, deadline);
-    while (!messages.length && now() < deadline) {
-      await sleep(POLL_INTERVAL_MS);
-      markAgentListening(opts.agent, deadline);
-      messages = leaseAndRecord();
+  signal?.throwIfAborted();
+  const waiterKey = JSON.stringify([opts.agent, opts.request_id]), call = Symbol("ack_and_wait");
+  inboxWaiters.set(waiterKey, call);
+  try {
+    let result = step();
+    if (!result.stop && opts.wait_s) {
+      const deadline = now() + Math.min(opts.wait_s, MAX_INBOX_WAIT_S) * 1000;
+      while (!result.stop && now() < deadline) {
+        markAgentListening(opts.agent, deadline);
+        await abortableDelay(Math.min(POLL_INTERVAL_MS, Math.max(1, deadline - now())), undefined, { signal });
+        signal?.throwIfAborted();
+        result = step();
+      }
     }
+    return { completed, messages: result.messages, replayed: result.replayed, server_now: now() };
+  } finally {
+    if (inboxWaiters.get(waiterKey) === call) inboxWaiters.delete(waiterKey);
   }
-  return { completed, messages, replayed: false, server_now: now() };
 }
 
 export interface InboxStatusOptions {

@@ -526,7 +526,8 @@ ack_and_wait({
 If a response is lost, call again with the same `request_id`. While its
 leases are live and unacknowledged you get the same messages and
 receipts back, and the repeated `ack` is a no-op. Once those leases
-expire, the same `request_id` claims fresh work. Request records are
+expire, the same `request_id` claims fresh work. Reusing it with different
+filters or `limit` is rejected. Request records are
 pruned after an hour.
 
 ```js

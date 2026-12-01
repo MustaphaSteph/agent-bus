@@ -8,7 +8,7 @@ import { join, resolve } from "node:path";
 const dir = mkdtempSync(join(tmpdir(), "agent-bus-receipts-"));
 process.env.AGENT_BUS_DIR = dir;
 
-const { ack, ackAndWait, inbox, inboxStatus, register, send, setPaused } = await import("../src/bus.js");
+const { ack, ackAndWait, inbox, inboxStatus, register, send, setPaused, wakeAck, wakeInbox, wakeReply } = await import("../src/bus.js");
 const { BusError } = await import("../src/util/errors.js");
 const { describeClaim, reconnectDelayMs, runLocalListener } = await import("../src/cli/local-listen.js");
 const { closeDb, getDb } = await import("../src/db.js");
@@ -119,6 +119,76 @@ try {
   assert.equal((getDb().prepare("SELECT COUNT(*) AS n FROM inbox_requests WHERE request_id = 'step-1'").get() as { n: number }).n, 0, "old request rows are pruned");
   pass("ack_and_wait wait_s, validation, paused agent and request pruning");
 
+  // 8b. Overlapping calls with one request_id share a result, and nothing is claimed for nobody.
+  getDb().exec("UPDATE messages SET status='delivered', claim_token=NULL, claim_deadline=NULL, claimed_by=NULL WHERE to_agent='worker'");
+  const overlapped = [ackAndWait({ agent: "worker", request_id: "overlap", claim_s: 60, wait_s: 5 }), ackAndWait({ agent: "worker", request_id: "overlap", claim_s: 60, wait_s: 5 })];
+  send({ from: "sender", to: "worker", content: "overlap-a" }); send({ from: "sender", to: "worker", content: "overlap-b" });
+  const shared = await Promise.all(overlapped);
+  assert.equal(shared[1]!.messages.length, 1, "the newest call gets the lease");
+  for (const m of shared[0]!.messages) assert.equal(m.claim_token, shared[1]!.messages[0]!.claim_token, "an older call never holds a different lease");
+  assert.equal(inboxStatus({ agent: "worker" }).claims.length, 1, "the second message stays available");
+  const third = await ackAndWait({ agent: "worker", request_id: "overlap", claim_s: 60 });
+  assert.equal(third.replayed, true); assert.equal(third.messages[0]!.claim_token, shared[1]!.messages[0]!.claim_token, "a later retry still finds it");
+  const zombie = ackAndWait({ agent: "worker", request_id: "zombie", claim_s: 60, wait_s: 3, thread_id: "t_zombie" });
+  send({ from: "sender", to: "worker", content: "zombie-a", thread_id: "t_zombie" });
+  const took = await ackAndWait({ agent: "worker", request_id: "zombie", claim_s: 60, thread_id: "t_zombie" });
+  ack({ agent: "worker", message_id: took.messages[0]!.id, claim_token: took.messages[0]!.claim_token });
+  send({ from: "sender", to: "worker", content: "zombie-b", thread_id: "t_zombie" });
+  assert.deepEqual((await zombie).messages, [], "an abandoned wait stops once its request was finished elsewhere");
+  const old = ackAndWait({ agent: "worker", request_id: "replaced", claim_s: 60, wait_s: 2, thread_id: "t_replaced" });
+  assert.deepEqual((await ackAndWait({ agent: "worker", request_id: "replaced", claim_s: 60, thread_id: "t_replaced" })).messages, []);
+  send({ from: "sender", to: "worker", content: "after-replaced", thread_id: "t_replaced" });
+  assert.deepEqual((await old).messages, [], "an older wait never claims after a retry returned empty");
+  assert.equal((await inbox({ agent: "worker", thread_id: "t_replaced", claim_s: 30 })).length, 1);
+  const abort = new AbortController();
+  const aborted = ackAndWait({ agent: "worker", request_id: "aborted", claim_s: 60, wait_s: 5, thread_id: "t_abort" }, abort.signal);
+  abort.abort(); await assert.rejects(aborted);
+  send({ from: "sender", to: "worker", content: "after-abort", thread_id: "t_abort" });
+  await sleep(1100);
+  assert.equal((await inbox({ agent: "worker", thread_id: "t_abort", claim_s: 30 })).length, 1, "a cancelled wait claims nothing");
+  const idleRows = getDb().prepare("SELECT COUNT(*) AS n FROM inbox_requests").get() as { n: number };
+  await ackAndWait({ agent: "other", request_id: "idle", claim_s: 30, wait_s: 1 });
+  assert.equal((getDb().prepare("SELECT COUNT(*) AS n FROM inbox_requests").get() as { n: number }).n, idleRows.n, "an empty wait records nothing");
+  pass("overlapping, abandoned and cancelled waits never strand or duplicate a lease");
+
+  // 8c. A retry only ever returns the leases it was issued.
+  send({ from: "sender", to: "worker", content: "foreign", thread_id: "t_foreign" });
+  const mine = await ackAndWait({ agent: "worker", request_id: "foreign", claim_s: 1, thread_id: "t_foreign" });
+  await sleep(1100);
+  const theirs = (await inbox({ agent: "worker", claim_s: 60, thread_id: "t_foreign" }))[0]!;
+  assert.equal(theirs.id, mine.messages[0]!.id);
+  const stale = await ackAndWait({ agent: "worker", request_id: "foreign", claim_s: 30, thread_id: "t_foreign" });
+  assert.deepEqual(stale.messages, [], "another lease's receipt is never replayed");
+  assert.equal(code(() => ack({ agent: "worker", message_id: theirs.id, claim_token: mine.messages[0]!.claim_token })), "CLAIM_RECEIPT_INVALID");
+  ack({ agent: "worker", message_id: theirs.id, claim_token: theirs.claim_token });
+  send({ from: "sender", to: "worker", content: "filters", thread_id: "t_filters" });
+  const filtered = await ackAndWait({ agent: "worker", request_id: "filters", claim_s: 60, thread_id: "t_filters" });
+  await assert.rejects(ackAndWait({ agent: "worker", request_id: "filters", claim_s: 60, thread_id: "t_other" }), /different filters/);
+  setPaused("worker", true);
+  assert.deepEqual((await ackAndWait({ agent: "worker", request_id: "filters", claim_s: 60, thread_id: "t_filters" })).messages, [], "a paused agent receives nothing, including replays");
+  setPaused("worker", false);
+  // A 0.43.0 process re-leases by changing only the deadline and holder.
+  getDb().prepare("UPDATE messages SET claim_deadline = ?, claimed_by = 'worker' WHERE id = ?").run(Date.now() + 90000, filtered.messages[0]!.id);
+  assert.equal(code(() => ack({ agent: "worker", message_id: filtered.messages[0]!.id, claim_token: filtered.messages[0]!.claim_token })), "CLAIM_RECEIPT_INVALID", "an older release's re-lease revokes the earlier receipt");
+  assert.deepEqual((await ackAndWait({ agent: "worker", request_id: "filters", claim_s: 60, thread_id: "t_filters" })).messages, []);
+  pass("replay is bound to issued receipts, filters, pause state and older-release re-leases");
+
+  // 8d. Native wake uses the message's own receipt, so an old wake receipt cannot finish a newer lease.
+  register({ name: "waker", project: "p", session_id: "wake-session" }); register({ name: "wake-sender", project: "p" });
+  send({ from: "wake-sender", to: "waker", content: "wake-one" });
+  const woken = (await wakeInbox({ agent: "waker", wait_s: 0 }, new AbortController().signal)).messages[0]!;
+  assert.equal((getDb().prepare("SELECT claim_token FROM messages WHERE id = ?").get(woken.id) as { claim_token: string }).claim_token, woken.claim_token);
+  getDb().prepare("UPDATE messages SET claim_deadline = 1, claim_token = 'lapsed' WHERE id = ?").run(woken.id);
+  const releasedTo = (await inbox({ agent: "waker", claim_s: 60 }))[0]!;
+  assert.equal(releasedTo.id, woken.id);
+  assert.throws(() => wakeReply({ agent: "waker", message_id: woken.id, claim_token: woken.claim_token!, message: "late" }), /lease expired/);
+  ack({ agent: "waker", message_id: woken.id, claim_token: releasedTo.claim_token });
+  send({ from: "wake-sender", to: "waker", content: "wake-two" });
+  const again = (await wakeInbox({ agent: "waker", wait_s: 0 }, new AbortController().signal)).messages[0]!;
+  wakeReply({ agent: "waker", message_id: again.id, claim_token: again.claim_token!, message: "done" });
+  assert.equal(wakeAck({ agent: "waker", message_id: again.id, claim_token: again.claim_token! }).status, "delivered");
+  pass("native wake and inbox share one receipt per lease");
+
   // 9. Listener backoff: transient errors retry with capped jitter; bus errors stop the loop.
   assert.equal(reconnectDelayMs(0, () => 1), 1000);
   assert.equal(reconnectDelayMs(3, () => 0), 4000);
@@ -140,8 +210,13 @@ try {
   });
   assert.deepEqual(waits, [1000, 2000]); assert.deepEqual(delivered, [7]);
   await assert.rejects(runLocalListener({ receive: async () => { throw new BusError("UNKNOWN_AGENT", "no such agent"); }, deliver: () => {}, wait: async () => {} }), /no such agent/);
+  const tried: number[] = []; const batchStop = new AbortController(); let once = false;
+  await runLocalListener({ receive: async () => { if (once) { batchStop.abort(); return []; } once = true; return [{ id: 1 }, { id: 2 }, { id: 3 }]; },
+    deliver: (m) => { tried.push(m.id); if (m.id === 1) throw new Error("database is locked"); }, wait: async () => {}, signal: batchStop.signal });
+  assert.deepEqual(tried, [1, 2, 3], "one failed message does not strand the rest of the batch");
   pass("listen: capped jittered backoff on transient errors, stops on bus errors");
 
+  getDb().exec("UPDATE messages SET status='delivered', claim_token=NULL, claim_deadline=NULL, claimed_by=NULL WHERE to_agent='worker'");
   // 10. The real MCP server exposes ack_and_wait and token-checked ack.
   closeDb();
   const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");

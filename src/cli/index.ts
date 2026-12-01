@@ -91,6 +91,7 @@ import { teamChat } from "./team-chat.js";
 import { tasks } from "./tasks.js";
 import { startUi } from "./ui.js";
 import { watch } from "./watch.js";
+import { BusError } from "../util/errors.js";
 import { describeClaim, runLocalListener } from "./local-listen.js";
 import { decisionSourceSchema } from "../core/decisions.js";
 import { messageWorkSchema, type MessageWorkPreview } from "../core/message-work.js";
@@ -603,7 +604,13 @@ program
       }),
       deliver: (message) => {
         console.log(formatMessage(message));
-        ack({ agent: opts.agent, message_id: message.id });
+        try {
+          // With its own receipt, a lapsed batch cannot acknowledge another listener's newer lease.
+          ack({ agent: opts.agent, message_id: message.id, claim_token: message.claim_token });
+        } catch (error) {
+          if (!(error instanceof BusError) || !["CLAIM_EXPIRED", "CLAIM_RECEIPT_INVALID"].includes(error.code)) throw error;
+          console.error(kleur.yellow(`message #${message.id} was not acknowledged: its claim lapsed and it may be delivered again`));
+        }
       },
       onError: (error, retryInMs) => console.error(kleur.yellow(
         `listener error: ${error instanceof Error ? error.message : String(error)}; retrying in ${Math.ceil(retryInMs / 1000)}s`)),

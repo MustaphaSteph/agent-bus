@@ -260,7 +260,7 @@ export const approvedPlansJs = String.raw`(() => {
       const title=text('strong',p.title||p.key),badge=planBadge(p);if(badge)title.append(text('span',badge[1],'badge '+badge[0]));
       button.append(title,text('span',p.key+' / version '+p.version+' / '+p.status+' / by '+p.by_agent,'meta'));if(p.summary)button.append(text('span',p.summary,'meta'));
       const item=document.createElement('li');item.append(button);list.append(item);});
-    $('plansNote').textContent=!plans.length?'No proposed or active plans in this exact scope.':plans.length+' plan'+(plans.length===1?'':'s')+'. Choose one to inspect.'+(truncated?' Only the newest plans are listed; enter a key for older ones.':'');
+    $('plansNote').textContent=!plans.length?(truncated?'No plans found among the newest entries. Enter a key to open an older one.':'No proposed or active plans in this exact scope.'):plans.length+' plan'+(plans.length===1?'':'s')+'. Choose one to inspect.'+(truncated?' Only the newest plans are listed; enter a key for older ones.':'');
   }
   function markPlan(){$('planList').querySelectorAll('[data-plan]').forEach(b=>{const p=plans[Number(b.dataset.plan)];b.setAttribute('aria-current',String(!!p&&sourceRead?.input.key===p.key&&sourceRead?.input.expected_knowledge_version===p.version));});}
   // Line diff (LCS) with unchanged runs collapsed; null when too large to compare here.
