@@ -72,6 +72,7 @@ import {
   writeScopeConfig,
 } from "../util/project.js";
 import { parseSince, printActivity, printCockpit, printNow } from "./coordination.js";
+import { registerCloudCommands } from "./cloud.js";
 import { registerLocalWakeCommands } from "./wake/commands.js";
 import { registerProjectContextCommands } from "./project-context.js";
 import { registerHistoryCommands } from "./history.js";
@@ -107,6 +108,7 @@ program
   .description("Local message bus for Claude Code, Codex and other MCP agents.")
   .version(packageVersion());
 
+registerCloudCommands(program);
 registerLocalWakeCommands(program);
 registerProjectContextCommands(program);
 registerHistoryCommands(program);

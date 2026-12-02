@@ -16,8 +16,9 @@ with `git config core.hooksPath .githooks`. npm prepublish runs the same gate.
 `scripts/local-ci.yml` is an inactive Actions template; enabling it requires a
 GitHub credential with workflow permission. Do not claim CI is active until then.
 
-Only Local is approved for publication. Do not add hosted application source,
-assets, deployment configuration, or internal docs. Preserve this repository's
+Only Local and the Cloud *client* commands (`src/cli/cloud*.ts`, `src/cli/wake/cloud.ts`,
+`docs/cloud.md`, `skills/agent-bus-cloud/`) are approved for publication. Do not add hosted
+application source, assets, deployment configuration, or internal docs. Preserve this repository's
 identity, visibility, and history. Never rewrite history or force-push to perform
 a product separation. Any change to this boundary requires explicit
 owner authorization. Preserve MIT notices and contributor attribution.

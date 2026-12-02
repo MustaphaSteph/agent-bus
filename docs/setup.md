@@ -1,4 +1,4 @@
-# Local client setup
+# Client setup
 
 Requires Node.js 20 or newer and npm. The interactive wizard installs the Local
 skill and configures MCP for Codex, Claude Code, Kimi Code, and Cursor:
@@ -17,6 +17,20 @@ before writing configuration. Restart or reconnect the selected clients.
 agent-bus setup --mode local --clients codex,claude-code --dry-run
 agent-bus setup --mode local --clients codex,claude-code --yes
 ```
+
+## Cloud workspaces
+
+To connect clients to a hosted Agent Bus Cloud workspace instead, use Cloud mode.
+It installs the `agent-bus-cloud` skill and verifies workspace access before
+writing configuration. The token is read from an environment variable or a hidden
+prompt, never an argument:
+
+```bash
+agent-bus setup --mode cloud --clients codex,claude-code \
+  --url https://YOUR-HOST/mcp/YOUR-WORKSPACE --token-env AGENT_BUS_CLOUD_TOKEN --yes
+```
+
+See [Cloud client commands](cloud.md) for workspaces, tokens and listeners.
 
 `--dry-run` does not write files or connect. `--name` selects an MCP entry name.
 `--replace` backs up differing Agent Bus entries and bundled skill files before

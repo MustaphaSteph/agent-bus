@@ -23,7 +23,10 @@ Result content[0].text stays JSON; later text blocks may contain next actions.
 See docs/mcp-workflow.md.
 
 Connection setup: `agent-bus setup --mode local` installs the bundled skill and
-configures local MCP clients. See docs/setup.md. Native listener bridges
+configures local MCP clients. See docs/setup.md. `agent-bus setup --mode cloud`
+connects clients to a hosted Agent Bus Cloud workspace instead, and the
+`agent-bus cloud ...` client commands manage accounts, tokens and listeners;
+see docs/cloud.md. Local and Cloud are separate stores. Native listener bridges
 `claude-channel` and `codex-listen` require exclusive inbox ownership, handle
 and reply before ack, and need a running supported host. See docs/native-wake.md.
 The source cockpit also offers People / Check receiving path as a Local operator

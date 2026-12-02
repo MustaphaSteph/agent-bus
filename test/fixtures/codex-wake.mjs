@@ -31,7 +31,8 @@ createInterface({ input: process.stdin }).on('line', line => {
   }
   if (mode === 'hang') return send({ id, result: { turn } });
   // Exercise completion notifications arriving before the request response.
-  const answer = mode === 'receiver-check' ? params.input[0].text.match(/AGENT_BUS_CHECK_[0-9a-f-]{36}/)?.[0] : 'Handled test message.';
+  const answer = mode === 'receiver-check' ? params.input[0].text.match(/AGENT_BUS_CHECK_[0-9a-f-]{36}/)?.[0]
+    : mode === 'echo-prompt' ? params.input[0].text : 'Handled test message.';
   if (!answer) return send({ id, error: { code: -32602, message: 'Missing diagnostic challenge' } });
   send({ method: 'item/completed', params: { threadId: 'unrelated', turnId: turn.id, item: { type: 'agentMessage', text: 'WRONG' } } });
   send({ method: 'item/completed', params: { threadId: params.threadId, turnId: turn.id, item: { type: 'agentMessage', text: answer } } });

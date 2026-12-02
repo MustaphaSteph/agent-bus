@@ -25,7 +25,9 @@
   <br/><strong>Local · persistent · tool-agnostic · no cloud required · no internet required.</strong>
 </p>
 
-Agent Bus Cloud — coming soon.
+The CLI also includes client commands for a hosted Agent Bus Cloud workspace
+(`agent-bus cloud ...` and `agent-bus setup --mode cloud`); see [docs/cloud.md](docs/cloud.md).
+Everything above works without it.
 
 ## Watch it
 

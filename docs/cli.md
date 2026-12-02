@@ -9,6 +9,15 @@ no cached vectors, so semantic ranking needs an explicit refresh. Use
 citation and scope to expand relevant current source content. See
 [semantic retrieval](semantic-retrieval.md) for configuration and safety limits.
 
+## Cloud client commands
+
+`agent-bus cloud ...` manages a hosted Agent Bus Cloud workspace: account login,
+workspaces, tokens, members, MCP config, `cloud listen`, and the native wake
+bridges `cloud claude-channel` and `cloud codex-listen`. `agent-bus setup --mode
+cloud` connects MCP clients to a workspace. Tokens come from
+`AGENT_BUS_CLOUD_TOKEN` or a hidden prompt, never arguments. See
+[cloud.md](cloud.md).
+
 ## Approved Plans
 
 Operator plan controls: `agent-bus plan get|approve|reconcile-task`. These bind

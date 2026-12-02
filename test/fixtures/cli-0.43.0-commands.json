@@ -1,0 +1,1058 @@
+{
+ "": {
+  "options": [
+   "--help",
+   "--version"
+  ],
+  "commands": {
+   "cloud": {
+    "options": [
+     "--help",
+     "--host"
+    ],
+    "commands": {
+     "claude-channel": {
+      "options": [
+       "--agent",
+       "--help",
+       "--project",
+       "--team"
+      ],
+      "commands": {}
+     },
+     "codex-listen": {
+      "options": [
+       "--agent",
+       "--cwd",
+       "--help",
+       "--project",
+       "--sandbox",
+       "--team",
+       "--thread"
+      ],
+      "commands": {}
+     },
+     "listen": {
+      "options": [
+       "--agent",
+       "--handler",
+       "--handler-arg",
+       "--help",
+       "--project",
+       "--team"
+      ],
+      "commands": {}
+     },
+     "signup": {
+      "options": [
+       "--email",
+       "--help",
+       "--name",
+       "--password"
+      ],
+      "commands": {}
+     },
+     "login": {
+      "options": [
+       "--email",
+       "--help",
+       "--password"
+      ],
+      "commands": {}
+     },
+     "logout": {
+      "options": [
+       "--help"
+      ],
+      "commands": {}
+     },
+     "health": {
+      "options": [
+       "--help",
+       "--json"
+      ],
+      "commands": {}
+     },
+     "deploy-check": {
+      "options": [
+       "--dir",
+       "--help",
+       "--json"
+      ],
+      "commands": {}
+     },
+     "workspaces": {
+      "options": [
+       "--help",
+       "--json"
+      ],
+      "commands": {}
+     },
+     "bootstrap": {
+      "options": [
+       "--help",
+       "--name",
+       "--no-token-test",
+       "--role",
+       "--token-name"
+      ],
+      "commands": {}
+     },
+     "workspace": {
+      "options": [
+       "--help"
+      ],
+      "commands": {
+       "create": {
+        "options": [
+         "--help",
+         "--name"
+        ],
+        "commands": {}
+       }
+      }
+     },
+     "tokens": {
+      "options": [
+       "--help"
+      ],
+      "commands": {
+       "list": {
+        "options": [
+         "--help",
+         "--json"
+        ],
+        "commands": {}
+       },
+       "create": {
+        "options": [
+         "--help",
+         "--name",
+         "--role"
+        ],
+        "commands": {}
+       },
+       "revoke": {
+        "options": [
+         "--help"
+        ],
+        "commands": {}
+       }
+      }
+     },
+     "members": {
+      "options": [
+       "--help"
+      ],
+      "commands": {
+       "list": {
+        "options": [
+         "--help",
+         "--json"
+        ],
+        "commands": {}
+       },
+       "add": {
+        "options": [
+         "--email",
+         "--help",
+         "--role"
+        ],
+        "commands": {}
+       },
+       "role": {
+        "options": [
+         "--help",
+         "--role"
+        ],
+        "commands": {}
+       },
+       "remove": {
+        "options": [
+         "--help"
+        ],
+        "commands": {}
+       }
+      }
+     },
+     "mcp-url": {
+      "options": [
+       "--help"
+      ],
+      "commands": {}
+     },
+     "mcp-config": {
+      "options": [
+       "--help",
+       "--token"
+      ],
+      "commands": {}
+     },
+     "token-test": {
+      "options": [
+       "--help",
+       "--token"
+      ],
+      "commands": {}
+     },
+     "smoke": {
+      "options": [
+       "--help",
+       "--json",
+       "--team",
+       "--token"
+      ],
+      "commands": {}
+     }
+    }
+   },
+   "claude-channel": {
+    "options": [
+     "--agent",
+     "--help",
+     "--project",
+     "--team"
+    ],
+    "commands": {}
+   },
+   "codex-listen": {
+    "options": [
+     "--agent",
+     "--cwd",
+     "--help",
+     "--project",
+     "--sandbox",
+     "--team",
+     "--thread"
+    ],
+    "commands": {}
+   },
+   "setup": {
+    "options": [
+     "--clients",
+     "--dry-run",
+     "--help",
+     "--local-server",
+     "--mode",
+     "--name",
+     "--replace",
+     "--token-env",
+     "--url",
+     "--yes"
+    ],
+    "commands": {}
+   },
+   "watch": {
+    "options": [
+     "--area",
+     "--global",
+     "--help",
+     "--interval",
+     "--project",
+     "--team"
+    ],
+    "commands": {}
+   },
+   "log": {
+    "options": [
+     "--area",
+     "--help",
+     "--last",
+     "--project",
+     "--team"
+    ],
+    "commands": {}
+   },
+   "team-chat": {
+    "options": [
+     "--area",
+     "--from",
+     "--help",
+     "--include-self",
+     "--interval",
+     "--last",
+     "--message",
+     "--project",
+     "--show-log",
+     "--since-id",
+     "--team",
+     "--thread",
+     "--threads",
+     "--watch"
+    ],
+    "commands": {}
+   },
+   "ui": {
+    "options": [
+     "--area",
+     "--help",
+     "--host",
+     "--no-open",
+     "--port",
+     "--project",
+     "--team"
+    ],
+    "commands": {}
+   },
+   "activity": {
+    "options": [
+     "--area",
+     "--help",
+     "--last",
+     "--project",
+     "--since",
+     "--team"
+    ],
+    "commands": {}
+   },
+   "cockpit": {
+    "options": [
+     "--area",
+     "--help",
+     "--last",
+     "--project",
+     "--team"
+    ],
+    "commands": {}
+   },
+   "now": {
+    "options": [
+     "--agent",
+     "--help",
+     "--note",
+     "--phase",
+     "--status",
+     "--task"
+    ],
+    "commands": {}
+   },
+   "whois": {
+    "options": [
+     "--area",
+     "--help",
+     "--project",
+     "--team"
+    ],
+    "commands": {}
+   },
+   "remove-member": {
+    "options": [
+     "--force",
+     "--help",
+     "--release-tasks"
+    ],
+    "commands": {}
+   },
+   "scope": {
+    "options": [
+     "--help"
+    ],
+    "commands": {}
+   },
+   "areas": {
+    "options": [
+     "--help"
+    ],
+    "commands": {}
+   },
+   "init": {
+    "options": [
+     "--areas",
+     "--force",
+     "--help",
+     "--project"
+    ],
+    "commands": {}
+   },
+   "team": {
+    "options": [
+     "--help"
+    ],
+    "commands": {
+     "init": {
+      "options": [
+       "--help",
+       "--project"
+      ],
+      "commands": {}
+     },
+     "init-folder": {
+      "options": [
+       "--area",
+       "--force",
+       "--help",
+       "--project"
+      ],
+      "commands": {}
+     }
+    }
+   },
+   "doctor": {
+    "options": [
+     "--help",
+     "--json"
+    ],
+    "commands": {}
+   },
+   "listen": {
+    "options": [
+     "--agent",
+     "--claim-s",
+     "--help",
+     "--team",
+     "--wait-s"
+    ],
+    "commands": {}
+   },
+   "wait": {
+    "options": [
+     "--agent",
+     "--area",
+     "--help",
+     "--json",
+     "--notify",
+     "--preview-chars",
+     "--project",
+     "--since-id",
+     "--team",
+     "--thread",
+     "--timeout-s"
+    ],
+    "commands": {}
+   },
+   "inbox-status": {
+    "options": [
+     "--agent",
+     "--area",
+     "--help",
+     "--json",
+     "--last",
+     "--preview-chars",
+     "--project",
+     "--since-id",
+     "--team",
+     "--thread"
+    ],
+    "commands": {}
+   },
+   "inbox-previews": {
+    "options": [
+     "--agent",
+     "--area",
+     "--help",
+     "--json",
+     "--last",
+     "--preview-chars",
+     "--project",
+     "--since-id",
+     "--team",
+     "--thread",
+     "--wait-s"
+    ],
+    "commands": {}
+   },
+   "tasks": {
+    "options": [
+     "--all",
+     "--area",
+     "--help",
+     "--interval",
+     "--manager-reviewed",
+     "--milestone",
+     "--mode",
+     "--project",
+     "--required-capability",
+     "--state",
+     "--team",
+     "--watch"
+    ],
+    "commands": {}
+   },
+   "kanban": {
+    "options": [
+     "--all",
+     "--area",
+     "--compact",
+     "--done",
+     "--help",
+     "--interval",
+     "--last",
+     "--milestone",
+     "--project",
+     "--state-columns",
+     "--team",
+     "--watch"
+    ],
+    "commands": {}
+   },
+   "done": {
+    "options": [
+     "--area",
+     "--help",
+     "--last",
+     "--milestone",
+     "--project",
+     "--state",
+     "--team"
+    ],
+    "commands": {}
+   },
+   "backlog": {
+    "options": [
+     "--area",
+     "--help",
+     "--ideas",
+     "--last",
+     "--milestone",
+     "--project",
+     "--ready",
+     "--team"
+    ],
+    "commands": {}
+   },
+   "idea": {
+    "options": [
+     "--area",
+     "--by",
+     "--description",
+     "--help",
+     "--milestone",
+     "--priority",
+     "--project",
+     "--team"
+    ],
+    "commands": {}
+   },
+   "task-park": {
+    "options": [
+     "--by",
+     "--help",
+     "--reason"
+    ],
+    "commands": {}
+   },
+   "task-promote": {
+    "options": [
+     "--by",
+     "--help",
+     "--milestone",
+     "--note",
+     "--priority"
+    ],
+    "commands": {}
+   },
+   "task-priority": {
+    "options": [
+     "--by",
+     "--help",
+     "--note"
+    ],
+    "commands": {}
+   },
+   "inject": {
+    "options": [
+     "--from",
+     "--help",
+     "--to"
+    ],
+    "commands": {}
+   },
+   "send": {
+    "options": [
+     "--area",
+     "--from",
+     "--help",
+     "--message",
+     "--priority",
+     "--project",
+     "--team",
+     "--thread",
+     "--to"
+    ],
+    "commands": {}
+   },
+   "send-team": {
+    "options": [
+     "--area",
+     "--from",
+     "--help",
+     "--include-self",
+     "--project",
+     "--team",
+     "--thread"
+    ],
+    "commands": {}
+   },
+   "ask-async": {
+    "options": [
+     "--from",
+     "--help",
+     "--thread",
+     "--to"
+    ],
+    "commands": {}
+   },
+   "ask-team": {
+    "options": [
+     "--area",
+     "--capability",
+     "--from",
+     "--help",
+     "--project",
+     "--role",
+     "--team",
+     "--timeout"
+    ],
+    "commands": {}
+   },
+   "delegate": {
+    "options": [
+     "--allow-conflicts",
+     "--allow-pending-agent",
+     "--area",
+     "--capability",
+     "--checkin",
+     "--cwd",
+     "--deadline",
+     "--description",
+     "--edit-scope",
+     "--expect",
+     "--from",
+     "--help",
+     "--independent-review",
+     "--mode",
+     "--no-ack",
+     "--priority",
+     "--project",
+     "--read-scope",
+     "--review",
+     "--scope",
+     "--team",
+     "--thread",
+     "--title",
+     "--to"
+    ],
+    "commands": {}
+   },
+   "delegate-team": {
+    "options": [
+     "--allow-conflicts",
+     "--area",
+     "--capability",
+     "--checkin",
+     "--cwd",
+     "--deadline",
+     "--description",
+     "--edit-scope",
+     "--expect",
+     "--from",
+     "--help",
+     "--include-self",
+     "--independent-review",
+     "--max",
+     "--mode",
+     "--no-ack",
+     "--priority",
+     "--project",
+     "--read-scope",
+     "--required-capability",
+     "--review",
+     "--role",
+     "--scope",
+     "--team",
+     "--thread",
+     "--title"
+    ],
+    "commands": {}
+   },
+   "pause": {
+    "options": [
+     "--help"
+    ],
+    "commands": {}
+   },
+   "sleep": {
+    "options": [
+     "--help"
+    ],
+    "commands": {}
+   },
+   "wake": {
+    "options": [
+     "--help"
+    ],
+    "commands": {}
+   },
+   "status": {
+    "options": [
+     "--help"
+    ],
+    "commands": {}
+   },
+   "ack-task": {
+    "options": [
+     "--agent",
+     "--help",
+     "--note",
+     "--response"
+    ],
+    "commands": {}
+   },
+   "review-task": {
+    "options": [
+     "--approve",
+     "--changes-requested",
+     "--help",
+     "--notes",
+     "--reviewer"
+    ],
+    "commands": {}
+   },
+   "task-event": {
+    "options": [
+     "--area",
+     "--by",
+     "--help",
+     "--last",
+     "--list",
+     "--message",
+     "--metadata",
+     "--phase",
+     "--project",
+     "--type"
+    ],
+    "commands": {}
+   },
+   "task-start": {
+    "options": [
+     "--by",
+     "--help",
+     "--message",
+     "--phase"
+    ],
+    "commands": {}
+   },
+   "task-phase": {
+    "options": [
+     "--by",
+     "--help",
+     "--message"
+    ],
+    "commands": {}
+   },
+   "task-testing": {
+    "options": [
+     "--by",
+     "--help",
+     "--message"
+    ],
+    "commands": {}
+   },
+   "task-done": {
+    "options": [
+     "--by",
+     "--help",
+     "--result"
+    ],
+    "commands": {}
+   },
+   "task": {
+    "options": [
+     "--help",
+     "--json",
+     "--last"
+    ],
+    "commands": {}
+   },
+   "task-result": {
+    "options": [
+     "--help",
+     "--json",
+     "--last"
+    ],
+    "commands": {}
+   },
+   "wait-task": {
+    "options": [
+     "--help",
+     "--json",
+     "--last",
+     "--since",
+     "--wait-s"
+    ],
+    "commands": {}
+   },
+   "message-status": {
+    "options": [
+     "--help",
+     "--json"
+    ],
+    "commands": {}
+   },
+   "message": {
+    "options": [
+     "--area",
+     "--help",
+     "--include-content",
+     "--json",
+     "--no-content",
+     "--preview-chars",
+     "--project",
+     "--team"
+    ],
+    "commands": {}
+   },
+   "why-no-reply": {
+    "options": [
+     "--help",
+     "--json"
+    ],
+    "commands": {}
+   },
+   "reply-thread": {
+    "options": [
+     "--from",
+     "--help",
+     "--message"
+    ],
+    "commands": {}
+   },
+   "cancel-task": {
+    "options": [
+     "--agent",
+     "--help",
+     "--reason"
+    ],
+    "commands": {}
+   },
+   "handoff": {
+    "options": [
+     "--from",
+     "--help",
+     "--memory",
+     "--reason",
+     "--to"
+    ],
+    "commands": {}
+   },
+   "scope-conflicts": {
+    "options": [
+     "--area",
+     "--exclude-task",
+     "--files",
+     "--help",
+     "--project"
+    ],
+    "commands": {}
+   },
+   "wait-for-agents": {
+    "options": [
+     "--area",
+     "--help",
+     "--names",
+     "--project",
+     "--timeout"
+    ],
+    "commands": {}
+   },
+   "decision": {
+    "options": [
+     "--area",
+     "--by",
+     "--decision",
+     "--help",
+     "--implemented",
+     "--list",
+     "--project",
+     "--rationale"
+    ],
+    "commands": {}
+   },
+   "remember": {
+    "options": [
+     "--agent",
+     "--area",
+     "--by",
+     "--help",
+     "--kind",
+     "--pinned",
+     "--project",
+     "--supersedes",
+     "--task",
+     "--thread"
+    ],
+    "commands": {}
+   },
+   "memories": {
+    "options": [
+     "--agent",
+     "--area",
+     "--help",
+     "--kind",
+     "--last",
+     "--pinned",
+     "--project",
+     "--since",
+     "--task",
+     "--thread",
+     "--unpinned"
+    ],
+    "commands": {}
+   },
+   "test-result": {
+    "options": [
+     "--area",
+     "--by",
+     "--command",
+     "--cwd",
+     "--git-ref",
+     "--help",
+     "--last",
+     "--list",
+     "--project",
+     "--status",
+     "--summary",
+     "--task"
+    ],
+    "commands": {}
+   },
+   "pin-memory": {
+    "options": [
+     "--help"
+    ],
+    "commands": {}
+   },
+   "unpin-memory": {
+    "options": [
+     "--help"
+    ],
+    "commands": {}
+   },
+   "brief": {
+    "options": [
+     "--agent",
+     "--area",
+     "--help",
+     "--last",
+     "--project",
+     "--recent-days",
+     "--team"
+    ],
+    "commands": {}
+   },
+   "board": {
+    "options": [
+     "--area",
+     "--help",
+     "--last",
+     "--project",
+     "--team"
+    ],
+    "commands": {}
+   },
+   "team-board": {
+    "options": [
+     "--area",
+     "--help",
+     "--last",
+     "--project",
+     "--team"
+    ],
+    "commands": {}
+   },
+   "final-report": {
+    "options": [
+     "--area",
+     "--help",
+     "--project",
+     "--team"
+    ],
+    "commands": {}
+   },
+   "review-gate": {
+    "options": [
+     "--area",
+     "--help",
+     "--hook-decision",
+     "--json",
+     "--project",
+     "--team"
+    ],
+    "commands": {}
+   },
+   "resume": {
+    "options": [
+     "--help"
+    ],
+    "commands": {}
+   },
+   "register": {
+    "options": [
+     "--area",
+     "--capabilities",
+     "--help",
+     "--name",
+     "--project",
+     "--replace",
+     "--role",
+     "--team",
+     "--weight"
+    ],
+    "commands": {}
+   },
+   "delete-team": {
+    "options": [
+     "--area",
+     "--force",
+     "--help",
+     "--project",
+     "--release-tasks"
+    ],
+    "commands": {}
+   },
+   "poll-inbox": {
+    "options": [
+     "--agent",
+     "--help",
+     "--session",
+     "--team"
+    ],
+    "commands": {}
+   },
+   "mark-listening": {
+    "options": [
+     "--agent",
+     "--help",
+     "--session"
+    ],
+    "commands": {}
+   },
+   "unmark-listening": {
+    "options": [
+     "--help",
+     "--session"
+    ],
+    "commands": {}
+   },
+   "install-hook": {
+    "options": [
+     "--agent",
+     "--help"
+    ],
+    "commands": {}
+   },
+   "uninstall-hook": {
+    "options": [
+     "--help"
+    ],
+    "commands": {}
+   },
+   "listen-prompt": {
+    "options": [
+     "--help"
+    ],
+    "commands": {}
+   }
+  }
+ }
+}

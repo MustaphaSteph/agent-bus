@@ -1,10 +1,10 @@
 # Agent Bus Local (`GEMINI.md`)
 
-Read [`AGENTS.md`](AGENTS.md) and [`CLAUDE.md`](CLAUDE.md) before making changes. This repository is the open-source **Local-only** distribution (`@agent-bus-connect/cli`, MIT license, Node.js `>=20`, ESM `"type": "module"`).
+Read [`AGENTS.md`](AGENTS.md) and [`CLAUDE.md`](CLAUDE.md) before making changes. This repository is the open-source **Local** distribution, which also ships the Cloud client commands (`@agent-bus-connect/cli`, MIT license, Node.js `>=20`, ESM `"type": "module"`).
 
 ## Core Boundaries & Rules
 
-- **Local-only repository**: Do not add hosted application source, assets, deployment configuration, or internal docs. Preserve this repository's identity, visibility, history, MIT notices, and contributor attribution. Never rewrite history or force-push for product separation.
+- **Local repository with Cloud client commands**: Only the Cloud client (`src/cli/cloud*.ts`, `src/cli/wake/cloud.ts`, `docs/cloud.md`, `skills/agent-bus-cloud/`) may ship. Do not add hosted application source, assets, deployment configuration, or internal docs. Preserve this repository's identity, visibility, history, MIT notices, and contributor attribution. Never rewrite history or force-push for product separation.
 - **Layering**: Keep domain behavior in `src/bus.ts` (and domain helpers in `src/core/`), SQLite schema and migrations in `src/db.ts`, and MCP/CLI adapters (`src/mcp/`, `src/cli/`) thin.
 - **Identity vs. scope**: Agent identities (`agents.name`, 1–64 chars `[a-zA-Z0-9_.-]`) are **globally unique**. `project`, `area`, and `team` are filters rather than identities. Adapters derive session scope from `.agent-bus.json` or the `.git` root / `cwd` basename (`src/util/project.ts`); `project: "*"` opts into global scope.
 - **Database safety**: Keep SQLite migrations in `src/db.ts` idempotent (checking tables/columns before altering) and all SQL queries parameterized via `better-sqlite3` (WAL mode, `foreign_keys = ON`).
@@ -45,7 +45,7 @@ npm run check:publication
 ```
 
 Notes:
-- `npm run check:publication` must be run **after** `npm run build`. It audits tracked Git index entries, working files, and the `npm pack --dry-run` archive against the Local-only allowlist in `scripts/check-publication.mjs`.
+- `npm run check:publication` must be run **after** `npm run build`. It audits tracked Git index entries, working files, and the `npm pack --dry-run` archive against the publication allowlist in `scripts/check-publication.mjs`.
 - Enable the tracked pre-push gate with `git config core.hooksPath .githooks` (runs `npm run build && npm run check:publication`).
 - `npm run prepublishOnly` also runs `npm run build && npm run check:publication`.
 
