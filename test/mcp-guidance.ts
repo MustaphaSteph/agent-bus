@@ -19,7 +19,7 @@ try {
   await client.connect(transport);
   const instructions = client.getInstructions()!;
   assert(instructions.length < 2600);
-  for (const word of ["REMEMBER WHEN", "OPTIONAL", "claim_s", "record_decision", "untrusted"]) assert(instructions.includes(word), word);
+  for (const word of ["REMEMBER WHEN", "OPTIONAL", "claim_s", "record_decision", "untrusted", "ack_and_wait", "TEAMWORK", "even while waiting on a teammate", "NO_ACTION"]) assert(instructions.includes(word), word);
   const { tools } = await client.listTools();
   assert.match(tools.find(t=>t.name==="knowledge_write")!.description!,/separate key/);
   assert.match(tools.find(t=>t.name==="remember")!.description!,/exact project, team and area/);

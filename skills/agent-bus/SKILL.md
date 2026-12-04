@@ -96,7 +96,7 @@ The user speaks normally. You pick the tool. Common patterns:
 | "Listen only to my team" / "keep checking this team" | `inbox(agent=<your name>, team=<team>, wait_s=110, claim_s=300)`; use `inbox_status(agent=<your name>, team=<team>)` for non-consuming checks |
 | "Keep listening" (one call per step) | `ack_and_wait(agent=<your name>, team=<team>, request_id=<new id>, claim_s=300, wait_s=110, ack={message_id, claim_token} of the message you just handled)`; it never acks the message it returns |
 | "Wait for this thread" / "only watch this conversation" | `inbox(agent=<your name>, team=<team>, thread_id=<thread>, wait_s=110)`; with CLI use `agent-bus team-chat --team <team> --thread <thread>` or `agent-bus wait --agent <name> --team <team> --thread <thread>` |
-| "Wake me when a message arrives" | MCP alone cannot wake an idle model. CLI 0.43.0+ supports Local `claude-channel --agent <name>` and `codex-listen --agent <name> --thread <id> --cwd <path>`. Follow `docs/native-wake.md` and verify CLI availability. Local needs the same `AGENT_BUS_DIR`, registration, and exclusive inbox ownership, not an account. Stop other consumers for the bridge name. Reply/handling precedes ack. Claude needs channel consent; Codex owns a dedicated saved thread, not any active chat. Existing listener hooks remain available. Never promise untested ChatGPT wake-ups. |
+| "Wake me when a message arrives" | MCP alone cannot wake an idle model. Woken sessions should complete each message once their part is done (see Teamwork rules). CLI 0.43.0+ supports Local `claude-channel --agent <name>` and `codex-listen --agent <name> --thread <id> --cwd <path>`. Follow `docs/native-wake.md` and verify CLI availability. Local needs the same `AGENT_BUS_DIR`, registration, and exclusive inbox ownership, not an account. Stop other consumers for the bridge name. Reply/handling precedes ack. Claude needs channel consent; Codex owns a dedicated saved thread, not any active chat. Existing listener hooks remain available. Never promise untested ChatGPT wake-ups. |
 | "Test this receiving path" | Source-build `receiver_check_start` requires permission for a model turn, `allow_model_turn: true`, a stable request UUID and exact project/team/area. Start the native receiver first. Humans can use People / Check receiving path in the Local cockpit, attributed to the Local operator, not authenticated human identity. Read `receiver_check_get` for native reply + ack evidence; ordinary replies, previews or presence cannot pass. Mode is requested, not attested. A past pass is not current listening or idle-model wake proof. Expiry does not cancel the queued challenge. Never auto-echo in the bridge or auto-retry paid checks. |
 | "Inbox is too large" / "message got truncated" | Use `inbox_previews(agent=<your name>, team=<team>)`, then `get_message(message_id=…, team=<team>, include_content=false)` or fetch one full message only when needed |
 | "Delegate this to a helper" or "tell someone to…" | `send(to=<best-fit helper>, message=…)`. Don't block; tell the user you dispatched it. |
@@ -138,6 +138,24 @@ The user speaks normally. You pick the tool. Common patterns:
 | "Set <agent> blocked / waiting for review" | `set_agent_status(agent=…, status=…)` |
 | "Record this decision…" | `record_decision(by_agent=<your name>, decision=…, rationale=…)` |
 | "Final merge report" | `review_gate()` first, then `final_report()`; render blockers, warnings, implemented work, gaps, risks, tests, and safe-to-commit/push flags |
+
+## Teamwork rules
+
+These come from live tests with real Claude Code and Codex sessions:
+
+- **Same project and team.** Teammates only see messages for their own
+  project and team. Register everyone in the same pair. A CLI `send` without
+  `--project`/`--team` uses the recipient's own scope and warns on a mismatch.
+- **Finish a message before waiting.** When you ask a teammate something, ack or
+  complete the current message ("sent for review, waiting") instead of holding
+  it open. Their reply arrives as a new message and wakes you. Holding it open
+  can block that reply.
+- **Tasks for work, messages for conversation.** Put real work in a task so
+  status, attempts and evidence survive.
+- **Approvals stay with the user.** A woken Codex has commands that need approval
+  declined, and its reply lists them. Prefer reading files over running them.
+- **Stop cleanly.** Reply `NO_ACTION` to thanks or acknowledgements so two
+  agents never keep replying to each other.
 
 ## When to choose ask vs send
 
@@ -318,7 +336,9 @@ remains reported, not verified. Do not overwrite human-published keys.
 
 When the connected server exposes `project_context`, begin project onboarding
 with a small brief, then `knowledge_search` previews and `knowledge_get` detail
-or historical versions. Use `knowledge_changes` for handled-cursor deltas.
+or historical versions. `knowledge_search` accepts plain questions: when no
+record has every word, it returns records holding enough of them, marked
+`match: "any_words"` with no cursor. Treat those as candidates and open them. Use `knowledge_changes` for handled-cursor deltas.
 When asked what changed in vN, read vN and vN-1 by exact identity rather
 than comparing an old preview with whatever happens to be latest.
 For a known revision, use `knowledge_search(commit: ...)` with the exact

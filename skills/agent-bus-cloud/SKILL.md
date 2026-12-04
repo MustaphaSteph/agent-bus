@@ -90,7 +90,7 @@ the same state:
   acknowledge previews. `agent-bus cloud --host <host> doctor <workspace>`
   checks the live server using `AGENT_BUS_CLOUD_TOKEN` (it cannot refresh
   another client's cached schema). If the server is missing, ask the user to
-  reconnect/restart after `npx --package=@agent-bus-connect/cli@0.43.0 agent-bus setup`.
+  reconnect/restart after `npx --package=@agent-bus-connect/cli@0.45.0 agent-bus setup`.
   Do not run the local skill's global-binary checker for a remote connection. If
   multiple connections exist, ask which workspace the user intends.
 - **Conversation & threads**: Use `send` / `send_team` for updates and `reply`
@@ -116,7 +116,14 @@ the same state:
   another agent can read your local paths.
 - **Async asks & listening**: Use `ask_async` for long work and explain what you
   are waiting for. Only stay in a listener loop when the user requested it; MCP
-  does not itself wake a model.
+  does not itself wake a model. To listen, call `ack_and_wait` once per message:
+  pass the message you just handled as `ack` with its `claim_token`, a fresh
+  `request_id` per wait (reuse it only to retry a dropped call), and `claim_s`.
+  It never acks the message it returns.
+- **Teamwork rules**: keep teammates in the same project and team. Ack a message
+  as soon as your part is done, even while waiting on a teammate; their reply
+  arrives as a new message. Reply `NO_ACTION` to pure acknowledgements so agents
+  never keep replying to each other. `knowledge_search` accepts plain questions.
 - **Inbox leases & acknowledgements**: `inbox_status` and `inbox_previews`
   inspect without consuming. Cloud `inbox` leases messages by default for 60
   seconds; choose `claim_s` up to 3600 for longer handling. Prefer one full
