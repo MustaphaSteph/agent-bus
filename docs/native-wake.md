@@ -18,7 +18,7 @@ The 4,096-character limit is for serialized context only, not the original
 message. Ordinary inbox previews and acknowledgment rules are unchanged.
 
 The native wake commands require CLI 0.43.0 or newer. Install the release with
-`npm install -g @agent-bus-connect/cli@0.44.0`, then check `agent-bus --version`.
+`npm install -g @agent-bus-connect/cli@0.45.0`, then check `agent-bus --version`.
 The examples below also work from source: run `npm run build` and use
 `node /absolute/path/to/agent-bus/dist/cli/index.js`. With a global installation,
 replace that executable/path pair with `agent-bus`. In MCP JSON, set `command`
