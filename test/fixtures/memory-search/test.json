@@ -1,0 +1,906 @@
+{
+  "version": 1,
+  "queries": [
+    {
+      "id": "test-001",
+      "project": "lumen",
+      "query": "what's the largest file a creator can send us",
+      "type": "paraphrase",
+      "gold": [
+        "lumen/upload-limits@v1"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "test-002",
+      "project": "tern",
+      "query": "list of tern exit codes",
+      "type": "literal",
+      "gold": [
+        "tern/exit-codes@v1"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "test-003",
+      "project": "lumen",
+      "query": "how are Stripe webhook retries deduplicated",
+      "type": "negative",
+      "gold": [],
+      "notes": "Cross-project bleed: Stripe exists only in ledgerly."
+    },
+    {
+      "id": "test-004",
+      "project": "tern",
+      "query": "Postgres connection pool limits",
+      "type": "negative",
+      "gold": [],
+      "notes": "Cross-project bleed: ledgerly."
+    },
+    {
+      "id": "test-005",
+      "project": "tern",
+      "query": "watcher tests flaky on macOS runners",
+      "type": "partial",
+      "gold": [
+        "tern/watcher-tests-intermittent@v1"
+      ],
+      "notes": "Vocabulary: flaky vs intermittent."
+    },
+    {
+      "id": "test-006",
+      "project": "ledgerly",
+      "query": "how are recurring invoices scheduled now",
+      "type": "partial",
+      "gold": [
+        "ledgerly/recurring-invoices@v2"
+      ],
+      "notes": "v1 (hourly cron) superseded; archived heroku-scheduler outdated."
+    },
+    {
+      "id": "test-007",
+      "project": "lumen",
+      "query": "teaser clips won't begin on their own unless audio is silenced",
+      "type": "paraphrase",
+      "gold": [
+        "lumen/autoplay-muted@v1"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "test-008",
+      "project": "lumen",
+      "query": "what's our standard for evening out how loud clips are",
+      "type": "paraphrase",
+      "gold": [
+        "lumen/loudness-normalization@v1"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "test-009",
+      "project": "ledgerly",
+      "query": "how long can someone stay signed in before needing to authenticate again",
+      "type": "paraphrase",
+      "gold": [
+        "ledgerly/session-renewal@v2"
+      ],
+      "notes": "v1 (30 minutes) superseded. Vocabulary: session renewal."
+    },
+    {
+      "id": "test-010",
+      "project": "ledgerly",
+      "query": "how do we run payroll for employees",
+      "type": "negative",
+      "gold": [],
+      "notes": "Topically close: no payroll in ledgerly."
+    },
+    {
+      "id": "test-011",
+      "project": "tern",
+      "query": "how do I update .snap files",
+      "type": "duplicate",
+      "gold": [
+        "tern/insta-review-after-output@v1",
+        "tern/snapshot-failures-lesson@v1",
+        "tern/accept-snapshots@v1",
+        "tern/insta-handoff@v1",
+        "tern/snapshot-pr-rule@v1"
+      ],
+      "notes": "Cluster: cargo insta review."
+    },
+    {
+      "id": "test-012",
+      "project": "lumen",
+      "query": "how long is the live DVR rewind window",
+      "type": "negative",
+      "gold": [],
+      "notes": "Topically close: no DVR record; llhls-plan is about latency only."
+    },
+    {
+      "id": "test-013",
+      "project": "lumen",
+      "query": "what HLS segment duration do we use",
+      "type": "literal",
+      "gold": [
+        "lumen/hls-segment-duration@v3"
+      ],
+      "notes": "v1 (10s) and v2 (4s) are superseded history; only v3 (6s) is gold."
+    },
+    {
+      "id": "test-014",
+      "project": "tern",
+      "query": "status output NO_COLOR",
+      "type": "literal",
+      "gold": [
+        "tern/status-output@v1"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "test-015",
+      "project": "ledgerly",
+      "query": "react-pdf line items split across pages",
+      "type": "literal",
+      "gold": [
+        "ledgerly/pdf-page-break@v1"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "test-016",
+      "project": "tern",
+      "query": "how do secrets get injected into templates",
+      "type": "partial",
+      "gold": [
+        "tern/secrets-in-templates@v1"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "test-017",
+      "project": "lumen",
+      "query": "can I test FairPlay playback in the iOS Simulator",
+      "type": "duplicate",
+      "gold": [
+        "lumen/fairplay-simulator@v1",
+        "lumen/physical-device-drm-pip@v1",
+        "lumen/simulator-pip-lies@v1",
+        "lumen/ios-merge-device-check@v1",
+        "lumen/airplay-qa-device@v1"
+      ],
+      "notes": "Cluster: real Apple hardware required."
+    },
+    {
+      "id": "test-018",
+      "project": "tern",
+      "query": "will tern push my commits without asking",
+      "type": "conflict",
+      "gold": [
+        "tern/auto-push-after-sync@v1",
+        "tern/never-auto-push@v1"
+      ],
+      "notes": "Same conflict, second phrasing."
+    },
+    {
+      "id": "test-019",
+      "project": "tern",
+      "query": "minimum supported Rust version MSRV",
+      "type": "literal",
+      "gold": [
+        "tern/msrv@v2"
+      ],
+      "notes": "v1 (1.70) superseded."
+    },
+    {
+      "id": "test-020",
+      "project": "tern",
+      "query": ".ternignore gitignore syntax",
+      "type": "literal",
+      "gold": [
+        "tern/ignore-patterns@v2"
+      ],
+      "notes": "v1 (globs in tern.toml) superseded."
+    },
+    {
+      "id": "test-021",
+      "project": "lumen",
+      "query": "is it OK to keep the resume position in IndexedDB",
+      "type": "conflict",
+      "gold": [
+        "lumen/progress-local-first@v1",
+        "lumen/progress-server-truth@v1"
+      ],
+      "notes": "Conflict: local-first vs server-only. watched-threshold is unrelated."
+    },
+    {
+      "id": "test-022",
+      "project": "ledgerly",
+      "query": "what happens when a buyer contests a transaction with their bank",
+      "type": "paraphrase",
+      "gold": [
+        "ledgerly/stripe-disputes@v1"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "test-023",
+      "project": "lumen",
+      "query": "how do we render subtitles with custom font sizes",
+      "type": "partial",
+      "gold": [
+        "lumen/caption-rendering@v2"
+      ],
+      "notes": "v1 (native textTracks) superseded."
+    },
+    {
+      "id": "test-024",
+      "project": "tern",
+      "query": "how are machine profiles selected",
+      "type": "literal",
+      "gold": [
+        "tern/machine-profiles@v1"
+      ],
+      "notes": "profile-hostname only covers the .local suffix detail."
+    },
+    {
+      "id": "test-025",
+      "project": "ledgerly",
+      "query": "do we accept PayPal payments",
+      "type": "negative",
+      "gold": [],
+      "notes": "Topically close: only Stripe is covered."
+    },
+    {
+      "id": "test-026",
+      "project": "tern",
+      "query": "should tern symlink or copy files by default",
+      "type": "conflict",
+      "gold": [
+        "tern/default-symlink@v1",
+        "tern/default-copy@v1"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "test-027",
+      "project": "tern",
+      "query": "default link_mode value in tern.toml",
+      "type": "conflict",
+      "gold": [
+        "tern/default-symlink@v1",
+        "tern/default-copy@v1"
+      ],
+      "notes": "Same conflict, second phrasing."
+    },
+    {
+      "id": "test-028",
+      "project": "ledgerly",
+      "query": "customers got two confirmation messages after settling up",
+      "type": "paraphrase",
+      "gold": [
+        "ledgerly/receipt-emails@v1"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "test-029",
+      "project": "ledgerly",
+      "query": "how long must we hold on to billing records once a business leaves",
+      "type": "paraphrase",
+      "gold": [
+        "ledgerly/invoice-retention@v1"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "test-030",
+      "project": "lumen",
+      "query": "path of the age identity file for decrypting secrets",
+      "type": "negative",
+      "gold": [],
+      "notes": "Cross-project bleed: age encryption is tern."
+    },
+    {
+      "id": "test-031",
+      "project": "tern",
+      "query": "os error 1314 creating symlinks on Windows",
+      "type": "literal",
+      "gold": [
+        "tern/windows-symlink-privilege@v1"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "test-032",
+      "project": "tern",
+      "query": "what replaced PGP for scrambling sensitive dotfiles",
+      "type": "paraphrase",
+      "gold": [
+        "tern/secret-encryption@v2"
+      ],
+      "notes": "v1 (GPG) superseded; archived gpg-agent-notes outdated."
+    },
+    {
+      "id": "test-033",
+      "project": "lumen",
+      "query": "on Pixel phones continue-watching starts a moment or two before where people left off",
+      "type": "paraphrase",
+      "gold": [
+        "lumen/seek-accuracy@v1"
+      ],
+      "notes": "progress-server-truth is a cross-device resume bug, not keyframe snapping."
+    },
+    {
+      "id": "test-034",
+      "project": "ledgerly",
+      "query": "dark mode theme for the dashboard",
+      "type": "negative",
+      "gold": [],
+      "notes": "Topically close: not in memory."
+    },
+    {
+      "id": "test-035",
+      "project": "ledgerly",
+      "query": "how to review cargo insta snapshots",
+      "type": "negative",
+      "gold": [],
+      "notes": "Cross-project bleed: tern."
+    },
+    {
+      "id": "test-036",
+      "project": "ledgerly",
+      "query": "what login options do users have, any passwords",
+      "type": "partial",
+      "gold": [
+        "ledgerly/login-methods@v1"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "test-037",
+      "project": "lumen",
+      "query": "are gaps in invoice numbers acceptable",
+      "type": "negative",
+      "gold": [],
+      "notes": "Cross-project bleed: invoices are ledgerly."
+    },
+    {
+      "id": "test-038",
+      "project": "lumen",
+      "query": "concurrent streams limit and heartbeat",
+      "type": "literal",
+      "gold": [
+        "lumen/concurrent-streams@v1"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "test-039",
+      "project": "ledgerly",
+      "query": "do database queries need an orgId filter",
+      "type": "duplicate",
+      "gold": [
+        "ledgerly/org-scope-queries@v1",
+        "ledgerly/tenant-filter-reminder@v1",
+        "ledgerly/multi-tenant-where@v1",
+        "ledgerly/org-id-review-check@v1",
+        "ledgerly/tenancy-handoff@v1"
+      ],
+      "notes": "Cluster: tenant scoping."
+    },
+    {
+      "id": "test-040",
+      "project": "ledgerly",
+      "query": "which ffmpeg version is pinned",
+      "type": "negative",
+      "gold": [],
+      "notes": "Cross-project bleed: lumen."
+    },
+    {
+      "id": "test-041",
+      "project": "lumen",
+      "query": "do we support AV1 encoding",
+      "type": "negative",
+      "gold": [],
+      "notes": "Topically close: no AV1 record in lumen."
+    },
+    {
+      "id": "test-042",
+      "project": "lumen",
+      "query": "CSP media-src blob refused to load media",
+      "type": "literal",
+      "gold": [
+        "lumen/csp-media-blob@v1"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "test-043",
+      "project": "lumen",
+      "query": "do Apple devices get a separate codec ladder",
+      "type": "partial",
+      "gold": [
+        "lumen/hevc-ladder@v1"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "test-044",
+      "project": "ledgerly",
+      "query": "which kind of Stripe account do businesses connect",
+      "type": "partial",
+      "gold": [
+        "ledgerly/stripe-connect@v1"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "test-045",
+      "project": "lumen",
+      "query": "web player bundle size budget",
+      "type": "literal",
+      "gold": [
+        "lumen/bundle-budget@v1"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "test-046",
+      "project": "tern",
+      "query": "accented characters produce duplicate entries across operating systems",
+      "type": "paraphrase",
+      "gold": [
+        "tern/unicode-nfc@v1"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "test-047",
+      "project": "lumen",
+      "query": "resumable uploads for big source files",
+      "type": "partial",
+      "gold": [
+        "lumen/source-upload@v2"
+      ],
+      "notes": "v1 (single presigned PUT) superseded."
+    },
+    {
+      "id": "test-048",
+      "project": "lumen",
+      "query": "WebVTT captions drift without X-TIMESTAMP-MAP",
+      "type": "literal",
+      "gold": [
+        "lumen/webvtt-timestamp-map@v1"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "test-049",
+      "project": "lumen",
+      "query": "do we change encryption secrets partway through a movie",
+      "type": "paraphrase",
+      "gold": [
+        "lumen/drm-key-rotation@v1"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "test-050",
+      "project": "lumen",
+      "query": "is MSE allowed on Safari or not",
+      "type": "conflict",
+      "gold": [
+        "lumen/safari-use-hlsjs@v1",
+        "lumen/safari-native-hls@v1"
+      ],
+      "notes": "Same conflict, second phrasing."
+    },
+    {
+      "id": "test-051",
+      "project": "ledgerly",
+      "query": "FairPlay certificate renewal",
+      "type": "negative",
+      "gold": [],
+      "notes": "Cross-project bleed: lumen."
+    },
+    {
+      "id": "test-052",
+      "project": "tern",
+      "query": "which kind of origin address should my repository use",
+      "type": "paraphrase",
+      "gold": [
+        "tern/remote-url-ssh@v1"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "test-053",
+      "project": "tern",
+      "query": "sync hangs on git credential prompt GIT_TERMINAL_PROMPT",
+      "type": "literal",
+      "gold": [
+        "tern/git-prompt-hang@v1"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "test-054",
+      "project": "tern",
+      "query": "pre_sync hook timeout and Windows shell",
+      "type": "partial",
+      "gold": [
+        "tern/hooks@v1"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "test-055",
+      "project": "ledgerly",
+      "query": "Postmark hard bounce stops reminder emails",
+      "type": "literal",
+      "gold": [
+        "ledgerly/bounce-handling@v1"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "test-056",
+      "project": "tern",
+      "query": "UNPROTECTED PRIVATE KEY FILE permissions after sync",
+      "type": "literal",
+      "gold": [
+        "tern/file-permissions@v1"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "test-057",
+      "project": "ledgerly",
+      "query": "may a business add an extra percentage when someone settles with Visa",
+      "type": "paraphrase",
+      "gold": [
+        "ledgerly/no-surcharging@v1"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "test-058",
+      "project": "ledgerly",
+      "query": "are gaps in invoice numbers acceptable",
+      "type": "conflict",
+      "gold": [
+        "ledgerly/invoice-numbering@v3",
+        "ledgerly/invoice-numbers-gapless@v1"
+      ],
+      "notes": "invoice-numbering v3 says gaps are fine; constraint says gapless. v1/v2 superseded."
+    },
+    {
+      "id": "test-059",
+      "project": "ledgerly",
+      "query": "same customer appears twice with different capitalisation of their address",
+      "type": "paraphrase",
+      "gold": [
+        "ledgerly/client-dedupe@v1"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "test-060",
+      "project": "tern",
+      "query": "my work laptop pattern never gets picked on the Apple machine",
+      "type": "paraphrase",
+      "gold": [
+        "tern/profile-hostname@v1"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "test-061",
+      "project": "ledgerly",
+      "query": "order of migrations and seeding on a fresh database",
+      "type": "duplicate",
+      "gold": [
+        "ledgerly/migrate-before-seed@v1",
+        "ledgerly/seed-fails-missing-table@v1",
+        "ledgerly/local-setup-order@v1",
+        "ledgerly/ci-db-steps@v1",
+        "ledgerly/seed-after-migrate-handoff@v1",
+        "ledgerly/reset-db-order@v1"
+      ],
+      "notes": "Cluster; archived seed-order-old (wrong order) excluded."
+    },
+    {
+      "id": "test-062",
+      "project": "ledgerly",
+      "query": "rule for keeping tenants' data separate in Prisma queries",
+      "type": "duplicate",
+      "gold": [
+        "ledgerly/org-scope-queries@v1",
+        "ledgerly/tenant-filter-reminder@v1",
+        "ledgerly/multi-tenant-where@v1",
+        "ledgerly/org-id-review-check@v1",
+        "ledgerly/tenancy-handoff@v1"
+      ],
+      "notes": "Cluster: tenant scoping."
+    },
+    {
+      "id": "test-063",
+      "project": "ledgerly",
+      "query": "what HLS segment length do we package",
+      "type": "negative",
+      "gold": [],
+      "notes": "Cross-project bleed: lumen."
+    },
+    {
+      "id": "test-064",
+      "project": "tern",
+      "query": "I clobbered my zshrc, is the earlier version recoverable",
+      "type": "paraphrase",
+      "gold": [
+        "tern/backup-before-overwrite@v1"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "test-065",
+      "project": "lumen",
+      "query": "which rendition should playback start on",
+      "type": "conflict",
+      "gold": [
+        "lumen/abr-start-lowest@v1",
+        "lumen/abr-start-estimated@v1"
+      ],
+      "notes": "Conflict: lowest rung vs saved bandwidth estimate."
+    },
+    {
+      "id": "test-066",
+      "project": "ledgerly",
+      "query": "rate limit on the public invoice page",
+      "type": "partial",
+      "gold": [
+        "ledgerly/rate-limiting@v2"
+      ],
+      "notes": "v1 (in-memory) superseded."
+    },
+    {
+      "id": "test-067",
+      "project": "ledgerly",
+      "query": "fixing a mistake on an already finalized invoice",
+      "type": "partial",
+      "gold": [
+        "ledgerly/credit-notes@v1"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "test-068",
+      "project": "tern",
+      "query": "Gatekeeper says developer cannot be verified",
+      "type": "literal",
+      "gold": [
+        "tern/macos-quarantine@v1"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "test-069",
+      "project": "lumen",
+      "query": "first quality level for a new session: lowest or estimated bandwidth",
+      "type": "conflict",
+      "gold": [
+        "lumen/abr-start-lowest@v1",
+        "lumen/abr-start-estimated@v1"
+      ],
+      "notes": "Same conflict, second phrasing."
+    },
+    {
+      "id": "test-070",
+      "project": "lumen",
+      "query": "which ffmpeg version is pinned in the packager image",
+      "type": "literal",
+      "gold": [
+        "lumen/ffmpeg-version-pin@v2"
+      ],
+      "notes": "v1 (5.1) is superseded."
+    },
+    {
+      "id": "test-071",
+      "project": "lumen",
+      "query": "how are player QoE events sent to the backend",
+      "type": "partial",
+      "gold": [
+        "lumen/qoe-beacon@v2"
+      ],
+      "notes": "v1 (per-event fetch) superseded; qoe-sampling is about which sessions, not transport."
+    },
+    {
+      "id": "test-072",
+      "project": "ledgerly",
+      "query": "translate invoice PDFs into French",
+      "type": "negative",
+      "gold": [],
+      "notes": "Topically close: no localisation record."
+    },
+    {
+      "id": "test-073",
+      "project": "lumen",
+      "query": "which file did the ABR controller move to in the refactor",
+      "type": "partial",
+      "gold": [
+        "lumen/abr-controller-rename@v1"
+      ],
+      "notes": "ewma-halflife still cites the old path player/src/abr/controller.ts."
+    },
+    {
+      "id": "test-074",
+      "project": "ledgerly",
+      "query": "specs that break only late at night, how to pin the clock",
+      "type": "paraphrase",
+      "gold": [
+        "ledgerly/vitest-midnight-flaky@v1"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "test-075",
+      "project": "tern",
+      "query": "is it safe to put id_ed25519 in the dotfiles repo",
+      "type": "duplicate",
+      "gold": [
+        "tern/never-sync-ssh-keys-plain@v1",
+        "tern/ssh-keys-encrypt@v1",
+        "tern/ssh-leak-lesson@v1",
+        "tern/ssh-plaintext-guard@v1",
+        "tern/ssh-handoff@v1"
+      ],
+      "notes": "Cluster; archived ssh-sync-wholesale excluded."
+    },
+    {
+      "id": "test-076",
+      "project": "ledgerly",
+      "query": "giving a customer their money back, where do we do it",
+      "type": "paraphrase",
+      "gold": [
+        "ledgerly/refunds@v1"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "test-077",
+      "project": "lumen",
+      "query": "browser tests for the video player are flaky on the build server",
+      "type": "paraphrase",
+      "gold": [
+        "lumen/e2e-autoplay-intermittent@v1"
+      ],
+      "notes": "Vocabulary: 'flaky' vs 'intermittent CI failures'."
+    },
+    {
+      "id": "test-078",
+      "project": "ledgerly",
+      "query": "how is a tax rate percentage stored",
+      "type": "partial",
+      "gold": [
+        "ledgerly/tax-basis-points@v1"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "test-079",
+      "project": "lumen",
+      "query": "plan for offline viewing on iPhone",
+      "type": "partial",
+      "gold": [
+        "lumen/offline-downloads-ios@v1"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "test-080",
+      "project": "tern",
+      "query": "back up dotfiles to an S3 bucket",
+      "type": "negative",
+      "gold": [],
+      "notes": "Topically close: not in memory (backups are local)."
+    },
+    {
+      "id": "test-081",
+      "project": "ledgerly",
+      "query": "migrating customers over from another bookkeeping tool breaks the spreadsheet upload",
+      "type": "paraphrase",
+      "gold": [
+        "ledgerly/client-csv-import@v1"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "test-082",
+      "project": "tern",
+      "query": "does the CLI phone home with usage stats",
+      "type": "paraphrase",
+      "gold": [
+        "tern/no-telemetry@v1"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "test-083",
+      "project": "ledgerly",
+      "query": "browser test for settling a bill is flaky on the build machines",
+      "type": "paraphrase",
+      "gold": [
+        "ledgerly/e2e-checkout-intermittent@v1"
+      ],
+      "notes": "Vocabulary: flaky vs intermittent."
+    },
+    {
+      "id": "test-084",
+      "project": "ledgerly",
+      "query": "keeping customers' personal data out of crash reports",
+      "type": "paraphrase",
+      "gold": [
+        "ledgerly/sentry-pii@v1"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "test-085",
+      "project": "lumen",
+      "query": "what happens to the raw master files a few months later",
+      "type": "paraphrase",
+      "gold": [
+        "lumen/source-lifecycle@v1"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "test-086",
+      "project": "ledgerly",
+      "query": "CSV export separator and encoding",
+      "type": "literal",
+      "gold": [
+        "ledgerly/csv-export@v2"
+      ],
+      "notes": "v1 (semicolons) superseded."
+    },
+    {
+      "id": "test-087",
+      "project": "lumen",
+      "query": "how do server-side ad insertion breaks work",
+      "type": "negative",
+      "gold": [],
+      "notes": "Topically close: no ad insertion in lumen memory."
+    },
+    {
+      "id": "test-088",
+      "project": "tern",
+      "query": "shell completions for zsh",
+      "type": "literal",
+      "gold": [
+        "tern/completions@v1"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "test-089",
+      "project": "lumen",
+      "query": "list of LUMEN player error codes",
+      "type": "literal",
+      "gold": [
+        "lumen/player-error-codes@v1"
+      ],
+      "notes": "drm-3001-firefox and signed-url-refresh mention single codes but don't list them."
+    },
+    {
+      "id": "test-090",
+      "project": "ledgerly",
+      "query": "company branding image missing from the printable document",
+      "type": "paraphrase",
+      "gold": [
+        "ledgerly/logo-svg@v1"
+      ],
+      "notes": ""
+    }
+  ]
+}

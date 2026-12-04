@@ -91,15 +91,16 @@
     "docs:build": "npx --yes @redocly/cli@latest build-docs docs/openapi.yaml -o docs/api-static.html",
     "prepublishOnly": "npm run build && npm run check:publication && tsx test/cli-command-tree.ts",
     "test:delivery": "tsx test/delivery.ts",
-    "test:inbox": "tsx test/inbox-receipts.ts",
+    "test:inbox": "tsx test/inbox-receipts.ts && tsx test/cli-send-scope.ts",
     "test:knowledge:eval": "tsx test/knowledge-rank.ts && tsx test/knowledge-retrieval-eval.ts && npm run test:retrieval-semantic-gap && npm run test:semantic",
     "test:knowledge:browser": "tsx test/knowledge-commit-ui.ts --browser && tsx test/knowledge-order-ui.ts --browser && tsx test/knowledge-compare-ui.ts --browser",
     "test:knowledge:compare": "tsx test/knowledge-compare.ts && tsx test/knowledge-compare-ui.ts",
     "test:git:browser": "tsx test/provider-comparison-ui.ts --browser",
     "test:git-delivery": "tsx test/git-delivery.ts && tsx test/git-delivery-adapters.ts && tsx test/git-delivery-ui.ts",
     "test:git-delivery:browser": "tsx test/git-delivery-ui.ts --browser",
-    "test:context": "tsx test/project-context.ts && tsx test/git-collect.ts && tsx test/git-github.ts && tsx test/git-overview-pagination.ts && tsx test/context-adapters.ts && tsx test/context-ui.ts && tsx test/provider-comparison-ui.ts && tsx test/knowledge-commit-ui.ts && tsx test/knowledge-order-ui.ts && npm run test:knowledge:compare && tsx test/context-scale.ts && npm run test:knowledge:eval",
-    "check:publication": "node scripts/check-publication.mjs"
+    "test:context": "tsx test/project-context.ts && tsx test/knowledge-any-word.ts && tsx test/git-collect.ts && tsx test/git-github.ts && tsx test/git-overview-pagination.ts && tsx test/context-adapters.ts && tsx test/context-ui.ts && tsx test/provider-comparison-ui.ts && tsx test/knowledge-commit-ui.ts && tsx test/knowledge-order-ui.ts && npm run test:knowledge:compare && tsx test/context-scale.ts && npm run test:knowledge:eval",
+    "check:publication": "node scripts/check-publication.mjs",
+    "test:memory-search": "tsx test/memory-search-eval.ts dev"
   },
   "engines": {
     "node": ">=20"

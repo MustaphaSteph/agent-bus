@@ -1,6 +1,9 @@
 import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
 
+// Calibrated on the dev split of test/fixtures/memory-search with all-MiniLM-L6-v2 and confirmed once on
+// its test split (docs/memory-search-evaluation.md). Callers may still pass min_cosine explicitly.
+export const DEFAULT_MIN_COSINE = 0.35;
 export const SEMANTIC_LIMITS = Object.freeze({
   documents: 512, dimensions: 4096, text_chars: 8192, total_text_chars: 1_048_576,
   query_chars: 2048, query_terms: 64, batch_size: 32, batch_chars: 65_536, paths: 32,
@@ -357,7 +360,7 @@ export class SemanticRetrievalEngine {
     rank_window?: number; min_cosine?: number; rrf_k?: number; preview_chars?: number;
     budget_chars?: number; signal?: AbortSignal }): Promise<SemanticSearchResult> {
     const { query, path, kind, signal } = input;
-    const limit = input.limit ?? 10, window = input.rank_window ?? 64, threshold = input.min_cosine ?? 0.2;
+    const limit = input.limit ?? 10, window = input.rank_window ?? 64, threshold = input.min_cosine ?? DEFAULT_MIN_COSINE;
     const k = input.rrf_k ?? 60, preview = input.preview_chars ?? 160, budget = input.budget_chars ?? 8000;
     if (typeof query !== "string" || !query.trim() || query.includes("\0") || query.length > SEMANTIC_LIMITS.query_chars ||
         (path !== undefined && !string(path, 512)) || (kind !== undefined && !["knowledge", "message", "decision"].includes(kind)) ||

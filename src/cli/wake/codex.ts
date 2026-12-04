@@ -16,6 +16,26 @@ export class CodexTurnFailure extends Error {
   }
 }
 
+// Approval requests the bridge answers with a refusal that lets Codex continue the turn.
+// It never approves; methods not listed here still stop the turn.
+const DECLINE_DECISIONS: Record<string, string> = {
+  "item/commandExecution/requestApproval": "decline",
+  "item/fileChange/requestApproval": "decline",
+  "execCommandApproval": "denied",
+  "applyPatchApproval": "denied",
+};
+function declinedSummary(rpc: Rpc): string {
+  const params = rpc.params ?? {};
+  const command = params.command;
+  const text = Array.isArray(command) ? command.map(String).join(" ") : typeof command === "string" ? command : "";
+  return rpc.method?.includes("ileChange") || rpc.method === "applyPatchApproval" ? "a file change" : text ? `\`${text.slice(0, 120)}\`` : "a command";
+}
+export function withDeclinedNote(reply: string, declined: readonly string[]): string {
+  if (!declined.length) return reply;
+  const shown = [...new Set(declined)].slice(0, 5).join(", ");
+  return `${reply}\n\n[Agent Bus declined ${declined.length} request${declined.length === 1 ? "" : "s"} that needed approval: ${shown}. Run ${declined.length === 1 ? "it" : "them"} in your own Codex session if needed.]`;
+}
+
 export class CodexWake {
   private child: ChildProcessWithoutNullStreams;
   private serial = 0;
@@ -25,6 +45,7 @@ export class CodexWake {
   private closed = false;
   private closing = false;
   private handling = false;
+  private declined: string[] = [];
   private disconnectError?: Error;
   constructor(private options: { thread: string; cwd: string; sandbox: "read-only" | "workspace-write"; onDisconnect?: (error: Error) => void; executable?: string; args?: string[]; cloudWorkspace?: string }) {
     const hostEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^AGENT_BUS_.*TOKEN$/.test(key)));
@@ -42,8 +63,15 @@ export class CodexWake {
       let rpc: Rpc;
       try { rpc = JSON.parse(line) as Rpc; } catch { return this.failed(new Error("Invalid Codex protocol response")); }
       if (rpc.id !== undefined && rpc.method) {
-        // Never auto-approve host requests. Leave the bus message pending so the
-        // user can handle approval in their normal host and retry explicitly.
+        // Never auto-approve. A command or file change that needs approval is declined so the
+        // turn continues without it; the reply then says what was declined. Anything else
+        // (user input, elicitation, permission grants) stops the turn and leaves the delivery pending.
+        const decline = DECLINE_DECISIONS[rpc.method];
+        if (decline !== undefined && this.handling) {
+          this.declined.push(declinedSummary(rpc));
+          this.write({ id: rpc.id, result: { decision: decline } });
+          return;
+        }
         this.write({ id: rpc.id, error: { code: -32601, message: "Interactive approval/input required; Agent Bus does not approve automatically" } });
         this.failTurn?.(new Error("Codex requires interactive approval/input"));
       } else if (typeof rpc.id === "number") {
@@ -96,6 +124,7 @@ export class CodexWake {
     if (this.handling) throw new Error("Codex already has an active delivery");
     if (this.closed || this.closing || this.disconnectError) throw new Error("Codex is unavailable");
     this.handling = true;
+    this.declined = [];
     let turnId: string | undefined;
     let startRequested = false;
     let terminalStatus: string | undefined;
@@ -131,7 +160,7 @@ export class CodexWake {
         if (["completed", "failed", "interrupted"].includes(turn.status ?? "")) {
           terminalStatus = turn.status; observedEnd();
         }
-        turn.status === "completed" && output.trim() ? finish(output) : fail(new Error("Codex did not complete with a reply"));
+        turn.status === "completed" && output.trim() ? finish(withDeclinedNote(output, this.declined)) : fail(new Error("Codex did not complete with a reply"));
       }
     };
     signal.addEventListener("abort", abort, { once: true });

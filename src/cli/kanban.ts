@@ -1,5 +1,6 @@
 import kleur from "kleur";
 import { listTasks, taskResult, type Task, type TaskState } from "../bus.js";
+import { KANBAN_ACTIVE_COLUMNS, kanbanColumn } from "../core/workflow.js";
 import { sleep } from "../util/time.js";
 import { scopeBanner, type ScopeOptions } from "./project-scope.js";
 import { formatTask } from "./tasks.js";
@@ -7,7 +8,7 @@ import { formatTask } from "./tasks.js";
 const TERMINAL_STATES: TaskState[] = ["completed", "failed", "canceled"];
 const ACTIVE_STATES: TaskState[] = ["backlog", "open", "claimed", "working", "blocked"];
 const ALL_STATES: TaskState[] = ["backlog", "open", "claimed", "working", "blocked", "completed", "failed", "canceled"];
-const WORKFLOW_COLUMNS = ["Backlog", "Todo", "Accepted", "Doing", "Testing", "Review", "Blocked"] as const;
+const WORKFLOW_COLUMNS = KANBAN_ACTIVE_COLUMNS;
 
 export interface KanbanOptions extends ScopeOptions {
   all?: boolean;
@@ -125,7 +126,7 @@ function printKanban(opts: KanbanOptions): void {
 
   const activeRows = rows.filter((task) => !TERMINAL_STATES.includes(task.state));
   for (const column of WORKFLOW_COLUMNS) {
-    printColumn(column, activeRows.filter((task) => workflowColumn(task) === column), opts.compact === true);
+    printColumn(column, activeRows.filter((task) => kanbanColumn(task) === column), opts.compact === true);
   }
   if (opts.all === true) {
     for (const state of TERMINAL_STATES) {
@@ -182,31 +183,6 @@ function columnLabel(state: TaskState): string {
     case "canceled":
       return "Canceled";
   }
-}
-
-function workflowColumn(task: Task): (typeof WORKFLOW_COLUMNS)[number] {
-  if (task.state === "backlog") return "Backlog";
-  if (task.state === "open") return "Todo";
-  if (task.state === "claimed") return "Accepted";
-  if (task.state === "blocked") return "Blocked";
-  if (isWaitingReview(task)) return "Review";
-  if (isTestingPhase(task.phase)) return "Testing";
-  return "Doing";
-}
-
-function isWaitingReview(task: Task): boolean {
-  if (task.review_required && task.review_state === "pending") return true;
-  const phase = normalizePhase(task.phase);
-  return phase === "review" || phase === "reviewing" || phase === "waiting_review";
-}
-
-function isTestingPhase(phase: string | null): boolean {
-  const normalized = normalizePhase(phase);
-  return normalized === "testing" || normalized === "test" || normalized === "qa" || normalized === "verification" || normalized === "verify";
-}
-
-function normalizePhase(phase: string | null): string {
-  return phase?.trim().toLowerCase().replace(/[\s-]+/g, "_") ?? "";
 }
 
 function printList(values: string[]): void {

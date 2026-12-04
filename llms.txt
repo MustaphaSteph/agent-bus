@@ -108,6 +108,8 @@ Never infer the holder stopped or delete work. See docs/edit-reservations.md.
 See docs/project-context.md and docs/tools.md. No new published version is
 claimed; restart/reconnect MCP sessions after updating the server.
 For repetitive keyword results use knowledge_search(order="relevance",query=...).
+Plain-language questions work: when no record contains every word, knowledge_search
+returns records holding enough of the question's words (match="any_words", no cursor).
 For "what changed in vN", read the exact same key and scope at versions N and N-1 (N>1).
 Continue only with its next_rank_cursor as rank_cursor and unchanged filters.
 project_context({project:"demo",team:"core",budget_chars:6000}) gives a bounded

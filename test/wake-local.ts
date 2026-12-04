@@ -209,6 +209,9 @@ try {
         assert.doesNotMatch(packet,/claim_token|claim_deadline|PRIVATE_LONG_BODY|PRIVATE_EVIDENCE/);
         assert.equal(JSON.parse(packet).work_preview?.summary, i === 0 ? "Review finished" : undefined);
         assert.equal(JSON.parse(packet).wake_context.status,i === 0 ? "task" : "no_linked_task");
+        // Every delivery reminds the session to complete before waiting, so replies are never blocked behind it.
+        assert.match(JSON.parse(packet).complete_before_waiting, /Complete each message with channel_complete as soon as your own part is done/);
+        assert.match(client.getInstructions() ?? "", /a reply you are waiting for cannot reach you until you complete the current message/);
         if (i === 0) assert.match(packet,/Claude fixture task/);
         const bad = await client.callTool({ name: "channel_complete", arguments: { message_id: msg.id + 100, reply: "wrong" } });
         assert.equal(bad.isError, true); assert.equal(row(msg.id).status, "pending");

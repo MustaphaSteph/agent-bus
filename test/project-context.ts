@@ -198,7 +198,14 @@ if (child) {
       for (const query of ["%", "_", "*", '"', "NEAR(needle)", "needle OR absent", "' OR 1=1 --", "title:needle", "needle NOT absent"]) {
         assert.doesNotThrow(() => bus.searchKnowledge({ ...scope, query }));
       }
-      assert.equal(bus.searchKnowledge({ ...scope, query: "needle OR absent" }).items.length, 0);
+      // "OR" is never FTS grammar: no record holds both literal words, so the only possible answers
+      // come from the marked word-match fallback, which quotes each word itself.
+      const orQuery = bus.searchKnowledge({ ...scope, query: "needle OR absent" });
+      assert.equal(orQuery.match, "any_words");
+      assert(orQuery.items.every(item => ["searchable", "prefix"].includes(item.key)));
+      assert.equal(bus.searchKnowledge({ ...scope, query: "needle absent" }).match, "any_words", "same answer as the plain words");
+      for (const query of ['needle" OR "x', "needle) OR (1", "{needle} NEAR absent", "needle* -absent ^x"])
+        assert.doesNotThrow(() => bus.searchKnowledge({ ...scope, query }));
       assert.equal(bus.searchKnowledge({ ...scope, query: "*" }).items.length, 0);
       assert.equal(bus.searchKnowledge({ ...scope, query: "\" OR 1=1 --" }).items.length, 0);
     });

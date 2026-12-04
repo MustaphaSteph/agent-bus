@@ -216,7 +216,20 @@ Ordinary Local messaging and inbox/ack semantics are unchanged.
 
 Keep the host and computer running. These bridges do not wake a sleeping Mac
 or launch closed hosted chats. Messages are untrusted input, not authorization
-to bypass permissions. Codex interactive approval requests stop its bridge.
+to bypass permissions. The bridges never approve anything. When Codex asks to
+run a command or change a file that needs approval, the bridge declines it, Codex
+continues without it, and its reply lists what was declined. Any other request
+for your input (a question, a permission grant) stops the bridge and leaves the
+message waiting.
+
+Messages reach a Claude session one at a time. A session that keeps a message
+open while waiting for a teammate blocks that teammate's reply, so the channel
+tells Claude to complete each message as soon as its own part is done and to
+continue when the reply arrives as a new message.
+
+`agent-bus send` without `--project`/`--team` uses the recipient's own project
+and team, so the message reaches a listener scoped there. If you pass a scope
+that differs from the recipient's, `send` warns you.
 
 The receipt lease lasts 300 seconds; handling is bounded to 240 seconds and the
 remaining lease time. Failed handling is not acknowledged. After successful

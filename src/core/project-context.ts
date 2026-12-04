@@ -102,6 +102,8 @@ interface KnowledgePreviewPage {
   required_chars?: number;
 }
 export interface KnowledgeSearchResult extends KnowledgePreviewPage {
+  /** "any_words" when no record held every word and the ranked any-word fallback answered. */
+  match?: "any_words";
   order?: "relevance";
   rank_window?: number;
   next_rank_cursor?: string|null;

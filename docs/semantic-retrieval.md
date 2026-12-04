@@ -116,8 +116,9 @@ one-based ranks, default `k=60`, and a bounded per-leg rank window. This follows
 the [official Elastic RRF formula](https://www.elastic.co/docs/reference/elasticsearch/rest-apis/reciprocal-rank-fusion).
 Ties use source kind/ID code-unit ordering, not locale or insertion order.
 Cosine is an exact scan over the bounded cached vectors, not approximate nearest
-neighbors. A configurable cosine floor defaults to 0.2; that is an engineering
-default, **not a calibrated relevance or truth threshold**.
+neighbors. A configurable cosine floor defaults to 0.35, calibrated on a labelled
+agent-memory benchmark ([memory-search-evaluation.md](memory-search-evaluation.md)).
+It is a relevance cutoff for that model, **not a truth threshold**.
 
 ## Integration contract
 

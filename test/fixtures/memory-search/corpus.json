@@ -1,0 +1,4753 @@
+{
+  "version": 1,
+  "records": [
+    {
+      "id": "lumen/hls-segment-duration@v1",
+      "project": "lumen",
+      "team": "media-pipeline",
+      "key": "hls-segment-duration",
+      "version": 1,
+      "kind": "decision",
+      "status": "archived",
+      "title": "Use 10-second HLS segments",
+      "summary": "Package VOD with 10s segments to cut request count and CDN cost.",
+      "content": "- ffmpeg -hls_time 10\n- Fewer playlist entries and fewer edge requests per view\n- Revisit if startup time complaints come in",
+      "paths": [
+        "packager/config/hls.ts"
+      ]
+    },
+    {
+      "id": "lumen/hls-segment-duration@v2",
+      "project": "lumen",
+      "team": "media-pipeline",
+      "key": "hls-segment-duration",
+      "version": 2,
+      "kind": "decision",
+      "status": "archived",
+      "title": "Switch HLS segments to 4 seconds",
+      "summary": "10s segments made startup slow and ABR switches sluggish; package 4s segments instead.",
+      "content": "- ffmpeg -hls_time 4 with a keyframe every 2s\n- Time-to-first-frame dropped from 3.1s to 1.9s on staging\n- Keep an eye on CDN request volume",
+      "paths": [
+        "packager/config/hls.ts"
+      ]
+    },
+    {
+      "id": "lumen/hls-segment-duration@v3",
+      "project": "lumen",
+      "team": "media-pipeline",
+      "key": "hls-segment-duration",
+      "version": 3,
+      "kind": "decision",
+      "status": "active",
+      "title": "Use 6-second HLS segments with a 2s GOP",
+      "summary": "4s segments doubled edge request volume and the CDN bill; 6s keeps startup under 2.2s with a third fewer requests than 4s.",
+      "content": "- packager/config/hls.ts: hls_time=6, force_key_frames expr:gte(t,n_forced*2)\n- GOP stays at 2s so ABR can still switch quickly\n- Do not go back to 10s: startup regressed past 3s\n- Re-measure if LL-HLS ever ships",
+      "paths": [
+        "packager/config/hls.ts"
+      ]
+    },
+    {
+      "id": "lumen/abr-start-lowest@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "abr-start-lowest",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Start playback on the lowest rendition",
+      "summary": "Begin every session at 240p and let ABR climb; it gives the fastest time-to-first-frame on bad networks.",
+      "content": "- abrController.ts sets startLevel = 0\n- Measured TTFF p75 1.4s vs 2.3s when starting mid-ladder\n- Mobile-data users complained more about stalls at start than about a blurry first few seconds",
+      "paths": [
+        "player/src/abr/abrController.ts"
+      ]
+    },
+    {
+      "id": "lumen/abr-start-estimated@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "abr-start-estimated",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Choose the startup rendition from the saved bandwidth estimate",
+      "summary": "Starting at 240p looks terrible on TVs and laptops; seed hls.js with the last EWMA estimate stored in localStorage and pick the matching level.",
+      "content": "- localStorage key lumen.bw holds the last estimate in bps\n- startLevel = -1 with abrEwmaDefaultEstimate = saved value\n- Fall back to 480p when nothing is stored\n- Product asked for this after TV reviews called the first seconds 'pixel soup'",
+      "paths": [
+        "player/src/abr/abrController.ts",
+        "player/src/abr/bandwidthEstimator.ts"
+      ]
+    },
+    {
+      "id": "lumen/safari-use-hlsjs@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "safari-use-hlsjs",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Use hls.js on Safari desktop as well",
+      "summary": "Running hls.js through MSE on Safari gives us the same ABR logic, QoE metrics and caption handling as Chrome.",
+      "content": "- Safari 17+ supports MSE (ManagedMediaSource on iOS 17.1)\n- One code path means one set of bugs\n- Set preferManagedMediaSource: true\n- Native playback hides the level/bandwidth events QoE needs",
+      "paths": [
+        "player/src/engine/selectEngine.ts"
+      ]
+    },
+    {
+      "id": "lumen/safari-native-hls@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "safari-native-hls",
+      "version": 1,
+      "kind": "constraint",
+      "status": "active",
+      "title": "Safari must play through native HLS, never hls.js",
+      "summary": "FairPlay and AirPlay only work reliably when Safari plays the .m3u8 directly in the video element; the MSE path breaks AirPlay handoff.",
+      "content": "- player/src/engine/selectEngine.ts: if canPlayType('application/vnd.apple.mpegurl') use native\n- FairPlay via WebKit EME is only tested on the native path\n- The AirPlay button disappears with MSE-backed sources\n- Accept weaker QoE metrics on Safari",
+      "paths": [
+        "player/src/engine/selectEngine.ts"
+      ]
+    },
+    {
+      "id": "lumen/progress-local-first@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "progress-local-first",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Write watch progress locally first, then sync",
+      "summary": "Persist the resume position to IndexedDB on every progress tick and sync it to the server in the background so bad connections never lose progress.",
+      "content": "- player/src/progress/store.ts uses idb-keyval\n- Background sync every 30s and on visibilitychange\n- On load, use whichever of local vs server has the newer timestamp",
+      "paths": [
+        "player/src/progress/store.ts"
+      ]
+    },
+    {
+      "id": "lumen/progress-server-truth@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "progress-server-truth",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Server is the only source of truth for resume position",
+      "summary": "Local copies of watch progress caused wrong resume points when people switch devices; read and write progress only through /v1/progress.",
+      "content": "- Don't cache positions in localStorage or IndexedDB\n- Bug LUM-812: phone resumed at 12:40 after the TV had played to 48:00 because the local value won\n- POST /v1/progress every 10s and on pause\n- If the request fails, drop it; the next tick retries",
+      "paths": [
+        "server/routes/progress.ts",
+        "player/src/progress/store.ts"
+      ]
+    },
+    {
+      "id": "lumen/transcode-eager@v1",
+      "project": "lumen",
+      "team": "media-pipeline",
+      "key": "transcode-eager",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Transcode the full rendition ladder at upload time",
+      "summary": "Every rendition is produced right after upload so the first viewer never waits and the CDN can be warmed before release.",
+      "content": "- media-pipeline/queue/worker.ts enqueues all five ladder rungs on upload\n- Predictable cost, no cold-start latency for viewers\n- Publishing waits until 1080p finishes",
+      "paths": [
+        "media-pipeline/queue/worker.ts"
+      ]
+    },
+    {
+      "id": "lumen/transcode-lazy@v1",
+      "project": "lumen",
+      "team": "media-pipeline",
+      "key": "transcode-lazy",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Only encode 360p and 720p on upload; build other rungs on first view",
+      "summary": "Most of the catalog is barely watched after launch week, so encoding every rung up front wastes GPU hours; other renditions are generated on demand.",
+      "content": "- Upload: 360p + 720p only (~35% of GPU time)\n- First playback request for a missing rung enqueues it with high priority\n- Master playlist lists only rungs that are ready\n- Estimated 60% saving on encode spend",
+      "paths": [
+        "media-pipeline/queue/worker.ts",
+        "server/routes/playback.ts"
+      ]
+    },
+    {
+      "id": "lumen/drm-license-proxy@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "drm-license-proxy",
+      "version": 1,
+      "kind": "file_summary",
+      "status": "active",
+      "title": "server/drm/licenseProxy.ts forwards Widevine license requests",
+      "summary": "Proxy between the player and the KeyVault DRM license server: checks the playback session, adds the vendor auth header and strips cookies.",
+      "content": "- Route: POST /drm/widevine/license\n- Validates x-lumen-session against Redis, 401 if expired\n- Adds Authorization: Bearer $KEYVAULT_TOKEN\n- 4s timeout; returns 502 on vendor errors so the player retries once",
+      "paths": [
+        "server/drm/licenseProxy.ts"
+      ]
+    },
+    {
+      "id": "lumen/fairplay-cert-expiry@v1",
+      "project": "lumen",
+      "team": "mobile",
+      "key": "fairplay-cert-expiry",
+      "version": 1,
+      "kind": "risk",
+      "status": "active",
+      "title": "FairPlay application certificate expires 2027-03-14",
+      "summary": "When the FPS certificate lapses every Apple device fails protected playback; renewal through Apple can take two weeks.",
+      "content": "- Seen once in staging: 'FPS certificate invalid' (-42656)\n- Start renewal by 2027-02-01\n- Stored in the secrets manager as FAIRPLAY_APP_CERT, loaded by server/drm/fairplay.ts",
+      "paths": [
+        "server/drm/fairplay.ts"
+      ]
+    },
+    {
+      "id": "lumen/webvtt-timestamp-map@v1",
+      "project": "lumen",
+      "team": "media-pipeline",
+      "key": "webvtt-timestamp-map",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Captions drift ~10s unless WebVTT has X-TIMESTAMP-MAP",
+      "summary": "Segmented WebVTT for HLS needs an X-TIMESTAMP-MAP header that matches the media timestamps, otherwise subtitles appear 10 seconds late on Safari.",
+      "content": "- Header: X-TIMESTAMP-MAP=MPEGTS:900000,LOCAL:00:00:00.000\n- 900000 = the 10s offset ffmpeg adds, in 90kHz ticks\n- Fixed in packager/captions/vtt.ts\n- hls.js tolerated the missing header; native players did not",
+      "paths": [
+        "packager/captions/vtt.ts"
+      ]
+    },
+    {
+      "id": "lumen/thumbnail-sprites@v1",
+      "project": "lumen",
+      "team": "media-pipeline",
+      "key": "thumbnail-sprites",
+      "version": 1,
+      "kind": "file_summary",
+      "status": "archived",
+      "title": "packager/thumbs.ts builds seek-preview sprite sheets",
+      "summary": "Generates a JPEG sprite image from one frame every 10 seconds plus a WebVTT index that the seek bar uses for hover previews.",
+      "content": "- ffmpeg -vf fps=1/10,scale=160:-1,tile=10x10\n- Writes thumbs.jpg + thumbs.vtt next to the master playlist\n- Entry point: packager/thumbs.ts generateSprites()",
+      "paths": [
+        "packager/thumbs.ts"
+      ]
+    },
+    {
+      "id": "lumen/thumbnail-sprites@v2",
+      "project": "lumen",
+      "team": "media-pipeline",
+      "key": "thumbnail-sprites",
+      "version": 2,
+      "kind": "file_summary",
+      "status": "active",
+      "title": "Seek-preview sprites now live in packager/sprites/thumbnailSprites.ts",
+      "summary": "Moved packager/thumbs.ts to packager/sprites/thumbnailSprites.ts and switched to one frame every 5 seconds with WebP output.",
+      "content": "- packager/thumbs.ts is gone; import from packager/sprites\n- fps=1/5, scale=192:-1, tile=8x8, WebP q=70\n- Index file renamed to sprites.vtt\n- Player reads it in player/src/ui/SeekPreview.tsx",
+      "paths": [
+        "packager/sprites/thumbnailSprites.ts",
+        "player/src/ui/SeekPreview.tsx"
+      ]
+    },
+    {
+      "id": "lumen/sprite-tile-limit@v1",
+      "project": "lumen",
+      "team": "media-pipeline",
+      "key": "sprite-tile-limit",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Sprite sheets over 10x10 tiles fail on old Android WebViews",
+      "summary": "Sprite images wider than 4096px silently fail to decode in the Android 7 WebView, leaving blank hover previews on the seek bar.",
+      "content": "- Keep the grid at or below 10x10 at 160px width\n- Limit enforced in packager/thumbs.ts (MAX_TILES)\n- Symptom: preview box stays grey, no console error",
+      "paths": [
+        "packager/thumbs.ts"
+      ]
+    },
+    {
+      "id": "lumen/ffmpeg-version-pin@v1",
+      "project": "lumen",
+      "team": "media-pipeline",
+      "key": "ffmpeg-version-pin",
+      "version": 1,
+      "kind": "constraint",
+      "status": "archived",
+      "title": "Pin ffmpeg 5.1 in the packager image",
+      "summary": "ffmpeg 6.0 changed hls muxer defaults; stay on 5.1 until we have time to look at it.",
+      "content": "- media-pipeline/Dockerfile: FROM jrottenberg/ffmpeg:5.1-ubuntu",
+      "paths": [
+        "media-pipeline/Dockerfile"
+      ]
+    },
+    {
+      "id": "lumen/ffmpeg-version-pin@v2",
+      "project": "lumen",
+      "team": "media-pipeline",
+      "key": "ffmpeg-version-pin",
+      "version": 2,
+      "kind": "constraint",
+      "status": "active",
+      "title": "Pin ffmpeg to 6.1.1 in the packager image",
+      "summary": "ffmpeg 7.0 changed how -hls_flags independent_segments interacts with fMP4 and broke our segment boundaries; stay on 6.1.1.",
+      "content": "- media-pipeline/Dockerfile: FROM jrottenberg/ffmpeg:6.1.1-ubuntu2204\n- 7.0 symptom: first segment only 0.04s long, Safari stalls at start\n- Retest 7.x on a branch before any bump",
+      "paths": [
+        "media-pipeline/Dockerfile"
+      ]
+    },
+    {
+      "id": "lumen/cdn-cache-headers@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "cdn-cache-headers",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Cache-Control rules for playlists vs segments",
+      "summary": "Master and media playlists get short max-age values while segments are cached as immutable for a year.",
+      "content": "- master.m3u8: public, max-age=60\n- media playlists: public, max-age=2\n- .m4s / init.mp4: public, max-age=31536000, immutable\n- Config lives in infra/cdn/headers.json and is deployed to both CDNs",
+      "paths": [
+        "infra/cdn/headers.json"
+      ]
+    },
+    {
+      "id": "lumen/buffer-goal@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "buffer-goal",
+      "version": 1,
+      "kind": "decision",
+      "status": "archived",
+      "title": "Set hls.js maxBufferLength to 60s",
+      "summary": "A bigger forward buffer reduces rebuffering on unstable networks.",
+      "content": "- maxBufferLength 60, backBufferLength Infinity (default)",
+      "paths": [
+        "player/src/engine/hlsConfig.ts"
+      ]
+    },
+    {
+      "id": "lumen/buffer-goal@v2",
+      "project": "lumen",
+      "team": "playback",
+      "key": "buffer-goal",
+      "version": 2,
+      "kind": "decision",
+      "status": "active",
+      "title": "Cap forward buffer at 30s and back buffer at 30s",
+      "summary": "A 60s forward buffer plus unlimited back buffer crashed Samsung Tizen 2019 TVs with out-of-memory; 30/30 kept the rebuffer ratio unchanged.",
+      "content": "- hlsConfig: maxBufferLength 30, maxMaxBufferLength 60, backBufferLength 30\n- Tizen log: 'QuotaExceededError' then the app is killed\n- Rebuffer ratio A/B: 0.81% vs 0.79%, not significant",
+      "paths": [
+        "player/src/engine/hlsConfig.ts"
+      ]
+    },
+    {
+      "id": "lumen/qoe-beacon@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "qoe-beacon",
+      "version": 1,
+      "kind": "decision",
+      "status": "archived",
+      "title": "Send each QoE event immediately with fetch",
+      "summary": "Real-time delivery of player events keeps the QoE dashboard live.",
+      "content": "- fetch('/v1/qoe', {method:'POST'}) per event",
+      "paths": [
+        "player/src/qoe/beacon.ts"
+      ]
+    },
+    {
+      "id": "lumen/qoe-beacon@v2",
+      "project": "lumen",
+      "team": "playback",
+      "key": "qoe-beacon",
+      "version": 2,
+      "kind": "decision",
+      "status": "active",
+      "title": "Batch QoE events and flush with sendBeacon",
+      "summary": "Per-event fetch calls were lost on tab close and cost ~40 requests a minute; buffer events and flush every 10s and on pagehide.",
+      "content": "- player/src/qoe/beacon.ts\n- navigator.sendBeacon('/v1/qoe', batch), keep batches under 64KB\n- Flush on pagehide, not unload (bfcache)\n- Events: startup, rebuffer_start/end, level_switch, error",
+      "paths": [
+        "player/src/qoe/beacon.ts"
+      ]
+    },
+    {
+      "id": "lumen/ios-pip-audio-session@v1",
+      "project": "lumen",
+      "team": "mobile",
+      "key": "ios-pip-audio-session",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "PiP button missing until AVAudioSession category is .playback",
+      "summary": "Picture in Picture never appears on iOS unless the audio session category is .playback and Background Modes includes audio, AirPlay and PiP.",
+      "content": "- Set the category in AppDelegate before creating AVPlayerLayer\n- isPictureInPictureSupported() was true but isPictureInPicturePossible stayed false\n- Info.plist: UIBackgroundModes = audio",
+      "paths": [
+        "apps/ios/Lumen/AppDelegate.swift",
+        "apps/ios/Lumen/Player/PlayerViewController.swift"
+      ]
+    },
+    {
+      "id": "lumen/android-exo-cache@v1",
+      "project": "lumen",
+      "team": "mobile",
+      "key": "android-exo-cache",
+      "version": 1,
+      "kind": "file_summary",
+      "status": "active",
+      "title": "ExoCacheModule.kt sets up the ExoPlayer segment cache",
+      "summary": "One SimpleCache instance with a 500 MB LRU evictor shared by every player; building a second instance on the same folder throws.",
+      "content": "- apps/android/app/src/main/java/tv/lumen/player/ExoCacheModule.kt\n- Folder: cacheDir/media\n- Error if constructed twice: 'Another SimpleCache instance uses the folder'\n- Provided through Hilt as @Singleton",
+      "paths": [
+        "apps/android/app/src/main/java/tv/lumen/player/ExoCacheModule.kt"
+      ]
+    },
+    {
+      "id": "lumen/chromecast-receiver@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "chromecast-receiver",
+      "version": 1,
+      "kind": "constraint",
+      "status": "active",
+      "title": "Use the custom Cast receiver, not the Default Media Receiver",
+      "summary": "The Default Media Receiver can't attach our license request headers, so protected titles fail on Chromecast; use app id 9A1E77D3 in prod and 4F8B21C0 in staging.",
+      "content": "- Receiver code: apps/cast-receiver/src/receiver.ts\n- playbackConfig.licenseRequestHandler adds x-lumen-session\n- Register new test devices for staging in the Cast developer console",
+      "paths": [
+        "apps/cast-receiver/src/receiver.ts"
+      ]
+    },
+    {
+      "id": "lumen/llhls-plan@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "llhls-plan",
+      "version": 1,
+      "kind": "plan",
+      "status": "proposed",
+      "title": "Low-latency HLS rollout plan for live events",
+      "summary": "Add LL-HLS with 1s partial segments and blocking playlist reload for live sports, targeting 4-6s glass-to-glass latency.",
+      "content": "1. Packager emits EXT-X-PART with 1s CMAF chunks\n2. Origin supports _HLS_msn/_HLS_part blocking requests\n3. Confirm request collapsing on both CDNs\n4. Player: hls.js lowLatencyMode true\n5. Pilot on one channel; compare rebuffer vs latency",
+      "paths": [
+        "packager/config/hls.ts"
+      ]
+    },
+    {
+      "id": "lumen/source-upload@v1",
+      "project": "lumen",
+      "team": "media-pipeline",
+      "key": "source-upload",
+      "version": 1,
+      "kind": "decision",
+      "status": "archived",
+      "title": "Upload sources with a single presigned S3 PUT",
+      "summary": "Browser uploads go straight to S3 with one presigned PUT, up to 5 GB.",
+      "content": "- server/routes/uploads.ts returns a presigned URL valid for 6h",
+      "paths": [
+        "server/routes/uploads.ts"
+      ]
+    },
+    {
+      "id": "lumen/source-upload@v2",
+      "project": "lumen",
+      "team": "media-pipeline",
+      "key": "source-upload",
+      "version": 2,
+      "kind": "decision",
+      "status": "active",
+      "title": "Resumable uploads through tus with 8 MB chunks",
+      "summary": "Single PUTs kept failing for multi-GB files on hotel Wi-Fi; tusd now accepts resumable uploads and writes to S3 multipart.",
+      "content": "- Client: tus-js-client, chunkSize 8MB, retryDelays [0, 1000, 3000, 5000]\n- Server: tusd with s3store; post-finish hook enqueues the transcode\n- Unfinished uploads expire after 24h",
+      "paths": [
+        "server/uploads/tusd.yaml",
+        "web/src/upload/useUpload.ts"
+      ]
+    },
+    {
+      "id": "lumen/transcode-queue@v1",
+      "project": "lumen",
+      "team": "media-pipeline",
+      "key": "transcode-queue",
+      "version": 1,
+      "kind": "file_summary",
+      "status": "active",
+      "title": "media-pipeline/queue/worker.ts runs transcode jobs from BullMQ",
+      "summary": "The worker pulls jobs from the 'transcode' queue on Redis with concurrency 2 per GPU node, matching the NVENC session limit on our cards.",
+      "content": "- One job = one rendition\n- Concurrency 2 because consumer NVENC caps sessions; L4 nodes could do more\n- 3 retries with exponential backoff, then transcode:dlq\n- Progress published on Redis channel transcode:progress",
+      "paths": [
+        "media-pipeline/queue/worker.ts"
+      ]
+    },
+    {
+      "id": "lumen/autoplay-muted@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "autoplay-muted",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Autoplay with sound is blocked; start previews muted",
+      "summary": "Browsers reject play() with sound before a user gesture, so autoplay previews must start muted and show an unmute button.",
+      "content": "- Error: NotAllowedError: play() failed because the user didn't interact with the document first\n- player/src/ui/UnmuteButton.tsx shows 'Tap to unmute'\n- Always catch the play() promise",
+      "paths": [
+        "player/src/ui/UnmuteButton.tsx"
+      ]
+    },
+    {
+      "id": "lumen/e2e-autoplay-intermittent@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "e2e-autoplay-intermittent",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Intermittent CI failures in playback e2e came from Chromium's autoplay policy",
+      "summary": "Playwright playback specs passed locally but randomly timed out in CI waiting for 'playing'; headless Chromium needed the autoplay flag.",
+      "content": "- e2e/playwright.config.ts: launchOptions.args ['--autoplay-policy=no-user-gesture-required']\n- Symptom: waitForEvent('playing') timeout 30000ms in about 1 of 6 runs\n- Do not add retries to hide it",
+      "paths": [
+        "e2e/playwright.config.ts"
+      ]
+    },
+    {
+      "id": "lumen/signed-url-refresh@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "signed-url-refresh",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Refresh expired CDN signed URLs without stopping playback",
+      "summary": "Segment URLs are signed for 1 hour, so long movies hit 403s near the end; the player now fetches a fresh manifest URL and swaps it in at the current position.",
+      "content": "- On LUMEN-2003 (segment 403) call GET /v1/playback/:id/url\n- hls.loadSource(newUrl), then seek to the saved currentTime\n- Tokens carry exp + path prefix, signed by server/cdn/sign.ts\n- Before the fix: hard error at about 61 minutes",
+      "paths": [
+        "player/src/engine/urlRefresh.ts",
+        "server/cdn/sign.ts"
+      ]
+    },
+    {
+      "id": "lumen/offline-downloads-ios@v1",
+      "project": "lumen",
+      "team": "mobile",
+      "key": "offline-downloads-ios",
+      "version": 1,
+      "kind": "plan",
+      "status": "active",
+      "title": "Offline downloads on iOS with persistable FairPlay keys",
+      "summary": "Use AVAssetDownloadTask and persistable content keys so subscribers can watch on planes; cap at 25 titles and expire after 30 days.",
+      "content": "- AVAssetDownloadURLSession with a background configuration\n- Request persistable keys through AVContentKeySession\n- License: 30 days stored, 48h once playback starts\n- Android version later with ExoPlayer DownloadService",
+      "paths": [
+        "apps/ios/Lumen/Downloads/DownloadManager.swift"
+      ]
+    },
+    {
+      "id": "lumen/audio-track-switch@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "audio-track-switch",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Switching audio language causes a short stall",
+      "summary": "Changing hls.audioTrack flushes the audio buffer; apply the preferred language inside the MANIFEST_PARSED handler so start-up doesn't stall.",
+      "content": "- Read the preferred language from the profile before load\n- Set hls.audioTrack in the MANIFEST_PARSED handler\n- Mid-playback switches still stall ~300ms; accepted",
+      "paths": [
+        "player/src/engine/audioTracks.ts"
+      ]
+    },
+    {
+      "id": "lumen/watched-threshold@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "watched-threshold",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "A title counts as finished at 95% or at the credits cue",
+      "summary": "Mark an episode watched when the position passes 95% of duration or the credits_start cue point, whichever comes first.",
+      "content": "- credits_start comes from the CMS per title\n- Finished titles drop out of 'Continue watching'\n- Next-episode autoplay countdown starts at the same moment",
+      "paths": [
+        "server/routes/progress.ts"
+      ]
+    },
+    {
+      "id": "lumen/player-error-codes@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "player-error-codes",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Player errors use LUMEN-xxxx codes from player/src/errors.ts",
+      "summary": "Every user-visible failure maps to a stable code so support can search logs; never show raw MediaError messages.",
+      "content": "- 1xxx network, 2xxx manifest/segment, 3xxx DRM, 4xxx decode\n- LUMEN-2003 = segment 403, LUMEN-3001 = license request failed\n- Append new codes; never reuse a number",
+      "paths": [
+        "player/src/errors.ts"
+      ]
+    },
+    {
+      "id": "lumen/keyboard-shortcuts@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "keyboard-shortcuts",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Web player keyboard shortcuts",
+      "summary": "Space and k toggle play, j/l jump 10 seconds, f toggles fullscreen, c toggles captions, m mutes.",
+      "content": "- Implemented in player/src/ui/hotkeys.ts\n- Ignore keys while focus is in an input or textarea\n- Matches YouTube muscle memory on purpose",
+      "paths": [
+        "player/src/ui/hotkeys.ts"
+      ]
+    },
+    {
+      "id": "lumen/caption-rendering@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "caption-rendering",
+      "version": 1,
+      "kind": "decision",
+      "status": "archived",
+      "title": "Use native textTracks for captions",
+      "summary": "Let the browser render WebVTT through <track> elements.",
+      "content": "- <track kind='subtitles'> per language",
+      "paths": [
+        "player/src/ui/Player.tsx"
+      ]
+    },
+    {
+      "id": "lumen/caption-rendering@v2",
+      "project": "lumen",
+      "team": "playback",
+      "key": "caption-rendering",
+      "version": 2,
+      "kind": "decision",
+      "status": "active",
+      "title": "Render captions in our own overlay instead of native text tracks",
+      "summary": "Native cue styling differs per browser and ignores user font-size settings; draw cues in a DOM overlay fed by hls.js subtitle events.",
+      "content": "- player/src/ui/CaptionOverlay.tsx\n- Honour user prefs: size S/M/L/XL, background opacity, font\n- Keep textTracks mode 'hidden' so cue events still fire\n- Safari native path uses the same overlay via cuechange",
+      "paths": [
+        "player/src/ui/CaptionOverlay.tsx"
+      ]
+    },
+    {
+      "id": "lumen/qoe-sampling@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "qoe-sampling",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Sample 10% of sessions for detailed QoE, 100% for errors",
+      "summary": "Full per-segment telemetry for every session overloaded the collector; only one session in ten sends detailed events, but every error is reported.",
+      "content": "- Sampling decided once per session in player/src/qoe/sampler.ts\n- Errors and startup failures bypass sampling\n- Dashboards multiply sampled counts by 10",
+      "paths": [
+        "player/src/qoe/sampler.ts"
+      ]
+    },
+    {
+      "id": "lumen/abr-controller-rename@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "abr-controller-rename",
+      "version": 1,
+      "kind": "handoff",
+      "status": "active",
+      "title": "Moved the ABR controller and split out the bandwidth estimator",
+      "summary": "Moved player/src/abr/controller.ts to player/src/abr/abrController.ts and extracted the EWMA logic into player/src/abr/bandwidthEstimator.ts.",
+      "content": "- Update imports: player/src/abr/controller.ts no longer exists\n- Half-life constants now live in bandwidthEstimator.ts\n- Unit tests moved to player/test/abr/",
+      "paths": [
+        "player/src/abr/abrController.ts",
+        "player/src/abr/bandwidthEstimator.ts"
+      ]
+    },
+    {
+      "id": "lumen/ewma-halflife@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "ewma-halflife",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "EWMA half-lives of 3s/9s stop ABR from oscillating",
+      "summary": "With 2s/5s half-lives the player bounced between 720p and 1080p every few segments; 3s fast and 9s slow estimates fixed it.",
+      "content": "- Constants FAST_HALFLIFE / SLOW_HALFLIFE in player/src/abr/controller.ts\n- Use min(fast, slow) for upswitch decisions\n- Verified with the 'sawtooth' network profile",
+      "paths": [
+        "player/src/abr/controller.ts"
+      ]
+    },
+    {
+      "id": "lumen/segment-format@v1",
+      "project": "lumen",
+      "team": "media-pipeline",
+      "key": "segment-format",
+      "version": 1,
+      "kind": "decision",
+      "status": "archived",
+      "title": "Package segments as MPEG-TS",
+      "summary": "TS segments work everywhere, including old smart TVs.",
+      "content": "- ffmpeg -hls_segment_type mpegts",
+      "paths": [
+        "packager/config/hls.ts"
+      ]
+    },
+    {
+      "id": "lumen/segment-format@v2",
+      "project": "lumen",
+      "team": "media-pipeline",
+      "key": "segment-format",
+      "version": 2,
+      "kind": "decision",
+      "status": "active",
+      "title": "Package CMAF fMP4 segments instead of MPEG-TS",
+      "summary": "fMP4 is required for HEVC on Apple devices and lets every client share one set of files; TS container overhead was ~8%.",
+      "content": "- ffmpeg -hls_segment_type fmp4 -hls_fmp4_init_filename init.mp4\n- Tizen 2017 and older lose support; accepted by product",
+      "paths": [
+        "packager/config/hls.ts"
+      ]
+    },
+    {
+      "id": "lumen/hevc-ladder@v1",
+      "project": "lumen",
+      "team": "media-pipeline",
+      "key": "hevc-ladder",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "HEVC renditions only for Apple TV and iOS",
+      "summary": "Encode an extra HEVC ladder for Apple devices; every other client gets H.264. Saves about 30% bandwidth on Apple TV.",
+      "content": "- Master playlist lists HEVC variants with CODECS=\"hvc1...\" so others skip them\n- Android HEVC support is too inconsistent across vendors",
+      "paths": [
+        "packager/config/ladder.ts"
+      ]
+    },
+    {
+      "id": "lumen/bitrate-ladder@v1",
+      "project": "lumen",
+      "team": "media-pipeline",
+      "key": "bitrate-ladder",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Standard H.264 bitrate ladder",
+      "summary": "240p 400k, 360p 800k, 480p 1.4M, 720p 3M, 1080p 6M, plus a 64k AAC audio-only rendition for background listening.",
+      "content": "- Defined in packager/config/ladder.ts\n- Capped VBR, maxrate 1.5x target, bufsize 2x\n- Change only with a quality review (VMAF > 93 at 1080p)",
+      "paths": [
+        "packager/config/ladder.ts"
+      ]
+    },
+    {
+      "id": "lumen/loudness-normalization@v1",
+      "project": "lumen",
+      "team": "media-pipeline",
+      "key": "loudness-normalization",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Normalize audio to -16 LUFS with two-pass loudnorm",
+      "summary": "Creators upload wildly different volume levels; normalize every source to -16 LUFS integrated, -1.5 dBTP true peak.",
+      "content": "- Pass 1 measures, pass 2 applies: ffmpeg -af loudnorm=I=-16:TP=-1.5:LRA=11\n- Done once on the mezzanine, before the ladder",
+      "paths": [
+        "media-pipeline/audio/loudnorm.ts"
+      ]
+    },
+    {
+      "id": "lumen/dash-not-supported@v1",
+      "project": "lumen",
+      "team": "media-pipeline",
+      "key": "dash-not-supported",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "We ship HLS only, no MPEG-DASH",
+      "summary": "One packaging format keeps the pipeline simple; Chrome, Firefox and Android all play HLS through hls.js or ExoPlayer.",
+      "content": "- Partners asking for .mpd get a polite no\n- Revisit only if a TV platform forces it",
+      "paths": []
+    },
+    {
+      "id": "lumen/widevine-security-level@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "widevine-security-level",
+      "version": 1,
+      "kind": "constraint",
+      "status": "active",
+      "title": "Widevine L3 devices are capped at 480p",
+      "summary": "Studio license terms require hardware-backed Widevine L1 for anything above 480p; desktop Chrome is L3 and gets the low rungs only.",
+      "content": "- License proxy reads the security level and sets the max resolution policy\n- Support macro: 'why is Chrome blurry'",
+      "paths": [
+        "server/drm/licenseProxy.ts"
+      ]
+    },
+    {
+      "id": "lumen/drm-key-rotation@v1",
+      "project": "lumen",
+      "team": "media-pipeline",
+      "key": "drm-key-rotation",
+      "version": 1,
+      "kind": "constraint",
+      "status": "active",
+      "title": "One content key per title; no key rotation",
+      "summary": "Rotating keys per period broke playback on first-gen Chromecasts, so each title is encrypted with a single key.",
+      "content": "- Packager uses cbcs with one KID per title\n- Studio contracts allow this for catalogue titles",
+      "paths": [
+        "packager/drm/encrypt.ts"
+      ]
+    },
+    {
+      "id": "lumen/playback-session-api@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "playback-session-api",
+      "version": 1,
+      "kind": "file_summary",
+      "status": "active",
+      "title": "server/routes/playback.ts issues playback sessions",
+      "summary": "Returns the signed manifest URL, a DRM session token and expires_at; checks entitlement and the concurrent stream limit first.",
+      "content": "- POST /v1/playback/:id -> { manifestUrl, drmToken, expiresAt }\n- GET /v1/playback/:id/url refreshes only the signed URL\n- Session stored in Redis for 6h",
+      "paths": [
+        "server/routes/playback.ts"
+      ]
+    },
+    {
+      "id": "lumen/concurrent-streams@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "concurrent-streams",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Limit accounts to 3 concurrent streams via heartbeats",
+      "summary": "Players heartbeat every 60s; a stream counts as gone after two missed heartbeats. The fourth stream is refused with LUMEN-1409.",
+      "content": "- server/playback/heartbeat.ts\n- Heartbeat stops while paused for more than 10 min\n- Family plan raises the limit to 5",
+      "paths": [
+        "server/playback/heartbeat.ts"
+      ]
+    },
+    {
+      "id": "lumen/geo-restrictions@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "geo-restrictions",
+      "version": 1,
+      "kind": "constraint",
+      "status": "active",
+      "title": "Enforce territory rights at the CDN edge",
+      "summary": "Each title has an allowed country list; the edge checks the viewer's country header and denies by default when it is missing.",
+      "content": "- Uses CF-IPCountry / Fastly client.geo.country_code\n- Lists synced from the rights DB into edge KV every 15 min\n- VPN complaints: support macro 'geo-vpn', no allowlist",
+      "paths": [
+        "infra/edge/geo.ts"
+      ]
+    },
+    {
+      "id": "lumen/subtitle-formats@v1",
+      "project": "lumen",
+      "team": "media-pipeline",
+      "key": "subtitle-formats",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Accept SRT and WebVTT subtitle uploads; convert SRT on ingest",
+      "summary": "Everything is stored as WebVTT. SCC and TTML uploads are rejected with a clear message.",
+      "content": "- Conversion in media-pipeline/subtitles/srtToVtt.ts\n- Strip BOM and normalise CRLF before parsing",
+      "paths": [
+        "media-pipeline/subtitles/srtToVtt.ts"
+      ]
+    },
+    {
+      "id": "lumen/ios-now-playing@v1",
+      "project": "lumen",
+      "team": "mobile",
+      "key": "ios-now-playing",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Lock screen shows 'Unknown' unless MPNowPlayingInfoCenter is filled",
+      "summary": "iOS lock-screen and Control Center controls stay blank unless we set nowPlayingInfo with title, artwork and duration.",
+      "content": "- Update elapsed time on seek, not every second\n- Register MPRemoteCommandCenter play/pause/skip handlers",
+      "paths": [
+        "apps/ios/Lumen/Player/NowPlaying.swift"
+      ]
+    },
+    {
+      "id": "lumen/android-min-sdk@v1",
+      "project": "lumen",
+      "team": "mobile",
+      "key": "android-min-sdk",
+      "version": 1,
+      "kind": "constraint",
+      "status": "active",
+      "title": "Android minSdk is 24",
+      "summary": "Android 7.0 is the floor for the ExoPlayer DRM features we rely on; do not raise it without product sign-off.",
+      "content": "- apps/android/app/build.gradle.kts: minSdk = 24\n- ~2% of active devices are on 24-25",
+      "paths": [
+        "apps/android/app/build.gradle.kts"
+      ]
+    },
+    {
+      "id": "lumen/e2e-playwright-config@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "e2e-playwright-config",
+      "version": 1,
+      "kind": "file_summary",
+      "status": "active",
+      "title": "e2e/playwright.config.ts runs playback specs against local test media",
+      "summary": "Specs serve fixture streams from e2e/media through a static server on :4173; the ABR suite runs on Chromium only because throttling uses CDP.",
+      "content": "- Projects: chromium-all, firefox-smoke, webkit-smoke\n- Network.emulateNetworkConditions drives the 'sawtooth' profile\n- Traces kept on first retry only",
+      "paths": [
+        "e2e/playwright.config.ts"
+      ]
+    },
+    {
+      "id": "lumen/license-rate-limit@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "license-rate-limit",
+      "version": 1,
+      "kind": "risk",
+      "status": "active",
+      "title": "KeyVault license server limits us to 50 requests/s per IP",
+      "summary": "Big premieres can exceed the vendor's per-IP limit because all license calls leave through our proxy's few egress IPs; expect 429s.",
+      "content": "- Mitigation in progress: more NAT egress IPs\n- Ask vendor for a raised limit two weeks before big launches",
+      "paths": [
+        "server/drm/licenseProxy.ts"
+      ]
+    },
+    {
+      "id": "lumen/rebuffer-alert@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "rebuffer-alert",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Alert when rebuffer ratio exceeds 1.5% for 15 minutes",
+      "summary": "Rebuffer ratio per CDN is the primary playback health alert; page on-call when it stays above 1.5% for 15 minutes.",
+      "content": "- Grafana panel 'Playback / Rebuffer by CDN'\n- Startup failure rate > 2% is the second alert",
+      "paths": [
+        "infra/alerts/playback.yaml"
+      ]
+    },
+    {
+      "id": "lumen/multi-cdn@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "multi-cdn",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Fastly primary, CloudFront fallback with player-side switching",
+      "summary": "After 3 consecutive segment failures on one CDN the player swaps the host prefix to the other CDN for the rest of the session.",
+      "content": "- Host list returned by the playback session API\n- Switch logged as qoe event cdn_switch",
+      "paths": [
+        "player/src/engine/cdnFailover.ts"
+      ]
+    },
+    {
+      "id": "lumen/segment-retry@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "segment-retry",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Retry failed segments 3 times with backoff before downswitching",
+      "summary": "Segment fetch errors retry with 500ms, 1s, 2s delays; after that ABR drops one rung before the CDN failover logic kicks in.",
+      "content": "- hlsConfig fragLoadPolicy maxNumRetry 3\n- 404s are not retried",
+      "paths": [
+        "player/src/engine/hlsConfig.ts"
+      ]
+    },
+    {
+      "id": "lumen/vfr-audio-desync@v1",
+      "project": "lumen",
+      "team": "media-pipeline",
+      "key": "vfr-audio-desync",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Phone videos with variable frame rate drift out of audio sync",
+      "summary": "VFR sources from phones drifted up to 1s after 20 minutes; normalise to constant frame rate during transcode instead of rejecting them.",
+      "content": "- Detect with ffprobe: r_frame_rate != avg_frame_rate\n- Transcode with -fps_mode cfr at the nominal rate\n- Creators hated the old rejection message",
+      "paths": [
+        "media-pipeline/probe.ts"
+      ]
+    },
+    {
+      "id": "lumen/upload-limits@v1",
+      "project": "lumen",
+      "team": "media-pipeline",
+      "key": "upload-limits",
+      "version": 1,
+      "kind": "constraint",
+      "status": "active",
+      "title": "Uploads are limited to 20 GB and 12 hours of runtime",
+      "summary": "Bigger sources blow the transcode node's scratch disk; the upload page enforces both limits before starting.",
+      "content": "- Checked client-side and again in the tusd pre-create hook",
+      "paths": [
+        "server/uploads/hooks.ts"
+      ]
+    },
+    {
+      "id": "lumen/embed-iframe@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "embed-iframe",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Embeds go through an iframe at /embed/:id with a postMessage API",
+      "summary": "Third-party sites only get the iframe; their origins must be on the allowlist in server/embed/origins.ts.",
+      "content": "- Messages: play, pause, seek, getCurrentTime\n- frame-ancestors CSP built from the allowlist",
+      "paths": [
+        "server/embed/origins.ts",
+        "player/src/embed/bridge.ts"
+      ]
+    },
+    {
+      "id": "lumen/csp-media-blob@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "csp-media-blob",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "CSP needs media-src blob: for MSE playback",
+      "summary": "After tightening our Content-Security-Policy, hls.js playback broke with \"Refused to load media from 'blob:...'\"; MSE needs blob: in media-src.",
+      "content": "- infra/cdn/headers.json: media-src 'self' blob: https://*.lumencdn.net\n- worker-src blob: too, for the hls.js worker",
+      "paths": [
+        "infra/cdn/headers.json"
+      ]
+    },
+    {
+      "id": "lumen/legacy-tv-polyfills@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "legacy-tv-polyfills",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Tizen 2018 and webOS 4 need ES2017 builds plus core-js",
+      "summary": "Old TV browsers crash on optional chaining and lack Promise.allSettled; the TV bundle targets ES2017 with core-js polyfills.",
+      "content": "- vite.config.tv.ts: build.target 'es2017'\n- Symptom: white screen, 'SyntaxError: Unexpected token .'",
+      "paths": [
+        "apps/tv/vite.config.tv.ts"
+      ]
+    },
+    {
+      "id": "lumen/llhls-spike-handoff@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "llhls-spike-handoff",
+      "version": 1,
+      "kind": "handoff",
+      "status": "active",
+      "title": "LL-HLS spike status: blocked on CDN blocking-reload support",
+      "summary": "Packager emits parts correctly and hls.js plays at ~5s latency locally; Fastly collapses blocking requests but CloudFront does not yet.",
+      "content": "- Branch: spike/llhls\n- Next: ask CloudFront account team, or pilot Fastly-only\n- Do not merge the packager change until then",
+      "paths": [
+        "packager/config/hls.ts"
+      ]
+    },
+    {
+      "id": "lumen/dlq-corrupt-sources@v1",
+      "project": "lumen",
+      "team": "media-pipeline",
+      "key": "dlq-corrupt-sources",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Dead-lettered transcode jobs are almost always corrupt sources",
+      "summary": "When jobs land in transcode:dlq, run ffprobe on the source before retrying; 90% are truncated uploads or broken MKV indexes.",
+      "content": "- ffprobe -v error -show_format source.mkv\n- Truncated files report 'moov atom not found'\n- Tell the creator through the upload page instead of retrying blindly",
+      "paths": [
+        "media-pipeline/queue/worker.ts"
+      ]
+    },
+    {
+      "id": "lumen/ffprobe-timeout@v1",
+      "project": "lumen",
+      "team": "media-pipeline",
+      "key": "ffprobe-timeout",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Wrap ffprobe in a 60s timeout",
+      "summary": "ffprobe can hang forever on MKVs with a broken cue index, which blocked a whole worker slot for a day.",
+      "content": "- media-pipeline/probe.ts uses execa with timeout: 60000\n- On timeout, mark the source as corrupt",
+      "paths": [
+        "media-pipeline/probe.ts"
+      ]
+    },
+    {
+      "id": "lumen/source-lifecycle@v1",
+      "project": "lumen",
+      "team": "media-pipeline",
+      "key": "source-lifecycle",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Move mezzanine sources to Glacier after 90 days",
+      "summary": "Original uploads are only needed for re-encodes; an S3 lifecycle rule moves them to Glacier Deep Archive after 90 days.",
+      "content": "- Restores take ~12h; plan ladder changes accordingly\n- Rule defined in infra/s3/lifecycle.json",
+      "paths": [
+        "infra/s3/lifecycle.json"
+      ]
+    },
+    {
+      "id": "lumen/forensic-watermark@v1",
+      "project": "lumen",
+      "team": "media-pipeline",
+      "key": "forensic-watermark",
+      "version": 1,
+      "kind": "plan",
+      "status": "proposed",
+      "title": "Forensic watermarking for premium titles",
+      "summary": "Explore A/B session watermarking for premium titles so leaked copies can be traced to an account.",
+      "content": "- Needs two encodes per segment (A and B variants)\n- CDN edge picks variant per session bit\n- Cost estimate pending",
+      "paths": []
+    },
+    {
+      "id": "lumen/bundle-budget@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "bundle-budget",
+      "version": 1,
+      "kind": "constraint",
+      "status": "active",
+      "title": "Web player bundle must stay under 180 KB gzipped",
+      "summary": "hls.js is lazy-loaded only when native HLS isn't used; size-limit runs in CI and fails the PR above budget.",
+      "content": "- .size-limit.json at repo root\n- Current: 162 KB gz",
+      "paths": [
+        ".size-limit.json"
+      ]
+    },
+    {
+      "id": "lumen/sentry-sourcemaps@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "sentry-sourcemaps",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Upload player source maps with the git SHA as the release",
+      "summary": "Without matching source maps Sentry showed minified stack traces; CI uploads them with release = git SHA and deletes .map files from the CDN.",
+      "content": "- sentry-cli sourcemaps upload --release $GITHUB_SHA dist/\n- Player init passes the same release string",
+      "paths": [
+        ".github/workflows/player.yml"
+      ]
+    },
+    {
+      "id": "lumen/app-store-paywall@v1",
+      "project": "lumen",
+      "team": "mobile",
+      "key": "app-store-paywall",
+      "version": 1,
+      "kind": "risk",
+      "status": "active",
+      "title": "App Review rejects links to web purchase from the iOS paywall",
+      "summary": "Guideline 3.1.1: build 4.12 was rejected for a 'Subscribe on the web' button; iOS must use in-app purchase or show no purchase link.",
+      "content": "- Paywall copy for iOS lives in apps/ios/Lumen/Paywall/\n- Reader-app entitlement not applicable to us",
+      "paths": [
+        "apps/ios/Lumen/Paywall/PaywallView.swift"
+      ]
+    },
+    {
+      "id": "lumen/mobile-release-train@v1",
+      "project": "lumen",
+      "team": "mobile",
+      "key": "mobile-release-train",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Mobile releases ship every second Tuesday",
+      "summary": "iOS and Android cut a release branch release/x.y on Thursday and submit the following Tuesday; hotfixes branch from the release tag.",
+      "content": "- Phased rollout 7 days on both stores\n- Feature flags for anything unfinished",
+      "paths": []
+    },
+    {
+      "id": "lumen/android-tv-focus@v1",
+      "project": "lumen",
+      "team": "mobile",
+      "key": "android-tv-focus",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "D-pad focus is lost after the seek bar hides on Android TV",
+      "summary": "When the controller auto-hides, focus falls to nothing and the remote stops responding; request focus on the play button when controls reappear.",
+      "content": "- PlayerControlView.setControllerVisibilityListener -> playButton.requestFocus()\n- Reproduced on Chromecast with Google TV",
+      "paths": [
+        "apps/android/app/src/main/java/tv/lumen/player/TvPlayerFragment.kt"
+      ]
+    },
+    {
+      "id": "lumen/player-theming@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "player-theming",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Theme the player through CSS custom properties",
+      "summary": "Partners customise --lumen-accent, --lumen-font and --lumen-radius; components never use inline styles.",
+      "content": "- Defaults in player/src/ui/theme.css\n- Embeds accept a theme query param mapped to these variables",
+      "paths": [
+        "player/src/ui/theme.css"
+      ]
+    },
+    {
+      "id": "lumen/player-events@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "player-events",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Public player events use the lumen: prefix",
+      "summary": "Events exposed to host pages are named lumen:play, lumen:pause, lumen:ended, lumen:error, lumen:qualitychange; payloads are versioned.",
+      "content": "- Payload includes v: 1\n- Never rename an event; add a new one and deprecate",
+      "paths": [
+        "player/src/embed/bridge.ts"
+      ]
+    },
+    {
+      "id": "lumen/ci-player-workflow@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "ci-player-workflow",
+      "version": 1,
+      "kind": "file_summary",
+      "status": "active",
+      "title": ".github/workflows/player.yml runs lint, unit, size-limit and Playwright",
+      "summary": "The player workflow runs on every PR touching player/ or e2e/; Playwright shards across 3 runners.",
+      "content": "- Jobs: lint, unit (vitest), size, e2e (3 shards)\n- Uploads Playwright traces as artifacts on failure",
+      "paths": [
+        ".github/workflows/player.yml"
+      ]
+    },
+    {
+      "id": "lumen/staging-env@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "staging-env",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Staging is staging.lumen.tv with test DRM keys",
+      "summary": "Staging uses the KeyVault sandbox tenant and the staging Cast receiver; never point staging players at production license URLs.",
+      "content": "- .env.staging has KEYVAULT_TENANT=sandbox\n- Test titles tagged 'qa-*' in the CMS",
+      "paths": [
+        ".env.staging.example"
+      ]
+    },
+    {
+      "id": "lumen/ladder-1440p@v1",
+      "project": "lumen",
+      "team": "media-pipeline",
+      "key": "ladder-1440p",
+      "version": 1,
+      "kind": "plan",
+      "status": "proposed",
+      "title": "Add a 1440p rung for desktop and TV",
+      "summary": "Large monitors upscale 1080p visibly; proposal to add 1440p at 10 Mbps for titles with 4K sources.",
+      "content": "- Only for sources >= 2160p\n- Needs CDN cost estimate first",
+      "paths": [
+        "packager/config/ladder.ts"
+      ]
+    },
+    {
+      "id": "lumen/seek-accuracy@v1",
+      "project": "lumen",
+      "team": "mobile",
+      "key": "seek-accuracy",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Seeks land up to 2s early on Android without exact seeking",
+      "summary": "ExoPlayer snaps seeks to the previous keyframe by default; resume points looked wrong, so we use SeekParameters.EXACT for resume.",
+      "content": "- Use CLOSEST_SYNC for scrubbing (faster), EXACT for resume\n- Web is unaffected",
+      "paths": [
+        "apps/android/app/src/main/java/tv/lumen/player/PlayerController.kt"
+      ]
+    },
+    {
+      "id": "lumen/fixtures-after-ffmpeg@v1",
+      "project": "lumen",
+      "team": "media-pipeline",
+      "key": "fixtures-after-ffmpeg",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Regenerate test media fixtures after any ffmpeg upgrade",
+      "summary": "Golden checksums in packager tests are tied to the exact ffmpeg build; after bumping ffmpeg run make fixtures and commit the new files.",
+      "content": "- make fixtures rebuilds e2e/media and packager/test/golden\n- Takes ~4 minutes",
+      "paths": [
+        "Makefile",
+        "packager/test/golden/"
+      ]
+    },
+    {
+      "id": "lumen/fixtures-make-target@v1",
+      "project": "lumen",
+      "team": "media-pipeline",
+      "key": "fixtures-make-target",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Run `make fixtures` whenever the ffmpeg version changes",
+      "summary": "The fixture clips and their golden hashes must be rebuilt in the same PR that changes the ffmpeg pin.",
+      "content": "- Reviewers: reject ffmpeg bumps without fixture changes",
+      "paths": [
+        "Makefile"
+      ]
+    },
+    {
+      "id": "lumen/fixtures-checksum-mismatch@v1",
+      "project": "lumen",
+      "team": "media-pipeline",
+      "key": "fixtures-checksum-mismatch",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Checksum mismatch in packager tests usually means stale fixtures",
+      "summary": "If packager tests fail with 'segment hash mismatch' right after an ffmpeg bump, the fixtures are stale, not the code; rebuild them.",
+      "content": "- Don't 'fix' the expected hashes by hand\n- make fixtures, then rerun",
+      "paths": [
+        "packager/test/golden/"
+      ]
+    },
+    {
+      "id": "lumen/fixtures-handoff@v1",
+      "project": "lumen",
+      "team": "media-pipeline",
+      "key": "fixtures-handoff",
+      "version": 1,
+      "kind": "handoff",
+      "status": "active",
+      "title": "Heads-up: fixtures need rebuilding for the new ffmpeg",
+      "summary": "I bumped the packager image to ffmpeg 6.1.1 but did not regenerate the test media; the next agent should run make fixtures before touching packager tests.",
+      "content": "- Branch: chore/ffmpeg-6.1.1\n- Expect golden hash failures until rebuilt",
+      "paths": [
+        "media-pipeline/Dockerfile"
+      ]
+    },
+    {
+      "id": "lumen/fixtures-script-old@v1",
+      "project": "lumen",
+      "team": "media-pipeline",
+      "key": "fixtures-script-old",
+      "version": 1,
+      "kind": "convention",
+      "status": "archived",
+      "title": "Rebuild fixtures with scripts/fixtures.sh after ffmpeg updates",
+      "summary": "Helper script that regenerates the test clips whenever ffmpeg changes.",
+      "content": "- bash scripts/fixtures.sh --all",
+      "paths": [
+        "scripts/fixtures.sh"
+      ]
+    },
+    {
+      "id": "lumen/fairplay-simulator@v1",
+      "project": "lumen",
+      "team": "mobile",
+      "key": "fairplay-simulator",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "FairPlay doesn't work in the iOS Simulator",
+      "summary": "Protected streams fail in the Simulator with a generic AVFoundation error; DRM can only be verified on a physical iPhone or iPad.",
+      "content": "- Error: AVFoundationErrorDomain -11800\n- Not a bug in our key loader",
+      "paths": []
+    },
+    {
+      "id": "lumen/physical-device-drm-pip@v1",
+      "project": "lumen",
+      "team": "mobile",
+      "key": "physical-device-drm-pip",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Use a physical iPhone for DRM and PiP checks",
+      "summary": "Before merging iOS player changes, test FairPlay playback and Picture in Picture on real hardware, not the Simulator.",
+      "content": "- Shared test devices are in the QA drawer, booked in #mobile",
+      "paths": []
+    },
+    {
+      "id": "lumen/simulator-pip-lies@v1",
+      "project": "lumen",
+      "team": "mobile",
+      "key": "simulator-pip-lies",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "The Simulator misreports Picture in Picture behaviour",
+      "summary": "PiP looked fine in the Simulator but failed on devices; only trust hardware for PiP behaviour.",
+      "content": "- Simulator ignored the audio session requirement",
+      "paths": []
+    },
+    {
+      "id": "lumen/ios-merge-device-check@v1",
+      "project": "lumen",
+      "team": "mobile",
+      "key": "ios-merge-device-check",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Real-device run required before merging iOS player PRs",
+      "summary": "Reviewers should ask for a device test note in the PR; Simulator-only testing is not enough for playback changes.",
+      "content": "- PR template has a 'Tested on device' checkbox",
+      "paths": [
+        ".github/pull_request_template.md"
+      ]
+    },
+    {
+      "id": "lumen/airplay-qa-device@v1",
+      "project": "lumen",
+      "team": "mobile",
+      "key": "airplay-qa-device",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "AirPlay and FairPlay QA needs real devices",
+      "summary": "The Simulator can't AirPlay or decrypt FairPlay; QA plays protected titles on an iPhone and casts them to an Apple TV.",
+      "content": "- Use the 'qa-drm' title set on staging",
+      "paths": []
+    },
+    {
+      "id": "lumen/ie11-mp4-fallback@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "ie11-mp4-fallback",
+      "version": 1,
+      "kind": "decision",
+      "status": "archived",
+      "title": "Serve progressive MP4 to IE11",
+      "summary": "IE11 can't do MSE reliably, so give it a single 720p MP4 file.",
+      "content": "- player/src/engine/legacy.ts picks /progressive/720.mp4",
+      "paths": [
+        "player/src/engine/legacy.ts"
+      ]
+    },
+    {
+      "id": "lumen/videojs-shell@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "videojs-shell",
+      "version": 1,
+      "kind": "decision",
+      "status": "archived",
+      "title": "Build the player UI on video.js",
+      "summary": "video.js gives us controls, plugins and skins for free.",
+      "content": "- videojs-contrib-hls for streaming",
+      "paths": [
+        "player/src/ui/Player.tsx"
+      ]
+    },
+    {
+      "id": "lumen/local-disk-uploads@v1",
+      "project": "lumen",
+      "team": "media-pipeline",
+      "key": "local-disk-uploads",
+      "version": 1,
+      "kind": "decision",
+      "status": "archived",
+      "title": "Store uploads on local disk under /var/lumen/uploads",
+      "summary": "Simplest option while we have one transcode box; back up nightly with rsync.",
+      "content": "- Disk: 2 TB NVMe",
+      "paths": []
+    },
+    {
+      "id": "lumen/travis-packager@v1",
+      "project": "lumen",
+      "team": "media-pipeline",
+      "key": "travis-packager",
+      "version": 1,
+      "kind": "convention",
+      "status": "archived",
+      "title": "Packager tests run on Travis CI",
+      "summary": "Travis builds the ffmpeg image and runs packager tests on every push.",
+      "content": "- .travis.yml at the root",
+      "paths": [
+        ".travis.yml"
+      ]
+    },
+    {
+      "id": "lumen/canvas-thumbnails@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "canvas-thumbnails",
+      "version": 1,
+      "kind": "decision",
+      "status": "archived",
+      "title": "Generate seek thumbnails in the browser with canvas",
+      "summary": "Draw frames to a canvas while the video loads to build hover previews without server work.",
+      "content": "- Seeks a hidden video element every 10s",
+      "paths": [
+        "player/src/ui/SeekPreview.tsx"
+      ]
+    },
+    {
+      "id": "lumen/firebase-qoe@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "firebase-qoe",
+      "version": 1,
+      "kind": "decision",
+      "status": "archived",
+      "title": "Send QoE analytics to Firebase",
+      "summary": "Firebase Analytics is free and already in the mobile apps.",
+      "content": "- logEvent('rebuffer', ...)",
+      "paths": []
+    },
+    {
+      "id": "lumen/drm-3001-firefox@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "drm-3001-firefox",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "LUMEN-3001 on Firefox right after install means the Widevine CDM isn't ready",
+      "summary": "Fresh Firefox profiles download the Widevine module in the background; until then license requests fail and we show LUMEN-3001.",
+      "content": "- Detect via requestMediaKeySystemAccess rejection\n- Show 'Firefox is still setting up protected playback, try again in a minute'",
+      "paths": [
+        "player/src/drm/eme.ts"
+      ]
+    },
+    {
+      "id": "lumen/tv-remote-keycodes@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "tv-remote-keycodes",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "TV remote key codes are mapped in apps/tv/src/keys.ts",
+      "summary": "Back is 10009 on Tizen and 461 on webOS; media keys differ per platform, so all handlers go through the shared key map.",
+      "content": "- Register Tizen keys with tizen.tvinputdevice.registerKey\n- Never compare raw keyCodes in components",
+      "paths": [
+        "apps/tv/src/keys.ts"
+      ]
+    },
+    {
+      "id": "lumen/cms-publish-webhook@v1",
+      "project": "lumen",
+      "team": "media-pipeline",
+      "key": "cms-publish-webhook",
+      "version": 1,
+      "kind": "file_summary",
+      "status": "active",
+      "title": "server/cms/webhook.ts publishes titles when encoding completes",
+      "summary": "The pipeline calls this webhook after the last required rendition finishes; it flips the title to published and purges the CDN path.",
+      "content": "- HMAC header x-lumen-signature\n- Idempotent on title id + pipeline run id",
+      "paths": [
+        "server/cms/webhook.ts"
+      ]
+    },
+    {
+      "id": "lumen/poster-frame@v1",
+      "project": "lumen",
+      "team": "media-pipeline",
+      "key": "poster-frame",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Default poster frame is taken at 10% of duration",
+      "summary": "If the creator doesn't pick a poster, we grab a 1280x720 JPEG at 10% of runtime, skipping fully black frames.",
+      "content": "- ffmpeg -ss <t> -frames:v 1 with blackframe filter check",
+      "paths": [
+        "media-pipeline/poster.ts"
+      ]
+    },
+    {
+      "id": "lumen/android-background-playback@v1",
+      "project": "lumen",
+      "team": "mobile",
+      "key": "android-background-playback",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Android 14 stops background audio without a media foreground service",
+      "summary": "Playback died a few seconds after leaving the app on Android 14; the player must run in a MediaSessionService with foregroundServiceType mediaPlayback.",
+      "content": "- Manifest: android:foregroundServiceType=\"mediaPlayback\"\n- Permission FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+      "paths": [
+        "apps/android/app/src/main/AndroidManifest.xml"
+      ]
+    },
+    {
+      "id": "lumen/hlsjs-version-pin@v1",
+      "project": "lumen",
+      "team": "playback",
+      "key": "hlsjs-version-pin",
+      "version": 1,
+      "kind": "constraint",
+      "status": "active",
+      "title": "Pin hls.js to 1.5.x",
+      "summary": "hls.js 1.6 betas changed error event payloads our LUMEN code mapping depends on; stay on 1.5.x until errors.ts is updated.",
+      "content": "- package.json: \"hls.js\": \"~1.5.17\"",
+      "paths": [
+        "player/package.json",
+        "player/src/errors.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/money-integer-cents@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "money-integer-cents",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Store money as integer minor units, never floats",
+      "summary": "All amounts are BigInt columns in cents (amount_cents); converting to decimals happens only at display time.",
+      "content": "- Prisma: amountCents BigInt\n- JS side: bigint or dinero.js objects, never Number math\n- 0.1 + 0.2 bug shipped once in the totals footer",
+      "paths": [
+        "prisma/schema.prisma",
+        "lib/money.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/tax-rounding-half-even@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "tax-rounding-half-even",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Round tax per line item with banker's rounding",
+      "summary": "Compute tax on each line and round half-to-even so large invoices don't drift upward; totals are the sum of rounded lines.",
+      "content": "- lib/tax/compute.ts uses dinero.js with HALF_EVEN\n- Matches what Stripe Tax does per line\n- Customer-visible difference is at most a cent per line",
+      "paths": [
+        "lib/tax/compute.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/tax-rounding-half-up@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "tax-rounding-half-up",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Round tax once on the invoice total, half-up",
+      "summary": "Accountants expect tax computed on the subtotal and rounded half-up; per-line rounding produced totals that didn't match their spreadsheets.",
+      "content": "- Sum unrounded line taxes, round once at the end with HALF_UP\n- Support tickets #311 and #338 came from per-line rounding\n- Same rule for credit notes",
+      "paths": [
+        "lib/tax/compute.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/invoice-numbering@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "invoice-numbering",
+      "version": 1,
+      "kind": "decision",
+      "status": "archived",
+      "title": "Use the invoice row id as the invoice number",
+      "summary": "The autoincrement primary key is already unique and sequential, so show it as the number.",
+      "content": "- Display as INV-{id}",
+      "paths": [
+        "prisma/schema.prisma"
+      ]
+    },
+    {
+      "id": "ledgerly/invoice-numbering@v2",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "invoice-numbering",
+      "version": 2,
+      "kind": "decision",
+      "status": "archived",
+      "title": "Per-org gapless counter table for invoice numbers",
+      "summary": "Numbers must be per organization; allocate them from an org_counters row locked with SELECT ... FOR UPDATE when the invoice is created.",
+      "content": "- Allocated at creation time\n- Each org starts at 1",
+      "paths": [
+        "lib/invoices/numbering.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/invoice-numbering@v3",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "invoice-numbering",
+      "version": 3,
+      "kind": "decision",
+      "status": "active",
+      "title": "Allocate invoice numbers from per-org Postgres sequences; gaps are fine",
+      "summary": "The locked counter row became a hot spot during bulk recurring runs; per-org sequences are lock-free and an occasional gap from a rolled-back transaction is acceptable.",
+      "content": "- CREATE SEQUENCE invoice_no_org_<id> on org creation\n- nextval() at finalization, not draft creation\n- Deadlocks in the recurring job disappeared",
+      "paths": [
+        "lib/invoices/numbering.ts",
+        "prisma/migrations/"
+      ]
+    },
+    {
+      "id": "ledgerly/invoice-numbers-gapless@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "invoice-numbers-gapless",
+      "version": 1,
+      "kind": "constraint",
+      "status": "active",
+      "title": "Invoice numbers must be strictly consecutive with no gaps",
+      "summary": "Tax authorities in several EU countries (e.g. Spain, Portugal) reject invoice series with missing numbers, so numbering must stay gapless even if it costs a row lock.",
+      "content": "- Allocate inside the finalize transaction from a locked counter row\n- Never use Postgres sequences: rollbacks burn numbers\n- A voided invoice keeps its number",
+      "paths": [
+        "lib/invoices/numbering.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/drafts-hard-delete@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "drafts-hard-delete",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Hard-delete draft invoices",
+      "summary": "Drafts were never sent to anyone, so deleting one removes the row and its line items for real; keeping them clutters lists and exports.",
+      "content": "- DELETE cascades to line_items\n- Only allowed while status = draft\n- No audit entry needed for drafts",
+      "paths": [
+        "app/(dashboard)/invoices/actions.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/soft-delete-everything@v1",
+      "project": "ledgerly",
+      "team": "platform",
+      "key": "soft-delete-everything",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Never hard-delete invoices, drafts included; set deleted_at",
+      "summary": "Support keeps needing to restore 'accidentally deleted' drafts, and audit history must be complete, so every invoice delete is a soft delete.",
+      "content": "- deleted_at timestamptz, filtered by the Prisma extension\n- Restore button in the admin panel\n- Purge job is not allowed for invoices",
+      "paths": [
+        "lib/db/softDelete.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/stripe-webhook-idempotency@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "stripe-webhook-idempotency",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Stripe retries webhooks; dedupe on event.id",
+      "summary": "Duplicate payment_intent.succeeded deliveries recorded payments twice; store each event.id in processed_events with a unique constraint and return 200 on duplicates.",
+      "content": "- INSERT ... ON CONFLICT DO NOTHING, skip work when 0 rows\n- Retries can arrive days later\n- Never return 500 for an already-processed event",
+      "paths": [
+        "app/api/stripe/webhook/route.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/stripe-webhook-raw-body@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "stripe-webhook-raw-body",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Stripe signature check fails when the body is parsed",
+      "summary": "'No signatures found matching the expected signature for payload' means Next parsed the JSON before verification; disable bodyParser in pages/api/webhooks/stripe.ts and read the raw buffer.",
+      "content": "- export const config = { api: { bodyParser: false } }\n- Use micro's buffer(req) before stripe.webhooks.constructEvent\n- STRIPE_WEBHOOK_SECRET differs per environment",
+      "paths": [
+        "pages/api/webhooks/stripe.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/app-router-webhooks@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "app-router-webhooks",
+      "version": 1,
+      "kind": "handoff",
+      "status": "active",
+      "title": "Stripe webhook moved to the App Router",
+      "summary": "Moved pages/api/webhooks/stripe.ts to app/api/stripe/webhook/route.ts; use await req.text() for the raw body, there is no bodyParser config anymore.",
+      "content": "- Update the endpoint URL in the Stripe dashboard to /api/stripe/webhook\n- Old /api/webhooks/stripe returns 410\n- Idempotency table unchanged",
+      "paths": [
+        "app/api/stripe/webhook/route.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/pdf-rendering@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "pdf-rendering",
+      "version": 1,
+      "kind": "decision",
+      "status": "archived",
+      "title": "Render invoice PDFs with Puppeteer in lib/pdf.ts",
+      "summary": "Print the invoice HTML page to PDF with headless Chrome so the PDF matches the web view exactly.",
+      "content": "- lib/pdf.ts launches puppeteer-core with @sparticuz/chromium\n- 3-5s per PDF",
+      "paths": [
+        "lib/pdf.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/pdf-rendering@v2",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "pdf-rendering",
+      "version": 2,
+      "kind": "decision",
+      "status": "active",
+      "title": "Switch PDF generation to @react-pdf/renderer",
+      "summary": "Headless Chrome hit the serverless size limit and took seconds per invoice; moved lib/pdf.ts to lib/invoices/renderPdf.tsx built on @react-pdf/renderer.",
+      "content": "- ~200ms per PDF, no browser binary\n- Layout components in lib/invoices/pdf/\n- lib/pdf.ts was deleted",
+      "paths": [
+        "lib/invoices/renderPdf.tsx"
+      ]
+    },
+    {
+      "id": "ledgerly/pdf-fonts@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "pdf-fonts",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Embed fonts or the euro sign renders as a box",
+      "summary": "PDFs opened in some Windows viewers showed boxes instead of the euro sign; register the Inter TTF files explicitly in lib/pdf.ts.",
+      "content": "- Font.register({ family: 'Inter', src: '/fonts/Inter-Regular.ttf' })\n- Don't rely on system fonts in PDFs",
+      "paths": [
+        "lib/pdf.ts",
+        "public/fonts/"
+      ]
+    },
+    {
+      "id": "ledgerly/email-provider@v1",
+      "project": "ledgerly",
+      "team": "platform",
+      "key": "email-provider",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Transactional email goes through Postmark",
+      "summary": "Postmark's 'outbound' stream sends invoices and receipts; reminders use a separate stream so a reminder spike can't hurt deliverability of invoices.",
+      "content": "- POSTMARK_SERVER_TOKEN per environment\n- Streams: outbound, reminders\n- DKIM and Return-Path set up on mail.ledgerly.app",
+      "paths": [
+        "lib/email/send.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/payment-reminders@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "payment-reminders",
+      "version": 1,
+      "kind": "decision",
+      "status": "archived",
+      "title": "Send payment reminders at 7, 14 and 30 days overdue",
+      "summary": "Three reminders after the due date nudge late payers.",
+      "content": "- Nightly job sends overdue reminders",
+      "paths": [
+        "lib/reminders/schedule.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/payment-reminders@v2",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "payment-reminders",
+      "version": 2,
+      "kind": "decision",
+      "status": "active",
+      "title": "Remind 3 days before due, on the due date and 7 days after",
+      "summary": "Pre-due reminders got clients paying on time far more than overdue nags; cap at three reminders per invoice.",
+      "content": "- lib/reminders/schedule.ts computes the three dates at finalization\n- Org setting can turn reminders off per client\n- Stop immediately when the balance hits zero",
+      "paths": [
+        "lib/reminders/schedule.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/recurring-invoices@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "recurring-invoices",
+      "version": 1,
+      "kind": "file_summary",
+      "status": "archived",
+      "title": "Recurring invoices run from an hourly cron",
+      "summary": "An hourly job generates any recurring invoice whose next_run_at has passed.",
+      "content": "- /api/cron/recurring every hour",
+      "paths": [
+        "lib/recurring/scheduler.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/recurring-invoices@v2",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "recurring-invoices",
+      "version": 2,
+      "kind": "file_summary",
+      "status": "active",
+      "title": "lib/recurring/scheduler.ts generates recurring invoices daily at 02:00 UTC",
+      "summary": "Hourly runs created duplicates when a run overlapped the next one; now a single daily Vercel cron run, idempotent per (template_id, period).",
+      "content": "- Unique index on recurring_runs(template_id, period_start)\n- Endpoint /api/cron/recurring checks CRON_SECRET\n- Sends the invoice email only if the template has auto_send",
+      "paths": [
+        "lib/recurring/scheduler.ts",
+        "vercel.json"
+      ]
+    },
+    {
+      "id": "ledgerly/due-date-timezone@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "due-date-timezone",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Store due dates as DATE, not timestamptz",
+      "summary": "Computing due dates in UTC made invoices for New Zealand customers due a day early; due dates are plain calendar dates in the org's timezone.",
+      "content": "- Column type @db.Date\n- Compute 'today' with the org timezone (date-fns-tz)\n- Overdue checks compare dates, not instants",
+      "paths": [
+        "prisma/schema.prisma",
+        "lib/dates.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/vat-reverse-charge@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "vat-reverse-charge",
+      "version": 1,
+      "kind": "constraint",
+      "status": "active",
+      "title": "EU B2B cross-border invoices use reverse charge",
+      "summary": "When seller and buyer are VAT-registered in different EU countries, charge 0% VAT and print the reverse-charge note; requires a validated VAT ID.",
+      "content": "- Note text: 'Reverse charge - Article 196, Council Directive 2006/112/EC'\n- Both VAT IDs must appear on the invoice\n- Validation via VIES before finalizing",
+      "paths": [
+        "lib/tax/reverseCharge.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/vies-downtime@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "vies-downtime",
+      "version": 1,
+      "kind": "risk",
+      "status": "active",
+      "title": "VIES VAT validation is often unavailable",
+      "summary": "The EU VIES service has frequent member-state outages, which blocked finalizing reverse-charge invoices; cache successful validations for 30 days and allow a logged manual override.",
+      "content": "- Error seen: MS_UNAVAILABLE\n- Override writes an audit_events row with the user id",
+      "paths": [
+        "lib/tax/vies.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/org-scope-queries@v1",
+      "project": "ledgerly",
+      "team": "platform",
+      "key": "org-scope-queries",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Every Prisma query on tenant data must filter by orgId",
+      "summary": "Use db.forOrg(orgId) from lib/db/tenant.ts or add where: { orgId } yourself; an unscoped query on invoices or clients is a data leak.",
+      "content": "- Applies to findMany, count, aggregate and updateMany\n- Applies to raw SQL too",
+      "paths": [
+        "lib/db/tenant.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/tenant-filter-reminder@v1",
+      "project": "ledgerly",
+      "team": "platform",
+      "key": "tenant-filter-reminder",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "A missing orgId filter leaked another company's clients in staging",
+      "summary": "The client autocomplete queried clients without the org filter and showed other tenants' names; always scope tenant queries to the current org.",
+      "content": "- Found in staging, never reached prod\n- Added a test that two orgs can't see each other's clients",
+      "paths": [
+        "app/(dashboard)/clients/search.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/multi-tenant-where@v1",
+      "project": "ledgerly",
+      "team": "platform",
+      "key": "multi-tenant-where",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Always include the organization filter on tenant tables",
+      "summary": "Invoices, clients, payments and items belong to an organization; every read and write needs the org condition.",
+      "content": "- No exceptions for admin-looking pages",
+      "paths": []
+    },
+    {
+      "id": "ledgerly/org-id-review-check@v1",
+      "project": "ledgerly",
+      "team": "platform",
+      "key": "org-id-review-check",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Code review: reject tenant queries without an org filter",
+      "summary": "Reviewers check every new query on tenant data for the orgId condition before approving.",
+      "content": "- Grep the diff for prisma.invoice / prisma.client calls",
+      "paths": []
+    },
+    {
+      "id": "ledgerly/tenancy-handoff@v1",
+      "project": "ledgerly",
+      "team": "platform",
+      "key": "tenancy-handoff",
+      "version": 1,
+      "kind": "handoff",
+      "status": "active",
+      "title": "Reminder for the next session: scope everything to the current org",
+      "summary": "While finishing the reports page, remember that every invoice, client and payment query needs the orgId from the session.",
+      "content": "- Reports page still has two TODOs for this",
+      "paths": [
+        "app/(dashboard)/reports/page.tsx"
+      ]
+    },
+    {
+      "id": "ledgerly/migrate-before-seed@v1",
+      "project": "ledgerly",
+      "team": "platform",
+      "key": "migrate-before-seed",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Run migrations before seeding",
+      "summary": "Always apply Prisma migrations before running the seed script; the seed assumes the latest schema.",
+      "content": "- pnpm prisma migrate deploy && pnpm prisma db seed",
+      "paths": [
+        "prisma/seed.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/seed-fails-missing-table@v1",
+      "project": "ledgerly",
+      "team": "platform",
+      "key": "seed-fails-missing-table",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "`prisma db seed` fails with 'relation does not exist' on an unmigrated database",
+      "summary": "Seeding a fresh database errors with 'relation \"Invoice\" does not exist' until the migrations have been applied; migrate first, then seed.",
+      "content": "- Same error appears on new preview databases",
+      "paths": [
+        "prisma/seed.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/local-setup-order@v1",
+      "project": "ledgerly",
+      "team": "platform",
+      "key": "local-setup-order",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Local setup order: migrate, then seed",
+      "summary": "On a new machine: start Postgres, apply migrations, then run the seed. Seeding first always fails.",
+      "content": "- docker compose up -d db\n- pnpm prisma migrate deploy\n- pnpm prisma db seed",
+      "paths": [
+        "docker-compose.yml"
+      ]
+    },
+    {
+      "id": "ledgerly/ci-db-steps@v1",
+      "project": "ledgerly",
+      "team": "platform",
+      "key": "ci-db-steps",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "CI must apply migrations before running the seed script",
+      "summary": "The test database in CI is empty; the workflow runs migrate deploy before the seed step and before tests.",
+      "content": "- .github/workflows/ci.yml steps: migrate, seed, test",
+      "paths": [
+        ".github/workflows/ci.yml"
+      ]
+    },
+    {
+      "id": "ledgerly/seed-after-migrate-handoff@v1",
+      "project": "ledgerly",
+      "team": "platform",
+      "key": "seed-after-migrate-handoff",
+      "version": 1,
+      "kind": "handoff",
+      "status": "active",
+      "title": "Note: on fresh databases always migrate first and seed second",
+      "summary": "I lost an hour to a failing seed on a new branch database; the schema wasn't migrated yet.",
+      "content": "- Neon branch databases start empty",
+      "paths": []
+    },
+    {
+      "id": "ledgerly/reset-db-order@v1",
+      "project": "ledgerly",
+      "team": "platform",
+      "key": "reset-db-order",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "After resetting the dev database, apply migrations before the seed",
+      "summary": "Dropping the dev DB and running only the seed leaves no tables; re-run migrations first.",
+      "content": "- prisma migrate reset does both in the right order",
+      "paths": []
+    },
+    {
+      "id": "ledgerly/seed-order-old@v1",
+      "project": "ledgerly",
+      "team": "platform",
+      "key": "seed-order-old",
+      "version": 1,
+      "kind": "convention",
+      "status": "archived",
+      "title": "Run the seed, then knex migrate:latest",
+      "summary": "Seed data first so migrations can backfill from it.",
+      "content": "- npm run seed && npx knex migrate:latest",
+      "paths": [
+        "db/seeds/"
+      ]
+    },
+    {
+      "id": "ledgerly/session-renewal@v1",
+      "project": "ledgerly",
+      "team": "platform",
+      "key": "session-renewal",
+      "version": 1,
+      "kind": "decision",
+      "status": "archived",
+      "title": "Expire login sessions after 30 minutes",
+      "summary": "Short sessions are safer for a finance app.",
+      "content": "- NextAuth session.maxAge = 1800",
+      "paths": [
+        "lib/auth/options.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/session-renewal@v2",
+      "project": "ledgerly",
+      "team": "platform",
+      "key": "session-renewal",
+      "version": 2,
+      "kind": "decision",
+      "status": "active",
+      "title": "Rolling 30-day sessions renewed once a day",
+      "summary": "30-minute sessions logged accountants out mid-invoice; sessions now last 30 days and are renewed at most once every 24h of activity.",
+      "content": "- NextAuth session: { maxAge: 30 days, updateAge: 24h }\n- Sensitive actions (bank details, deleting the org) ask for a fresh magic link",
+      "paths": [
+        "lib/auth/options.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/xero-token-refresh@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "xero-token-refresh",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Xero refresh tokens are single-use; save the new one atomically",
+      "summary": "Xero access tokens expire after 30 minutes and every refresh returns a new refresh token; losing it leads to 'invalid_grant' and a forced reconnect.",
+      "content": "- Refresh inside a transaction that stores both tokens\n- Lock per connection to avoid two parallel refreshes\n- Refresh tokens expire after 60 days of no use",
+      "paths": [
+        "lib/integrations/xero/client.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/quickbooks-sync@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "quickbooks-sync",
+      "version": 1,
+      "kind": "plan",
+      "status": "proposed",
+      "title": "QuickBooks Online sync after Xero",
+      "summary": "Reuse the Xero sync design for QuickBooks: push invoices and contacts, pull payments.",
+      "content": "- Needs Intuit app review\n- Map tax codes per region",
+      "paths": []
+    },
+    {
+      "id": "ledgerly/csv-export@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "csv-export",
+      "version": 1,
+      "kind": "convention",
+      "status": "archived",
+      "title": "CSV exports use semicolons",
+      "summary": "Semicolon separators open correctly in European Excel.",
+      "content": "- Separator ';', decimal comma",
+      "paths": [
+        "lib/export/csv.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/csv-export@v2",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "csv-export",
+      "version": 2,
+      "kind": "convention",
+      "status": "active",
+      "title": "CSV exports: UTF-8 with BOM, comma separator, dot decimals",
+      "summary": "Semicolons broke imports into accounting tools; use commas, ISO dates and dot decimals, and add a BOM so Excel detects UTF-8.",
+      "content": "- '\\uFEFF' prefix\n- Amounts as 1234.50 without thousands separators\n- Column order documented in docs/exports.md",
+      "paths": [
+        "lib/export/csv.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/partial-payments@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "partial-payments",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Invoices accept partial payments",
+      "summary": "Status becomes partially_paid when some but not all of the total is received; the balance is computed from the payments table, never stored.",
+      "content": "- balance = total - sum(payments) - sum(credit notes)\n- Overpayments create a client credit",
+      "paths": [
+        "lib/invoices/balance.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/credit-notes@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "credit-notes",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Never edit a finalized invoice; issue a credit note",
+      "summary": "Once an invoice is finalized its lines are frozen; corrections go through a credit note that references the original.",
+      "content": "- Credit notes have their own number series CN-\n- Partial credit allowed",
+      "paths": [
+        "lib/invoices/creditNotes.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/audit-log@v1",
+      "project": "ledgerly",
+      "team": "platform",
+      "key": "audit-log",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Every invoice mutation writes an audit_events row",
+      "summary": "lib/audit.ts records actor, action and before/after JSON for invoices, payments and clients.",
+      "content": "- Call audit() inside the same transaction\n- Shown in the invoice 'History' tab",
+      "paths": [
+        "lib/audit.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/rate-limiting@v1",
+      "project": "ledgerly",
+      "team": "platform",
+      "key": "rate-limiting",
+      "version": 1,
+      "kind": "decision",
+      "status": "archived",
+      "title": "Rate-limit public routes with an in-memory limiter",
+      "summary": "A Map of IP counters in the API route is enough for now.",
+      "content": "- 100 req/min/IP",
+      "paths": [
+        "lib/rateLimit.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/rate-limiting@v2",
+      "project": "ledgerly",
+      "team": "platform",
+      "key": "rate-limiting",
+      "version": 2,
+      "kind": "decision",
+      "status": "active",
+      "title": "Rate-limit public invoice pages with Upstash",
+      "summary": "In-memory counters reset on every serverless cold start and did nothing; @upstash/ratelimit now limits /i/[token] to 60 requests per minute per IP.",
+      "content": "- Sliding window\n- Returns 429 with Retry-After",
+      "paths": [
+        "lib/rateLimit.ts",
+        "middleware.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/public-invoice-links@v1",
+      "project": "ledgerly",
+      "team": "platform",
+      "key": "public-invoice-links",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Public invoice links use random tokens, not ids",
+      "summary": "Clients view invoices at /i/[token] where the token is 32 random bytes; tokens can be revoked and regenerated.",
+      "content": "- base64url, stored hashed\n- Guessable ids leaked invoices in an early prototype",
+      "paths": [
+        "app/i/[token]/page.tsx"
+      ]
+    },
+    {
+      "id": "ledgerly/feature-flags@v1",
+      "project": "ledgerly",
+      "team": "platform",
+      "key": "feature-flags",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Feature flags live in lib/flags.ts and read env vars",
+      "summary": "No third-party flag service; flags are typed booleans read from env, optionally enabled per org id list.",
+      "content": "- FLAG_RECURRING_V2=1\n- FLAG_XERO_ORGS=org_1,org_2",
+      "paths": [
+        "lib/flags.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/e2e-checkout-intermittent@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "e2e-checkout-intermittent",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Checkout e2e fails intermittently in CI because the Stripe iframe loads slowly",
+      "summary": "The Playwright pay-invoice spec times out now and then on CI runners; wait for the card iframe explicitly with a longer timeout.",
+      "content": "- page.frameLocator('iframe[name^=__privateStripeFrame]')\n- Wait for the card number field with timeout 20000\n- Don't raise the global timeout",
+      "paths": [
+        "e2e/pay-invoice.spec.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/vitest-midnight-flaky@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "vitest-midnight-flaky",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Unit tests flaky around midnight UTC",
+      "summary": "Due-date tests used new Date() and failed when CI ran near midnight; freeze time with vi.useFakeTimers and setSystemTime.",
+      "content": "- vi.setSystemTime(new Date('2026-03-10T12:00:00Z'))\n- Restore with vi.useRealTimers() in afterEach",
+      "paths": [
+        "lib/dates.test.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/currency-display@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "currency-display",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Format amounts with Intl.NumberFormat using the invoice currency",
+      "summary": "Use the org locale for formatting but the invoice's own currency code; never assume the org currency.",
+      "content": "- formatMoney(amountCents, currency, locale) in lib/money.ts",
+      "paths": [
+        "lib/money.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/invoice-currency-locked@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "invoice-currency-locked",
+      "version": 1,
+      "kind": "constraint",
+      "status": "active",
+      "title": "An invoice's currency can't change after the first payment",
+      "summary": "Changing currency after money arrived corrupts balances; the editor disables the currency field once any payment exists.",
+      "content": "- Server action checks too, not only the UI",
+      "paths": [
+        "lib/invoices/update.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/stripe-connect@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "stripe-connect",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Use Stripe Connect Standard accounts for card payments",
+      "summary": "Each business connects its own Stripe account; payouts and disputes stay between them and Stripe, and we take no platform fee.",
+      "content": "- OAuth onboarding from Settings > Payments\n- Store stripe_account_id on the org",
+      "paths": [
+        "lib/stripe/connect.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/stripe-api-version@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "stripe-api-version",
+      "version": 1,
+      "kind": "constraint",
+      "status": "archived",
+      "title": "Pin the Stripe API version to 2022-11-15",
+      "summary": "Pin the API version in the client so dashboard upgrades don't change payloads.",
+      "content": "- new Stripe(key, { apiVersion: '2022-11-15' })",
+      "paths": [
+        "lib/stripe/client.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/stripe-api-version@v2",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "stripe-api-version",
+      "version": 2,
+      "kind": "constraint",
+      "status": "active",
+      "title": "Stripe API version pinned to 2024-06-20",
+      "summary": "Upgraded the pinned version; payment_intent.charges is gone, so read latest_charge instead.",
+      "content": "- new Stripe(key, { apiVersion: '2024-06-20' })\n- Webhook endpoint version must match in the dashboard",
+      "paths": [
+        "lib/stripe/client.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/db-connection-pool@v1",
+      "project": "ledgerly",
+      "team": "platform",
+      "key": "db-connection-pool",
+      "version": 1,
+      "kind": "lesson",
+      "status": "archived",
+      "title": "Use connection_limit=5 for Prisma on Vercel",
+      "summary": "A small pool per function avoids exhausting Postgres.",
+      "content": "- DATABASE_URL ...?connection_limit=5",
+      "paths": [
+        ".env.example"
+      ]
+    },
+    {
+      "id": "ledgerly/db-connection-pool@v2",
+      "project": "ledgerly",
+      "team": "platform",
+      "key": "db-connection-pool",
+      "version": 2,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Serverless functions exhausted Postgres connections; use the pooled URL",
+      "summary": "'too many clients already' appeared during traffic spikes; point DATABASE_URL at PgBouncer with connection_limit=1 and keep DIRECT_URL for migrations.",
+      "content": "- DATABASE_URL=...?pgbouncer=true&connection_limit=1\n- DIRECT_URL used by prisma migrate only",
+      "paths": [
+        ".env.example",
+        "prisma/schema.prisma"
+      ]
+    },
+    {
+      "id": "ledgerly/migrate-deploy-only@v1",
+      "project": "ledgerly",
+      "team": "platform",
+      "key": "migrate-deploy-only",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Production schema changes only via prisma migrate deploy in CI",
+      "summary": "Never run prisma migrate dev or db push against production; the deploy job applies committed migrations.",
+      "content": "- migrate dev can reset data when it detects drift",
+      "paths": [
+        ".github/workflows/deploy.yml"
+      ]
+    },
+    {
+      "id": "ledgerly/backups@v1",
+      "project": "ledgerly",
+      "team": "platform",
+      "key": "backups",
+      "version": 1,
+      "kind": "constraint",
+      "status": "active",
+      "title": "Nightly database backups kept for 35 days",
+      "summary": "Point-in-time recovery covers 7 days; a nightly pg_dump to object storage is kept 35 days. Restore drills happen quarterly.",
+      "content": "- Last drill: 2026-10-02, 41 min to restore",
+      "paths": [
+        "ops/backup.sh"
+      ]
+    },
+    {
+      "id": "ledgerly/pdf-storage@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "pdf-storage",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Store generated PDFs keyed by invoice id and revision",
+      "summary": "PDFs are written to object storage at invoices/{id}/{revision}.pdf so emailed links stay stable; a credit note triggers a new revision.",
+      "content": "- Signed download URLs valid 10 minutes",
+      "paths": [
+        "lib/invoices/pdfStorage.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/logo-svg@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "logo-svg",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Convert uploaded SVG logos to PNG",
+      "summary": "react-pdf can't render SVGs that use CSS styles, so logos vanished from PDFs; convert uploads to PNG with sharp at 600px wide.",
+      "content": "- Keep the original SVG for the web UI",
+      "paths": [
+        "lib/uploads/logo.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/us-sales-tax@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "us-sales-tax",
+      "version": 1,
+      "kind": "constraint",
+      "status": "active",
+      "title": "US sales tax is not calculated automatically",
+      "summary": "Users enter a tax rate per line; there is no Avalara or TaxJar integration yet.",
+      "content": "- Show a hint linking to the help article for US users",
+      "paths": []
+    },
+    {
+      "id": "ledgerly/invoice-status-machine@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "invoice-status-machine",
+      "version": 1,
+      "kind": "file_summary",
+      "status": "active",
+      "title": "lib/invoices/status.ts holds the invoice state machine",
+      "summary": "States: draft, open, partially_paid, paid, void, uncollectible; transitions are validated here and nowhere else.",
+      "content": "- assertTransition(from, to) throws InvalidTransitionError\n- void only from open or partially_paid",
+      "paths": [
+        "lib/invoices/status.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/payment-terms@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "payment-terms",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Payment terms: Net 15/30/60 or a custom number of days",
+      "summary": "The due date is computed from the terms when the invoice is finalized, not when the draft is created.",
+      "content": "- 'Due on receipt' = 0 days",
+      "paths": [
+        "lib/invoices/terms.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/late-fees@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "late-fees",
+      "version": 1,
+      "kind": "plan",
+      "status": "proposed",
+      "title": "Opt-in late fees",
+      "summary": "Let businesses add a late fee (flat or 1.5% per month) to overdue invoices, added as a separate line on a follow-up invoice.",
+      "content": "- Legal limits vary by state/country\n- Off by default",
+      "paths": []
+    },
+    {
+      "id": "ledgerly/bounce-handling@v1",
+      "project": "ledgerly",
+      "team": "platform",
+      "key": "bounce-handling",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Hard bounces must stop reminder emails",
+      "summary": "Postmark bounce webhooks mark the client's email invalid; without that we kept emailing dead addresses and hurt sender reputation.",
+      "content": "- Handle Type = HardBounce and SpamComplaint\n- UI shows a red badge on the client",
+      "paths": [
+        "app/api/postmark/webhook/route.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/client-dedupe@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "client-dedupe",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Clients are unique per org by lowercased email",
+      "summary": "Imports created duplicate clients differing only in email case; there is now a unique index on (org_id, lower(email)).",
+      "content": "- Merge tool in admin for existing duplicates",
+      "paths": [
+        "prisma/migrations/"
+      ]
+    },
+    {
+      "id": "ledgerly/invoice-search@v1",
+      "project": "ledgerly",
+      "team": "platform",
+      "key": "invoice-search",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Invoice search uses Postgres pg_trgm",
+      "summary": "Search by client name and invoice number with trigram indexes; no Elasticsearch or external search service.",
+      "content": "- GIN index on clients.name and invoices.number\n- Fast enough up to ~1M invoices per org",
+      "paths": [
+        "lib/search.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/next-cache-invoices@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "next-cache-invoices",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Invoice pages showed stale status after payment",
+      "summary": "The App Router cached the invoice page, so it still said 'open' after the webhook marked it paid; call revalidatePath in the webhook handler.",
+      "content": "- revalidatePath(`/invoices/${id}`) after recording a payment\n- Public /i/[token] page is force-dynamic",
+      "paths": [
+        "app/api/stripe/webhook/route.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/server-actions-auth@v1",
+      "project": "ledgerly",
+      "team": "platform",
+      "key": "server-actions-auth",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Every server action calls requireOrgMember() first",
+      "summary": "Server actions are public endpoints; check the session and org membership at the top of each one.",
+      "content": "- requireOrgMember(role?) in lib/auth/guards.ts",
+      "paths": [
+        "lib/auth/guards.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/negative-amounts@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "negative-amounts",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Show negative amounts with a minus sign, not parentheses",
+      "summary": "Credit notes and refunds display -€25.00; parentheses confused non-accountant users.",
+      "content": "- formatMoney handles the sign",
+      "paths": [
+        "lib/money.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/plan-limits@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "plan-limits",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Free plan allows 5 invoices per month",
+      "summary": "Free: 5 finalized invoices per month and 1 user; Pro ($12/month): unlimited invoices, 5 users, recurring invoices.",
+      "content": "- Enforced in lib/plans.ts at finalization",
+      "paths": [
+        "lib/plans.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/attachment-limits@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "attachment-limits",
+      "version": 1,
+      "kind": "constraint",
+      "status": "active",
+      "title": "Invoice attachments: 10 MB max, PDF/PNG/JPG only",
+      "summary": "Larger files time out on upload and bloat emails.",
+      "content": "- Validated client- and server-side",
+      "paths": [
+        "lib/uploads/attachments.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/env-validation@v1",
+      "project": "ledgerly",
+      "team": "platform",
+      "key": "env-validation",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Environment variables are validated with zod at build time",
+      "summary": "lib/env.ts parses process.env; a missing STRIPE_WEBHOOK_SECRET or DATABASE_URL fails the build instead of failing at runtime.",
+      "content": "- Import env from lib/env.ts, never process.env directly",
+      "paths": [
+        "lib/env.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/preview-deploys-db@v1",
+      "project": "ledgerly",
+      "team": "platform",
+      "key": "preview-deploys-db",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Vercel preview deployments share the staging database",
+      "summary": "A destructive seed run on a preview wiped staging data; previews must not run reset or seed scripts.",
+      "content": "- Guard in prisma/seed.ts checks VERCEL_ENV",
+      "paths": [
+        "prisma/seed.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/playwright-auth-state@v1",
+      "project": "ledgerly",
+      "team": "platform",
+      "key": "playwright-auth-state",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Reuse a logged-in storageState in Playwright",
+      "summary": "Logging in through the magic-link flow in every spec was slow; global setup logs in once and saves e2e/.auth/user.json.",
+      "content": "- Magic-link token read from the test inbox API",
+      "paths": [
+        "e2e/global-setup.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/money-allocation@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "money-allocation",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Split amounts with dinero.js allocate",
+      "summary": "Installment plans and split payments use allocate() so the cents always add back up to the total.",
+      "content": "- Never divide and round by hand",
+      "paths": [
+        "lib/money.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/xero-sync-handoff@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "xero-sync-handoff",
+      "version": 1,
+      "kind": "handoff",
+      "status": "active",
+      "title": "Xero sync status: contacts and invoice push done, payment pull pending",
+      "summary": "Contacts and invoices sync to Xero; pulling payments back is half-built on branch feat/xero-payments.",
+      "content": "- Webhook signature verification done\n- Missing: mapping Xero payment accounts",
+      "paths": [
+        "lib/integrations/xero/"
+      ]
+    },
+    {
+      "id": "ledgerly/accountant-role@v1",
+      "project": "ledgerly",
+      "team": "platform",
+      "key": "accountant-role",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Read-only accountant role",
+      "summary": "Accountants can see invoices, payments and exports but can't create, send or delete anything.",
+      "content": "- Role enum: owner, admin, member, accountant",
+      "paths": [
+        "lib/auth/roles.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/pdf-page-break@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "pdf-page-break",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Line items split across PDF pages",
+      "summary": "Long invoices cut a line item row in half at the page break; set wrap={false} on each row view.",
+      "content": "- Header repeats with fixed prop",
+      "paths": [
+        "lib/invoices/pdf/LineItems.tsx"
+      ]
+    },
+    {
+      "id": "ledgerly/stripe-payment-links@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "stripe-payment-links",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Pay button creates a Checkout Session per invoice",
+      "summary": "The public invoice page creates a Stripe Checkout Session on the connected account with metadata.invoice_id for the open balance.",
+      "content": "- Amount = current balance, not the total\n- Session expires after 24h",
+      "paths": [
+        "app/i/[token]/pay/route.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/refunds@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "refunds",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Refunds are issued in Stripe and mirrored automatically",
+      "summary": "We don't build a refund UI; when charge.refunded arrives we create a credit note for the refunded amount.",
+      "content": "- Partial refunds produce partial credit notes",
+      "paths": [
+        "app/api/stripe/webhook/route.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/invoice-retention@v1",
+      "project": "ledgerly",
+      "team": "platform",
+      "key": "invoice-retention",
+      "version": 1,
+      "kind": "constraint",
+      "status": "active",
+      "title": "Finalized invoices are retained for 10 years",
+      "summary": "Bookkeeping law requires keeping issued invoices for up to 10 years, even after an organization closes its account.",
+      "content": "- Org deletion anonymizes users but keeps invoices",
+      "paths": []
+    },
+    {
+      "id": "ledgerly/seed-data-content@v1",
+      "project": "ledgerly",
+      "team": "platform",
+      "key": "seed-data-content",
+      "version": 1,
+      "kind": "file_summary",
+      "status": "active",
+      "title": "prisma/seed.ts creates the Acme Bakery demo org",
+      "summary": "The seed creates one demo organization with 3 users, 8 clients and 12 invoices in mixed states for local development.",
+      "content": "- Login as owner@acme.test via the dev magic-link inbox",
+      "paths": [
+        "prisma/seed.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/public-api@v1",
+      "project": "ledgerly",
+      "team": "platform",
+      "key": "public-api",
+      "version": 1,
+      "kind": "plan",
+      "status": "proposed",
+      "title": "Public REST API v1 with API keys",
+      "summary": "Expose invoices and clients over a REST API for integrations, authenticated by per-org API keys.",
+      "content": "- OpenAPI spec first\n- Keys hashed, shown once",
+      "paths": []
+    },
+    {
+      "id": "ledgerly/outbound-webhooks@v1",
+      "project": "ledgerly",
+      "team": "platform",
+      "key": "outbound-webhooks",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Customer webhooks are signed with HMAC-SHA256",
+      "summary": "Events like invoice.paid are POSTed with a Ledgerly-Signature header; failed deliveries retry 6 times over 24 hours.",
+      "content": "- Signature over timestamp + body\n- Endpoint disabled after 3 days of failures",
+      "paths": [
+        "lib/webhooks/deliver.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/pdf-filename@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "pdf-filename",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "PDF filenames: <number>_<client-slug>.pdf",
+      "summary": "Downloaded and attached PDFs are named like INV-0042_acme-bakery.pdf.",
+      "content": "- Slugify with ASCII only",
+      "paths": [
+        "lib/invoices/renderPdf.tsx"
+      ]
+    },
+    {
+      "id": "ledgerly/pre-merge-checks@v1",
+      "project": "ledgerly",
+      "team": "platform",
+      "key": "pre-merge-checks",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Run typecheck, unit and e2e before merging",
+      "summary": "pnpm typecheck && pnpm test && pnpm e2e must pass locally or in CI before a PR is merged.",
+      "content": "- e2e needs the seeded database",
+      "paths": [
+        "package.json"
+      ]
+    },
+    {
+      "id": "ledgerly/tax-basis-points@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "tax-basis-points",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Tax rates are stored as integer basis points",
+      "summary": "A 20% rate is stored as 2000; never store percentages as floats.",
+      "content": "- lib/tax/rates.ts converts for display",
+      "paths": [
+        "lib/tax/rates.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/duplicate-invoice@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "duplicate-invoice",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Duplicating an invoice copies lines only",
+      "summary": "'Duplicate' copies client and line items but resets number, dates, payments and status to draft.",
+      "content": "- Attachments are not copied",
+      "paths": [
+        "app/(dashboard)/invoices/actions.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/client-portal@v1",
+      "project": "ledgerly",
+      "team": "platform",
+      "key": "client-portal",
+      "version": 1,
+      "kind": "plan",
+      "status": "proposed",
+      "title": "Client portal with magic-link access",
+      "summary": "Let a client see all their invoices from one business through a magic link, instead of one link per invoice.",
+      "content": "- Reuse public token infrastructure",
+      "paths": []
+    },
+    {
+      "id": "ledgerly/login-methods@v1",
+      "project": "ledgerly",
+      "team": "platform",
+      "key": "login-methods",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Login by email magic link or Google, no passwords",
+      "summary": "NextAuth Email provider plus Google OAuth; we never store passwords.",
+      "content": "- Magic links expire after 15 minutes",
+      "paths": [
+        "lib/auth/options.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/email-templates@v1",
+      "project": "ledgerly",
+      "team": "platform",
+      "key": "email-templates",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Email templates are react-email components in emails/",
+      "summary": "Preview templates with pnpm email:dev; every template needs a plain-text version.",
+      "content": "- Shared layout in emails/components/Layout.tsx",
+      "paths": [
+        "emails/"
+      ]
+    },
+    {
+      "id": "ledgerly/no-surcharging@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "no-surcharging",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Don't pass card processing fees on to clients",
+      "summary": "Surcharging is restricted or illegal in several regions, so the pay button always charges the invoice balance only.",
+      "content": "- Businesses can add a line item themselves if they must",
+      "paths": []
+    },
+    {
+      "id": "ledgerly/overdue-derived@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "overdue-derived",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "'Overdue' is computed, never stored",
+      "summary": "An invoice is overdue when its due date has passed and the balance is above zero; there is no overdue status column.",
+      "content": "- isOverdue(invoice, today) in lib/invoices/status.ts",
+      "paths": [
+        "lib/invoices/status.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/number-prefix@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "number-prefix",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Invoice number prefix is configurable per org",
+      "summary": "Orgs can set a prefix like INV-2026-; it's cosmetic and the counter does not reset each year.",
+      "content": "- Prefix stored on org settings",
+      "paths": [
+        "lib/invoices/numbering.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/sentry-pii@v1",
+      "project": "ledgerly",
+      "team": "platform",
+      "key": "sentry-pii",
+      "version": 1,
+      "kind": "constraint",
+      "status": "active",
+      "title": "Scrub client emails and addresses from Sentry events",
+      "summary": "beforeSend removes request bodies and any field named email, address or taxId before events leave the server.",
+      "content": "- sentry.server.config.ts",
+      "paths": [
+        "sentry.server.config.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/staging-stripe-keys@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "staging-stripe-keys",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Only Stripe test-mode keys outside production",
+      "summary": "Staging and previews use sk_test_ keys; lib/env.ts refuses to boot with a live key unless VERCEL_ENV is production.",
+      "content": "- Test cards: 4242 4242 4242 4242",
+      "paths": [
+        "lib/env.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/client-csv-import@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "client-csv-import",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "FreshBooks client exports have trailing commas",
+      "summary": "The client CSV importer choked on FreshBooks files; parse with papaparse using header: true and skipEmptyLines.",
+      "content": "- Map 'Organization' to client name",
+      "paths": [
+        "lib/import/clients.ts"
+      ]
+    },
+    {
+      "id": "ledgerly/receipt-emails@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "receipt-emails",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Send our own receipts, not Stripe's",
+      "summary": "When an invoice is fully paid we email a receipt via Postmark; Stripe receipts are disabled to avoid double emails.",
+      "content": "- Template emails/Receipt.tsx",
+      "paths": [
+        "emails/Receipt.tsx"
+      ]
+    },
+    {
+      "id": "ledgerly/sendgrid-email@v1",
+      "project": "ledgerly",
+      "team": "platform",
+      "key": "sendgrid-email",
+      "version": 1,
+      "kind": "decision",
+      "status": "archived",
+      "title": "Send email through SendGrid",
+      "summary": "SendGrid's free tier covers our volume.",
+      "content": "- SENDGRID_API_KEY",
+      "paths": []
+    },
+    {
+      "id": "ledgerly/numeric-amounts@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "numeric-amounts",
+      "version": 1,
+      "kind": "convention",
+      "status": "archived",
+      "title": "Store amounts as numeric(12,2) and use JS numbers",
+      "summary": "Decimal columns are precise enough and easy to read in SQL.",
+      "content": "- parseFloat on read",
+      "paths": [
+        "prisma/schema.prisma"
+      ]
+    },
+    {
+      "id": "ledgerly/heroku-scheduler@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "heroku-scheduler",
+      "version": 1,
+      "kind": "decision",
+      "status": "archived",
+      "title": "Run recurring invoices with Heroku Scheduler",
+      "summary": "Heroku Scheduler runs bin/recurring every 10 minutes.",
+      "content": "- Dyno: standard-1x",
+      "paths": []
+    },
+    {
+      "id": "ledgerly/moment-due-dates@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "moment-due-dates",
+      "version": 1,
+      "kind": "convention",
+      "status": "archived",
+      "title": "Use moment.js for due date math",
+      "summary": "moment().add(30, 'days') is the simplest way to compute due dates.",
+      "content": "- moment-timezone for org timezones",
+      "paths": []
+    },
+    {
+      "id": "ledgerly/jspdf-client@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "jspdf-client",
+      "version": 1,
+      "kind": "decision",
+      "status": "archived",
+      "title": "Generate PDFs in the browser with jsPDF",
+      "summary": "Client-side PDF generation avoids server costs.",
+      "content": "- html2canvas for layout",
+      "paths": []
+    },
+    {
+      "id": "ledgerly/pages-router-api@v1",
+      "project": "ledgerly",
+      "team": "platform",
+      "key": "pages-router-api",
+      "version": 1,
+      "kind": "convention",
+      "status": "archived",
+      "title": "API routes live in pages/api with the default body parser",
+      "summary": "Keep all handlers under pages/api; Next parses JSON for you.",
+      "content": "- req.body is already an object",
+      "paths": [
+        "pages/api/"
+      ]
+    },
+    {
+      "id": "ledgerly/invoice-email-subject@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "invoice-email-subject",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Invoice email subject format",
+      "summary": "Subject is 'Invoice INV-0042 from {business} - due {date}'; keep it stable because clients filter on it.",
+      "content": "- Reminder subjects prefix 'Reminder:'",
+      "paths": [
+        "emails/Invoice.tsx"
+      ]
+    },
+    {
+      "id": "ledgerly/stripe-disputes@v1",
+      "project": "ledgerly",
+      "team": "billing",
+      "key": "stripe-disputes",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Card disputes: flag the payment, don't reverse it automatically",
+      "summary": "charge.dispute.created used to delete the payment and reopen the invoice, which confused owners when they later won the dispute; now we flag it and notify the owner.",
+      "content": "- Payment gets disputed = true\n- Reopen only on charge.dispute.closed with status lost",
+      "paths": [
+        "app/api/stripe/webhook/route.ts"
+      ]
+    },
+    {
+      "id": "tern/default-symlink@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "default-symlink",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Default link mode is symlink",
+      "summary": "tern links each managed file from $HOME into the repo with a symlink, so edits land in the repo immediately and `tern sync` only has to commit.",
+      "content": "- link_mode = \"symlink\" is the default in tern.toml\n- Users see edits reflected without running anything\n- Matches what stow users expect",
+      "paths": [
+        "crates/tern-core/src/engine/link.rs"
+      ]
+    },
+    {
+      "id": "tern/default-copy@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "default-copy",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Default link mode is copy",
+      "summary": "Symlinks confuse editors that replace files atomically and break on Windows without Developer Mode, so tern copies files and syncs them both ways.",
+      "content": "- link_mode = \"copy\" as the default; symlink is opt-in\n- vim/VS Code 'safe write' replaced our symlinks with plain files\n- Copy mode needs the state file for 3-way merges",
+      "paths": [
+        "crates/tern-core/src/engine/link.rs"
+      ]
+    },
+    {
+      "id": "tern/scan-follow-symlinks@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "scan-follow-symlinks",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Follow symlinks when scanning managed directories",
+      "summary": "Users keep configs in linked folders (e.g. ~/.config/nvim -> ~/src/nvim-config); the scanner follows links so those files get synced.",
+      "content": "- walkdir follow_links(true)\n- Loop detection via same-file inode checks",
+      "paths": [
+        "crates/tern-core/src/engine/scan.rs"
+      ]
+    },
+    {
+      "id": "tern/scan-no-follow@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "scan-no-follow",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Never follow symlinks while scanning",
+      "summary": "Following links pulled entire unrelated trees (and once a whole home directory loop) into the repo; the scanner records symlinks as symlinks and never descends into them.",
+      "content": "- walkdir follow_links(false)\n- Linked directories are stored as link entries in the state file",
+      "paths": [
+        "crates/tern-core/src/engine/scan.rs"
+      ]
+    },
+    {
+      "id": "tern/auto-push-after-sync@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "auto-push-after-sync",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Push to the remote automatically after every sync",
+      "summary": "Users forget to push and then their other machine is out of date; `tern sync` commits and pushes in one step.",
+      "content": "- Uses the current branch's upstream\n- --no-push skips it",
+      "paths": [
+        "crates/tern-cli/src/cmd/sync.rs"
+      ]
+    },
+    {
+      "id": "tern/never-auto-push@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "never-auto-push",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "tern never pushes without an explicit flag",
+      "summary": "Auto-pushing published secrets twice when users had added a file by mistake; sync only commits locally and pushing requires --push or `tern push`.",
+      "content": "- Print a hint: 'N commits not pushed, run tern push'\n- Scheduled sync never pushes",
+      "paths": [
+        "crates/tern-cli/src/cmd/sync.rs"
+      ]
+    },
+    {
+      "id": "tern/secret-encryption@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "secret-encryption",
+      "version": 1,
+      "kind": "decision",
+      "status": "archived",
+      "title": "Encrypt secret files with GPG",
+      "summary": "GPG is already on most developer machines; encrypt with the user's default key.",
+      "content": "- gpg --encrypt --recipient $TERN_GPG_KEY",
+      "paths": [
+        "src/crypto.rs"
+      ]
+    },
+    {
+      "id": "tern/secret-encryption@v2",
+      "project": "tern",
+      "team": "core",
+      "key": "secret-encryption",
+      "version": 2,
+      "kind": "decision",
+      "status": "active",
+      "title": "Encrypt secret files with age instead of GPG",
+      "summary": "GPG setup was the top support problem, especially on Windows; secret files are encrypted with age (rage crate) using X25519 recipients.",
+      "content": "- Encrypted files stored as <name>.age in the repo\n- Recipients listed in tern.toml [encryption].recipients\n- Pure Rust, no external binary",
+      "paths": [
+        "crates/tern-core/src/crypto.rs"
+      ]
+    },
+    {
+      "id": "tern/template-engine@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "template-engine",
+      "version": 1,
+      "kind": "decision",
+      "status": "archived",
+      "title": "Use handlebars for templated dotfiles",
+      "summary": "handlebars-rust is mature and logic-less, which keeps templates simple.",
+      "content": "- {{#if work}} blocks",
+      "paths": [
+        "src/template.rs"
+      ]
+    },
+    {
+      "id": "tern/template-engine@v2",
+      "project": "tern",
+      "team": "core",
+      "key": "template-engine",
+      "version": 2,
+      "kind": "decision",
+      "status": "archived",
+      "title": "Switch templates to Tera",
+      "summary": "Users needed filters and real conditionals; Tera has Jinja2 syntax most people know.",
+      "content": "- {% if os == \"macos\" %}",
+      "paths": [
+        "src/template.rs"
+      ]
+    },
+    {
+      "id": "tern/template-engine@v3",
+      "project": "tern",
+      "team": "core",
+      "key": "template-engine",
+      "version": 3,
+      "kind": "decision",
+      "status": "active",
+      "title": "Templates use minijinja",
+      "summary": "Tera pulled in heavy dependencies and blocked our MSRV bump; minijinja keeps the same Jinja syntax with a fraction of the compile time.",
+      "content": "- Existing Tera templates work unchanged in practice\n- Undefined variables are errors (strict mode)\n- Rendering lives in crates/tern-core/src/template.rs",
+      "paths": [
+        "crates/tern-core/src/template.rs"
+      ]
+    },
+    {
+      "id": "tern/config-file@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "config-file",
+      "version": 1,
+      "kind": "file_summary",
+      "status": "active",
+      "title": "tern.toml: location and schema",
+      "summary": "Config lives at $XDG_CONFIG_HOME/tern/tern.toml (default ~/.config/tern/tern.toml); the schema is defined in crates/tern-core/src/config/schema.rs.",
+      "content": "- Sections: [repo], [link], [encryption], [profile.*], [hooks]\n- Unknown keys are errors (deny_unknown_fields)\n- `tern config check` validates without syncing",
+      "paths": [
+        "crates/tern-core/src/config/schema.rs"
+      ]
+    },
+    {
+      "id": "tern/state-file@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "state-file",
+      "version": 1,
+      "kind": "file_summary",
+      "status": "archived",
+      "title": "Sync state is kept in ~/.tern/state.db (SQLite)",
+      "summary": "A SQLite database stores the hash of every synced file.",
+      "content": "- rusqlite with bundled feature",
+      "paths": [
+        "src/state.rs"
+      ]
+    },
+    {
+      "id": "tern/state-file@v2",
+      "project": "tern",
+      "team": "core",
+      "key": "state-file",
+      "version": 2,
+      "kind": "file_summary",
+      "status": "active",
+      "title": "Sync state lives in .tern/state.json inside the repo checkout",
+      "summary": "The bundled SQLite doubled build times and broke cross-compiles; state is now a small JSON file with the last-synced hash of each file, used as the base for 3-way merges.",
+      "content": "- Not committed (.tern/ is in the repo's .gitignore)\n- Schema version field: \"v\": 2\n- Written atomically via tempfile + rename",
+      "paths": [
+        "crates/tern-core/src/state.rs"
+      ]
+    },
+    {
+      "id": "tern/three-way-merge@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "three-way-merge",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Resolve diverged files with a 3-way merge",
+      "summary": "When both the home copy and the repo copy changed since the last sync, merge them against the state-file base with the similar crate.",
+      "content": "- Clean merges are written silently\n- Conflicts write <<<<<<< markers and exit with code 3",
+      "paths": [
+        "crates/tern-core/src/engine/merge.rs"
+      ]
+    },
+    {
+      "id": "tern/exit-codes@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "exit-codes",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Exit codes: 0 ok, 1 error, 2 usage, 3 conflicts, 4 dirty repo",
+      "summary": "Scripts and scheduled jobs rely on these codes; never reuse a code for a new meaning.",
+      "content": "- Defined in crates/tern-cli/src/exit.rs",
+      "paths": [
+        "crates/tern-cli/src/exit.rs"
+      ]
+    },
+    {
+      "id": "tern/dry-run@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "dry-run",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Every mutating command supports --dry-run",
+      "summary": "--dry-run prints the planned operations (link, copy, merge, delete) without touching the filesystem or git.",
+      "content": "- Plans are built first, executed second, so dry-run is just 'print the plan'",
+      "paths": [
+        "crates/tern-core/src/engine/plan.rs"
+      ]
+    },
+    {
+      "id": "tern/hooks@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "hooks",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "pre_sync and post_sync hooks run through the shell",
+      "summary": "Hooks in tern.toml run via sh -c on Unix and pwsh -Command on Windows, with a 30s timeout.",
+      "content": "- Non-zero exit from pre_sync aborts the sync\n- Env: TERN_REPO, TERN_PROFILE",
+      "paths": [
+        "crates/tern-core/src/hooks.rs"
+      ]
+    },
+    {
+      "id": "tern/windows-symlink-privilege@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "windows-symlink-privilege",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Windows symlinks fail with os error 1314 without Developer Mode",
+      "summary": "'A required privilege is not held by the client. (os error 1314)' means the user can't create symlinks; detect it and fall back to copy for files.",
+      "content": "- Print a one-time hint about enabling Developer Mode\n- Never ask users to run as administrator",
+      "paths": [
+        "crates/tern-core/src/platform/windows.rs"
+      ]
+    },
+    {
+      "id": "tern/windows-junctions@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "windows-junctions",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Use junctions for linked directories on Windows",
+      "summary": "Directory junctions need no special privilege, so linked folders on Windows use junctions even when file symlinks are unavailable.",
+      "content": "- junction crate\n- Junctions must be absolute paths",
+      "paths": [
+        "crates/tern-core/src/platform/windows.rs"
+      ]
+    },
+    {
+      "id": "tern/xdg-paths@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "xdg-paths",
+      "version": 1,
+      "kind": "convention",
+      "status": "archived",
+      "title": "On macOS store config under ~/Library/Application Support/tern",
+      "summary": "Follow Apple's platform conventions via the directories crate.",
+      "content": "- ProjectDirs::from(\"dev\", \"tern\", \"tern\")",
+      "paths": [
+        "src/paths.rs"
+      ]
+    },
+    {
+      "id": "tern/xdg-paths@v2",
+      "project": "tern",
+      "team": "core",
+      "key": "xdg-paths",
+      "version": 2,
+      "kind": "convention",
+      "status": "active",
+      "title": "Use ~/.config/tern on macOS too",
+      "summary": "CLI users expect XDG-style paths on macOS; ~/Library/Application Support confused everyone, so we honour XDG_CONFIG_HOME and default to ~/.config on all Unix systems.",
+      "content": "- Windows: %APPDATA%\\tern\n- Old Library path is migrated on first run",
+      "paths": [
+        "crates/tern-core/src/paths.rs"
+      ]
+    },
+    {
+      "id": "tern/file-permissions@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "file-permissions",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Preserve mode bits; ssh rejects keys that end up 0644",
+      "summary": "Copying files reset permissions to 0644 and ssh refused keys with 'UNPROTECTED PRIVATE KEY FILE!'; tern stores and restores the mode of every file.",
+      "content": "- Mode saved in the state file\n- 0600 enforced for anything under ~/.ssh and ~/.gnupg",
+      "paths": [
+        "crates/tern-core/src/engine/copy.rs"
+      ]
+    },
+    {
+      "id": "tern/never-sync-ssh-keys-plain@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "never-sync-ssh-keys-plain",
+      "version": 1,
+      "kind": "constraint",
+      "status": "active",
+      "title": "Never sync SSH private keys unencrypted",
+      "summary": "Private keys from ~/.ssh may only enter the repo as encrypted files; plain id_* files are refused.",
+      "content": "- `tern add ~/.ssh/id_ed25519` errors unless --encrypt is passed",
+      "paths": [
+        "crates/tern-cli/src/cmd/add.rs"
+      ]
+    },
+    {
+      "id": "tern/ssh-keys-encrypt@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "ssh-keys-encrypt",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "SSH keys only go into the repo encrypted",
+      "summary": "If you must carry a private key between machines, add it with --encrypt; public keys and ssh config are fine as plain files.",
+      "content": "- ~/.ssh/config and *.pub can be plain",
+      "paths": []
+    },
+    {
+      "id": "tern/ssh-leak-lesson@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "ssh-leak-lesson",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "We nearly pushed id_ed25519 to a public repo",
+      "summary": "A test user's private key was committed in plain text to a public dotfiles repo during a demo; keep private keys out of plain-text sync.",
+      "content": "- Rotated the key immediately\n- Led to the add-time check",
+      "paths": []
+    },
+    {
+      "id": "tern/ssh-plaintext-guard@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "ssh-plaintext-guard",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Keep ~/.ssh/id_* out of plain-text sync",
+      "summary": "Treat anything matching ~/.ssh/id_* without .pub as secret material that must be encrypted or left out.",
+      "content": "- Same rule for ~/.gnupg/private-keys-v1.d",
+      "paths": []
+    },
+    {
+      "id": "tern/ssh-handoff@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "ssh-handoff",
+      "version": 1,
+      "kind": "handoff",
+      "status": "active",
+      "title": "Reminder: don't add SSH private keys without --encrypt",
+      "summary": "While testing the new add flow on your own machine, don't add private keys in plain text even to a throwaway repo.",
+      "content": "- Use the fixture key in tests/fixtures/ssh instead",
+      "paths": [
+        "tests/fixtures/ssh/"
+      ]
+    },
+    {
+      "id": "tern/ssh-sync-wholesale@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "ssh-sync-wholesale",
+      "version": 1,
+      "kind": "convention",
+      "status": "archived",
+      "title": "Sync ~/.ssh wholesale; private repos are fine",
+      "summary": "If the dotfiles repo is private you can sync the whole ~/.ssh directory, keys included.",
+      "content": "- tern add ~/.ssh",
+      "paths": []
+    },
+    {
+      "id": "tern/insta-review-after-output@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "insta-review-after-output",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Run cargo insta review after changing CLI output",
+      "summary": "Any change to what tern prints changes snapshot files; run cargo insta review and accept the intended diffs before pushing.",
+      "content": "- Snapshots live in crates/tern-cli/tests/snapshots/",
+      "paths": [
+        "crates/tern-cli/tests/snapshots/"
+      ]
+    },
+    {
+      "id": "tern/snapshot-failures-lesson@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "snapshot-failures-lesson",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "CI failing on 'snapshot assertion ... failed' means pending snapshots",
+      "summary": "When CI fails with snapshot assertion errors after an output change, run cargo insta review locally and commit the accepted .snap files.",
+      "content": "- INSTA_UPDATE=no in CI so it never writes",
+      "paths": [
+        ".github/workflows/ci.yml"
+      ]
+    },
+    {
+      "id": "tern/accept-snapshots@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "accept-snapshots",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Accept snapshot changes with cargo insta, never by editing .snap files",
+      "summary": "Hand-edited snapshots drift from real output; always regenerate and review them with cargo insta review.",
+      "content": "- cargo insta test --review works too",
+      "paths": []
+    },
+    {
+      "id": "tern/insta-handoff@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "insta-handoff",
+      "version": 1,
+      "kind": "handoff",
+      "status": "active",
+      "title": "Status table output changed; snapshots need review",
+      "summary": "I changed the `tern status` column widths but haven't reviewed the snapshots; run cargo insta review before merging.",
+      "content": "- Branch: feat/status-widths",
+      "paths": [
+        "crates/tern-cli/src/cmd/status.rs"
+      ]
+    },
+    {
+      "id": "tern/snapshot-pr-rule@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "snapshot-pr-rule",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "PRs that change CLI output must include reviewed snapshots",
+      "summary": "Reviewers check that .snap updates are present and were accepted through cargo insta review.",
+      "content": "- PR checklist item",
+      "paths": [
+        ".github/pull_request_template.md"
+      ]
+    },
+    {
+      "id": "tern/release-process@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "release-process",
+      "version": 1,
+      "kind": "convention",
+      "status": "archived",
+      "title": "Release with scripts/release.sh",
+      "summary": "The script bumps the version, tags, builds for three targets and uploads to GitHub Releases.",
+      "content": "- Run from a macOS machine with cross installed",
+      "paths": [
+        "scripts/release.sh"
+      ]
+    },
+    {
+      "id": "tern/release-process@v2",
+      "project": "tern",
+      "team": "core",
+      "key": "release-process",
+      "version": 2,
+      "kind": "convention",
+      "status": "active",
+      "title": "Releases are built by cargo-dist from a version tag",
+      "summary": "Pushing a vX.Y.Z tag runs cargo-dist, which builds all targets, uploads GitHub Release assets and updates the Homebrew tap and installers.",
+      "content": "- cargo release patch to bump and tag\n- dist config in Cargo.toml [workspace.metadata.dist]\n- scripts/release.sh was deleted",
+      "paths": [
+        "Cargo.toml",
+        ".github/workflows/release.yml"
+      ]
+    },
+    {
+      "id": "tern/msrv@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "msrv",
+      "version": 1,
+      "kind": "constraint",
+      "status": "archived",
+      "title": "MSRV is Rust 1.70",
+      "summary": "Support Rust 1.70 for Debian stable users.",
+      "content": "- rust-version = \"1.70\"",
+      "paths": [
+        "Cargo.toml"
+      ]
+    },
+    {
+      "id": "tern/msrv@v2",
+      "project": "tern",
+      "team": "core",
+      "key": "msrv",
+      "version": 2,
+      "kind": "constraint",
+      "status": "active",
+      "title": "MSRV is Rust 1.74",
+      "summary": "minijinja and clap 4.5 need 1.74; CI checks the MSRV with cargo +1.74 check on Linux.",
+      "content": "- rust-version = \"1.74\" in the workspace Cargo.toml\n- Bump only in a minor release with a changelog note",
+      "paths": [
+        "Cargo.toml",
+        ".github/workflows/ci.yml"
+      ]
+    },
+    {
+      "id": "tern/completions@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "completions",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Shell completions come from clap_complete",
+      "summary": "`tern completions <shell>` prints completions for bash, zsh, fish and PowerShell; release archives include pre-generated files.",
+      "content": "- zsh: tern completions zsh > ~/.zfunc/_tern",
+      "paths": [
+        "crates/tern-cli/src/cmd/completions.rs"
+      ]
+    },
+    {
+      "id": "tern/no-telemetry@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "no-telemetry",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "No telemetry, ever; update check is opt-in",
+      "summary": "tern sends nothing anywhere except git traffic; the update check only runs with [update] check = true.",
+      "content": "- Update check hits the GitHub releases API once a day at most",
+      "paths": [
+        "crates/tern-cli/src/update.rs"
+      ]
+    },
+    {
+      "id": "tern/ignore-patterns@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "ignore-patterns",
+      "version": 1,
+      "kind": "convention",
+      "status": "archived",
+      "title": "Ignore rules are globs in tern.toml",
+      "summary": "List glob patterns under [ignore] in tern.toml; matched with the glob crate.",
+      "content": "- patterns = [\"*.swp\"]",
+      "paths": [
+        "src/ignore.rs"
+      ]
+    },
+    {
+      "id": "tern/ignore-patterns@v2",
+      "project": "tern",
+      "team": "core",
+      "key": "ignore-patterns",
+      "version": 2,
+      "kind": "convention",
+      "status": "active",
+      "title": "Ignore rules use a .ternignore file with gitignore syntax",
+      "summary": "Users kept writing gitignore-style patterns in tern.toml that didn't match; the repo's .ternignore is parsed with the ignore crate, plus built-in defaults.",
+      "content": "- Defaults: .DS_Store, *.swp, *~, .git/, node_modules/\n- Negation with ! works",
+      "paths": [
+        "crates/tern-core/src/ignore.rs"
+      ]
+    },
+    {
+      "id": "tern/machine-profiles@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "machine-profiles",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Profiles select which files apply on which machine",
+      "summary": "[profile.work] and [profile.home] in tern.toml list files and template variables; the active profile is picked by a hostname regex or --profile.",
+      "content": "- Files can belong to several profiles\n- `tern profile` prints the detected one",
+      "paths": [
+        "crates/tern-core/src/profile.rs"
+      ]
+    },
+    {
+      "id": "tern/git-backend@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "git-backend",
+      "version": 1,
+      "kind": "decision",
+      "status": "archived",
+      "title": "Use the git2 crate for repository operations",
+      "summary": "libgit2 bindings avoid depending on a git binary.",
+      "content": "- git2 = \"0.17\"",
+      "paths": [
+        "src/git.rs"
+      ]
+    },
+    {
+      "id": "tern/git-backend@v2",
+      "project": "tern",
+      "team": "core",
+      "key": "git-backend",
+      "version": 2,
+      "kind": "decision",
+      "status": "active",
+      "title": "Shell out to the git binary instead of git2",
+      "summary": "libgit2 didn't respect users' SSH agent, credential helpers or includeIf config; calling git directly behaves exactly like the user's terminal.",
+      "content": "- Requires git >= 2.30 (checked by tern doctor)\n- Output parsed with --porcelain=v2",
+      "paths": [
+        "crates/tern-core/src/git.rs"
+      ]
+    },
+    {
+      "id": "tern/git-prompt-hang@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "git-prompt-hang",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Sync hangs forever when git asks for credentials",
+      "summary": "Under cron or launchd there's no terminal, so a git credential prompt blocked the process; tern sets GIT_TERMINAL_PROMPT=0 and fails fast.",
+      "content": "- Also GIT_ASKPASS=echo for non-interactive runs\n- Error message tells the user to set up an SSH remote",
+      "paths": [
+        "crates/tern-core/src/git.rs"
+      ]
+    },
+    {
+      "id": "tern/crlf-scripts@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "crlf-scripts",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Windows line-ending conversion broke shell scripts",
+      "summary": "core.autocrlf turned scripts into CRLF and bash failed with '$'\\r': command not found'; `tern init` writes a .gitattributes with '* -text'.",
+      "content": "- Existing repos: tern doctor warns if .gitattributes is missing",
+      "paths": [
+        "crates/tern-cli/src/cmd/init.rs"
+      ]
+    },
+    {
+      "id": "tern/watch-mode@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "watch-mode",
+      "version": 1,
+      "kind": "plan",
+      "status": "proposed",
+      "title": "`tern watch` to sync on file changes",
+      "summary": "Watch managed files with the notify crate and run a sync after 500ms of quiet.",
+      "content": "- Never pushes (see push policy)\n- Feature-gated behind 'watch'",
+      "paths": []
+    },
+    {
+      "id": "tern/integration-tests-home@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "integration-tests-home",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Integration tests run with HOME pointed at a temp dir",
+      "summary": "assert_cmd tests set HOME, XDG_CONFIG_HOME and USERPROFILE to a tempfile::TempDir so tests never touch the real home directory.",
+      "content": "- Helper: tests/common/mod.rs sandbox()",
+      "paths": [
+        "crates/tern-cli/tests/common/mod.rs"
+      ]
+    },
+    {
+      "id": "tern/watcher-tests-intermittent@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "watcher-tests-intermittent",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Watcher tests fail intermittently on macOS CI",
+      "summary": "FSEvents batches and delays notifications on the hosted runners, so watcher tests time out about one run in five; use notify's PollWatcher in tests.",
+      "content": "- Don't just bump the timeout\n- Real FSEvents covered by a manual test",
+      "paths": [
+        "crates/tern-core/tests/watch.rs"
+      ]
+    },
+    {
+      "id": "tern/ci-matrix@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "ci-matrix",
+      "version": 1,
+      "kind": "file_summary",
+      "status": "active",
+      "title": ".github/workflows/ci.yml tests three OSes on stable and MSRV",
+      "summary": "Matrix: ubuntu-latest, macos-14, windows-2022 on stable, plus an MSRV check job and clippy/fmt.",
+      "content": "- cargo nextest for tests\n- Windows job runs without Developer Mode on purpose",
+      "paths": [
+        ".github/workflows/ci.yml"
+      ]
+    },
+    {
+      "id": "tern/error-handling@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "error-handling",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "anyhow in tern-cli, thiserror in tern-core",
+      "summary": "Library errors are typed enums so callers can match on them; the binary wraps them with anyhow context.",
+      "content": "- Every user-facing error needs a hint line",
+      "paths": [
+        "crates/tern-core/src/error.rs"
+      ]
+    },
+    {
+      "id": "tern/workspace-split@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "workspace-split",
+      "version": 1,
+      "kind": "handoff",
+      "status": "active",
+      "title": "Split into a cargo workspace; sync and config code moved",
+      "summary": "Moved src/sync.rs to crates/tern-core/src/engine/sync.rs and src/config.rs to crates/tern-core/src/config/mod.rs; the binary is now crates/tern-cli.",
+      "content": "- Other moves: src/state.rs -> crates/tern-core/src/state.rs\n- Old src/ directory removed\n- Imports: use tern_core::engine::sync",
+      "paths": [
+        "crates/tern-core/src/engine/sync.rs",
+        "crates/tern-core/src/config/mod.rs"
+      ]
+    },
+    {
+      "id": "tern/sync-ordering@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "sync-ordering",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Create directories first and symlinks last during sync",
+      "summary": "Linking before parent directories existed failed with 'No such file or directory'; the plan in src/sync.rs orders operations: mkdir, copy, link, delete.",
+      "content": "- Deletes always run last so a failed run never loses data",
+      "paths": [
+        "src/sync.rs"
+      ]
+    },
+    {
+      "id": "tern/config-env-override@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "config-env-override",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "TERN_CONFIG overrides the config path",
+      "summary": "Tests and CI set TERN_CONFIG to point at a fixture file; the override is read in src/config.rs before XDG lookup.",
+      "content": "- Relative paths are resolved against the current directory",
+      "paths": [
+        "src/config.rs"
+      ]
+    },
+    {
+      "id": "tern/secrets-in-templates@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "secrets-in-templates",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Templates read secrets from secrets.toml.age",
+      "summary": "Secret values (API tokens, emails) for templates live in an age-encrypted secrets.toml.age and are decrypted in memory only; rendered output is never stored in the state file.",
+      "content": "- Access as {{ secrets.github_token }}\n- Rendered files get mode 0600",
+      "paths": [
+        "crates/tern-core/src/template.rs"
+      ]
+    },
+    {
+      "id": "tern/backup-before-overwrite@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "backup-before-overwrite",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Back up any file before tern overwrites it",
+      "summary": "Before replacing a file in $HOME, tern copies it to ~/.local/state/tern/backups/<timestamp>/ so a bad sync can be undone.",
+      "content": "- `tern restore --list` shows backups\n- Backups older than 30 days are pruned",
+      "paths": [
+        "crates/tern-core/src/engine/backup.rs"
+      ]
+    },
+    {
+      "id": "tern/windows-long-paths@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "windows-long-paths",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Deep paths on Windows fail past 260 characters",
+      "summary": "node_modules-style deep trees inside synced folders hit MAX_PATH; the binary manifest declares longPathAware and paths are passed in verbatim form.",
+      "content": "- Users also need LongPathsEnabled in the registry policy on older Windows 10",
+      "paths": [
+        "crates/tern-cli/build.rs"
+      ]
+    },
+    {
+      "id": "tern/unicode-nfc@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "unicode-nfc",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Normalise file names to NFC",
+      "summary": "macOS returned decomposed (NFD) names, so 'café.conf' existed twice in the repo after syncing from Linux; names are NFC-normalised in the index.",
+      "content": "- unicode-normalization crate",
+      "paths": [
+        "crates/tern-core/src/engine/scan.rs"
+      ]
+    },
+    {
+      "id": "tern/case-collisions@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "case-collisions",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Files differing only by case collide on macOS",
+      "summary": "Default APFS is case-insensitive, so Makefile and makefile from a Linux machine overwrote each other; tern now errors on case collisions.",
+      "content": "- Error lists both paths and suggests renaming one",
+      "paths": [
+        "crates/tern-core/src/engine/scan.rs"
+      ]
+    },
+    {
+      "id": "tern/init-command@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "init-command",
+      "version": 1,
+      "kind": "file_summary",
+      "status": "active",
+      "title": "`tern init` creates the repo and default config",
+      "summary": "Clones or creates the dotfiles repo at ~/.local/share/tern/repo, writes tern.toml, .ternignore and .gitattributes.",
+      "content": "- `tern init <url>` clones an existing repo",
+      "paths": [
+        "crates/tern-cli/src/cmd/init.rs"
+      ]
+    },
+    {
+      "id": "tern/add-command@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "add-command",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "`tern add` moves the file into the repo, then links or copies it back",
+      "summary": "`tern add ~/.zshrc` moves the original into the repo under home/ and puts a link (or copy) at the original location.",
+      "content": "- Refuses files outside $HOME unless --outside-home",
+      "paths": [
+        "crates/tern-cli/src/cmd/add.rs"
+      ]
+    },
+    {
+      "id": "tern/status-output@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "status-output",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "`tern status` output respects NO_COLOR",
+      "summary": "Status columns are colored with owo-colors only on a TTY and never when NO_COLOR is set.",
+      "content": "- --json for machine-readable output",
+      "paths": [
+        "crates/tern-cli/src/cmd/status.rs"
+      ]
+    },
+    {
+      "id": "tern/logging@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "logging",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Logs go to stderr via tracing; data goes to stdout",
+      "summary": "-v and -vv raise the tracing level; anything a script might parse goes to stdout only.",
+      "content": "- RUST_LOG still works for fine-grained filters",
+      "paths": [
+        "crates/tern-cli/src/main.rs"
+      ]
+    },
+    {
+      "id": "tern/json-schema-stability@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "json-schema-stability",
+      "version": 1,
+      "kind": "constraint",
+      "status": "active",
+      "title": "--json output is versioned; never break fields",
+      "summary": "Every --json payload has \"schema\": 1; fields can be added but not renamed or removed without bumping the schema.",
+      "content": "- Tested by snapshot tests",
+      "paths": [
+        "crates/tern-cli/src/output.rs"
+      ]
+    },
+    {
+      "id": "tern/path-expansion@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "path-expansion",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Expand ~ and env vars in tern.toml paths explicitly",
+      "summary": "Paths like $HOME/.config or %USERPROFILE% weren't expanded and created literal '$HOME' folders; config paths go through shellexpand.",
+      "content": "- ~ only at the start of a path",
+      "paths": [
+        "crates/tern-core/src/config/mod.rs"
+      ]
+    },
+    {
+      "id": "tern/large-files@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "large-files",
+      "version": 1,
+      "kind": "constraint",
+      "status": "active",
+      "title": "Refuse files over 10 MB unless --force",
+      "summary": "Large binaries bloat the git repo forever; tern add refuses them and suggests .ternignore.",
+      "content": "- Limit configurable as [repo].max_file_mb",
+      "paths": [
+        "crates/tern-cli/src/cmd/add.rs"
+      ]
+    },
+    {
+      "id": "tern/binary-templates@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "binary-templates",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Templating corrupted binary files",
+      "summary": "A .tmpl suffix on an image made tern render it as text and mangle it; files that aren't valid UTF-8 are never templated.",
+      "content": "- Warning printed instead",
+      "paths": [
+        "crates/tern-core/src/template.rs"
+      ]
+    },
+    {
+      "id": "tern/lockfile@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "lockfile",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Concurrent syncs corrupted state.json; take a lock",
+      "summary": "A scheduled sync and a manual one ran at the same time and wrote half a state file; tern now holds an fd-lock on .tern/lock for the whole run.",
+      "content": "- Second process waits 10s, then exits with a clear message",
+      "paths": [
+        "crates/tern-core/src/state.rs"
+      ]
+    },
+    {
+      "id": "tern/scheduled-sync@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "scheduled-sync",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Docs recommend a systemd timer or launchd agent every 30 minutes",
+      "summary": "We don't ship a daemon; docs include a systemd user timer and a launchd plist that run `tern sync --quiet` every 30 minutes.",
+      "content": "- Templates in docs/src/scheduling.md",
+      "paths": [
+        "docs/src/scheduling.md"
+      ]
+    },
+    {
+      "id": "tern/unlink-restore@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "unlink-restore",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "`tern unlink` puts real files back before removing links",
+      "summary": "Unlinking replaces each symlink with a regular copy of the file so nothing breaks when someone stops using tern.",
+      "content": "- `tern unlink --all` for a full uninstall",
+      "paths": [
+        "crates/tern-cli/src/cmd/unlink.rs"
+      ]
+    },
+    {
+      "id": "tern/docs-site@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "docs-site",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Docs are an mdBook in docs/ published to GitHub Pages",
+      "summary": "The book builds on every push to main; command reference pages are generated from clap help text.",
+      "content": "- mdbook build docs",
+      "paths": [
+        "docs/book.toml"
+      ]
+    },
+    {
+      "id": "tern/changelog@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "changelog",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "CHANGELOG.md is generated by git-cliff",
+      "summary": "Use conventional commit messages; git-cliff builds the changelog section during release.",
+      "content": "- feat:, fix:, perf:, docs: prefixes",
+      "paths": [
+        "cliff.toml",
+        "CHANGELOG.md"
+      ]
+    },
+    {
+      "id": "tern/clippy-lints@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "clippy-lints",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "clippy runs with -D warnings and selected pedantic lints",
+      "summary": "The workspace [lints] table enables pedantic lints we agreed on; CI fails on any warning.",
+      "content": "- Allowed: module_name_repetitions, missing_errors_doc",
+      "paths": [
+        "Cargo.toml"
+      ]
+    },
+    {
+      "id": "tern/age-identity-location@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "age-identity-location",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "The age identity file lives at ~/.config/tern/identity.txt",
+      "summary": "The private identity used to decrypt secret files stays outside the repo with mode 0600; never commit it.",
+      "content": "- TERN_AGE_IDENTITY can point elsewhere",
+      "paths": [
+        "crates/tern-core/src/crypto.rs"
+      ]
+    },
+    {
+      "id": "tern/non-tty-passphrase@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "non-tty-passphrase",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Passphrase prompts fail under cron",
+      "summary": "Passphrase-protected identities need a TTY, so scheduled syncs died with 'No such device or address'; use an unencrypted identity file with strict permissions for unattended runs.",
+      "content": "- tern detects no TTY and prints the fix",
+      "paths": [
+        "crates/tern-core/src/crypto.rs"
+      ]
+    },
+    {
+      "id": "tern/hash-cache@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "hash-cache",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Check mtime and size before hashing files",
+      "summary": "Hashing every file with blake3 on each run took 4s on big ~/.config trees; tern now rehashes only when mtime or size changed.",
+      "content": "- Cache stored next to state.json",
+      "paths": [
+        "crates/tern-core/src/engine/scan.rs"
+      ]
+    },
+    {
+      "id": "tern/doctor-command@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "doctor-command",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "`tern doctor` checks the environment",
+      "summary": "Doctor verifies the git version, repo health, identity file permissions, .gitattributes and symlink capability, and prints fixes.",
+      "content": "- Exit code 1 if any check fails",
+      "paths": [
+        "crates/tern-cli/src/cmd/doctor.rs"
+      ]
+    },
+    {
+      "id": "tern/remote-url-ssh@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "remote-url-ssh",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Prefer SSH remotes over HTTPS",
+      "summary": "HTTPS remotes need a credential helper and caused most 'sync hangs' reports; init suggests the git@ form.",
+      "content": "- tern doctor warns on https:// remotes without a helper",
+      "paths": [
+        "crates/tern-cli/src/cmd/init.rs"
+      ]
+    },
+    {
+      "id": "tern/repo-layout@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "repo-layout",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Files are stored under home/ in the repo, mirroring $HOME",
+      "summary": "~/.zshrc lives at repo/home/.zshrc and ~/.config/nvim/init.lua at repo/home/.config/nvim/init.lua; no renaming tricks.",
+      "content": "- Templates keep their .tmpl suffix in the repo only",
+      "paths": []
+    },
+    {
+      "id": "tern/conflict-ux@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "conflict-ux",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "`tern resolve` opens conflicted files in $EDITOR",
+      "summary": "After a conflicted sync, tern resolve opens each file with markers in $EDITOR and marks it resolved when the markers are gone.",
+      "content": "- Falls back to vi",
+      "paths": [
+        "crates/tern-cli/src/cmd/resolve.rs"
+      ]
+    },
+    {
+      "id": "tern/env-var-names@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "env-var-names",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "All environment variables are prefixed TERN_",
+      "summary": "TERN_CONFIG, TERN_PROFILE, TERN_AGE_IDENTITY, TERN_REPO; documented in docs/src/env.md.",
+      "content": "- Never read unprefixed custom variables",
+      "paths": [
+        "docs/src/env.md"
+      ]
+    },
+    {
+      "id": "tern/cargo-features@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "cargo-features",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Cargo features: 'encryption' on by default, 'watch' off",
+      "summary": "Distro packagers can build without age support using --no-default-features.",
+      "content": "- CI builds both feature sets",
+      "paths": [
+        "crates/tern-cli/Cargo.toml"
+      ]
+    },
+    {
+      "id": "tern/rustls-not-openssl@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "rustls-not-openssl",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Use rustls, not OpenSSL, for HTTP",
+      "summary": "Cross-compiling for aarch64 Linux failed on OpenSSL headers; the update check uses ureq with rustls.",
+      "content": "- No system TLS dependency in release binaries",
+      "paths": [
+        "crates/tern-cli/Cargo.toml"
+      ]
+    },
+    {
+      "id": "tern/submodules@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "submodules",
+      "version": 1,
+      "kind": "constraint",
+      "status": "active",
+      "title": "Repos with git submodules are not supported",
+      "summary": "Submodules (e.g. vim plugin checkouts) break the scanner's assumptions; tern warns and skips them.",
+      "content": "- Suggest a plugin manager instead",
+      "paths": []
+    },
+    {
+      "id": "tern/symlink-absolute@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "symlink-absolute",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Created symlinks use absolute targets",
+      "summary": "Relative symlinks broke when users moved the repo; links always point at the absolute repo path, and moving the repo requires `tern relink`.",
+      "content": "- tern relink rewrites every link",
+      "paths": [
+        "crates/tern-core/src/engine/link.rs"
+      ]
+    },
+    {
+      "id": "tern/macos-quarantine@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "macos-quarantine",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Gatekeeper blocks the downloaded macOS binary",
+      "summary": "'tern cannot be opened because the developer cannot be verified' for users downloading from GitHub; binaries are now signed and notarized in the release workflow.",
+      "content": "- Homebrew installs were never affected",
+      "paths": [
+        ".github/workflows/release.yml"
+      ]
+    },
+    {
+      "id": "tern/homebrew-tap@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "homebrew-tap",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Homebrew formula is updated by the release workflow",
+      "summary": "The formula in tern-cli/homebrew-tap is regenerated by cargo-dist on each release; never edit it by hand.",
+      "content": "- brew install tern-cli/tap/tern",
+      "paths": []
+    },
+    {
+      "id": "tern/windows-installer@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "windows-installer",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Windows ships an MSI and a winget manifest",
+      "summary": "cargo-dist builds an MSI; the winget manifest PR is opened automatically after each release.",
+      "content": "- Scoop bucket is community-maintained",
+      "paths": [
+        ".github/workflows/release.yml"
+      ]
+    },
+    {
+      "id": "tern/dirty-repo@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "dirty-repo",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "Sync refuses to run on a dirty repo",
+      "summary": "Uncommitted manual edits in the repo were overwritten by sync; tern now exits with code 4 unless --allow-dirty is passed.",
+      "content": "- Message lists the dirty files",
+      "paths": [
+        "crates/tern-cli/src/cmd/sync.rs"
+      ]
+    },
+    {
+      "id": "tern/benchmarks@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "benchmarks",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Run criterion benches before merging engine changes",
+      "summary": "Scan and plan benchmarks live in crates/tern-core/benches; compare against main with critcmp.",
+      "content": "- Regressions over 10% need a note in the PR",
+      "paths": [
+        "crates/tern-core/benches/"
+      ]
+    },
+    {
+      "id": "tern/config-fuzzing@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "config-fuzzing",
+      "version": 1,
+      "kind": "plan",
+      "status": "proposed",
+      "title": "Fuzz the tern.toml parser",
+      "summary": "Add cargo-fuzz targets for config parsing and template rendering.",
+      "content": "- Run nightly on a schedule",
+      "paths": []
+    },
+    {
+      "id": "tern/profile-hostname@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "profile-hostname",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "macOS hostnames end in .local",
+      "summary": "Profile regexes like ^Alexs-MacBook-Pro$ didn't match 'Alexs-MacBook-Pro.local'; tern strips the .local suffix before matching.",
+      "content": "- Use `tern profile --explain` to debug",
+      "paths": [
+        "crates/tern-core/src/profile.rs"
+      ]
+    },
+    {
+      "id": "tern/license@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "license",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Dual-licensed MIT or Apache-2.0",
+      "summary": "Standard Rust ecosystem licensing; contributions are accepted under both.",
+      "content": "- LICENSE-MIT and LICENSE-APACHE at the root",
+      "paths": []
+    },
+    {
+      "id": "tern/template-vars@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "template-vars",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Template variables: os, arch, hostname, profile, user",
+      "summary": "Every template gets these built-in variables plus the active profile's [vars] table.",
+      "content": "- `tern template vars` prints them",
+      "paths": [
+        "crates/tern-core/src/template.rs"
+      ]
+    },
+    {
+      "id": "tern/empty-dirs@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "empty-dirs",
+      "version": 1,
+      "kind": "lesson",
+      "status": "active",
+      "title": "git can't track empty directories; tern writes .ternkeep",
+      "summary": "Empty managed directories vanished on the second machine; tern adds a .ternkeep file and hides it from status.",
+      "content": "- .ternkeep is never linked into $HOME",
+      "paths": [
+        "crates/tern-core/src/engine/scan.rs"
+      ]
+    },
+    {
+      "id": "tern/contributing@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "contributing",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Contributions use conventional commits and a PR template",
+      "summary": "Commit messages follow conventional commits; PRs fill the template including test notes.",
+      "content": "- CONTRIBUTING.md has setup steps",
+      "paths": [
+        "CONTRIBUTING.md"
+      ]
+    },
+    {
+      "id": "tern/tty-progress@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "tty-progress",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "Progress bars only on a TTY",
+      "summary": "indicatif bars are drawn only when stderr is a terminal; scheduled runs print plain lines.",
+      "content": "- --quiet disables both",
+      "paths": [
+        "crates/tern-cli/src/progress.rs"
+      ]
+    },
+    {
+      "id": "tern/delete-propagation@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "delete-propagation",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Deletes propagate only after confirmation",
+      "summary": "If a managed file disappears from $HOME, sync asks before deleting it from the repo; --yes skips the question.",
+      "content": "- Scheduled runs never delete, they warn",
+      "paths": [
+        "crates/tern-core/src/engine/plan.rs"
+      ]
+    },
+    {
+      "id": "tern/python-bootstrap@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "python-bootstrap",
+      "version": 1,
+      "kind": "convention",
+      "status": "archived",
+      "title": "Ship a Python 2 bootstrap script",
+      "summary": "bootstrap.py installs tern on machines without Rust.",
+      "content": "- python bootstrap.py --prefix ~/.local",
+      "paths": [
+        "bootstrap.py"
+      ]
+    },
+    {
+      "id": "tern/stow-backend@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "stow-backend",
+      "version": 1,
+      "kind": "decision",
+      "status": "archived",
+      "title": "Use GNU stow under the hood",
+      "summary": "Delegate linking to stow instead of reimplementing it.",
+      "content": "- Requires stow in PATH",
+      "paths": []
+    },
+    {
+      "id": "tern/structopt-cli@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "structopt-cli",
+      "version": 1,
+      "kind": "convention",
+      "status": "archived",
+      "title": "Define the CLI with structopt",
+      "summary": "structopt derive macros keep argument parsing short.",
+      "content": "- #[derive(StructOpt)]",
+      "paths": [
+        "src/main.rs"
+      ]
+    },
+    {
+      "id": "tern/travis-ci@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "travis-ci",
+      "version": 1,
+      "kind": "convention",
+      "status": "archived",
+      "title": "CI runs on Travis",
+      "summary": "Travis covers Linux and macOS builds.",
+      "content": "- .travis.yml",
+      "paths": [
+        ".travis.yml"
+      ]
+    },
+    {
+      "id": "tern/gpg-agent-notes@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "gpg-agent-notes",
+      "version": 1,
+      "kind": "lesson",
+      "status": "archived",
+      "title": "Configure gpg-agent pinentry for tern",
+      "summary": "Set pinentry-program to pinentry-mac so tern can decrypt secrets.",
+      "content": "- echo 'pinentry-program /opt/homebrew/bin/pinentry-mac' >> ~/.gnupg/gpg-agent.conf",
+      "paths": []
+    },
+    {
+      "id": "tern/default-branch@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "default-branch",
+      "version": 1,
+      "kind": "convention",
+      "status": "active",
+      "title": "`tern init` honours init.defaultBranch",
+      "summary": "New repos use the user's git init.defaultBranch, falling back to main.",
+      "content": "- Never hardcode master",
+      "paths": [
+        "crates/tern-cli/src/cmd/init.rs"
+      ]
+    },
+    {
+      "id": "tern/pull-rebase@v1",
+      "project": "tern",
+      "team": "core",
+      "key": "pull-rebase",
+      "version": 1,
+      "kind": "decision",
+      "status": "active",
+      "title": "Sync pulls with --rebase --autostash",
+      "summary": "Merge commits from routine syncs cluttered history; tern pulls with rebase and autostash, and stops on rebase conflicts with exit code 3.",
+      "content": "- git pull --rebase --autostash\n- Rebase conflicts are left for the user to finish",
+      "paths": [
+        "crates/tern-core/src/git.rs"
+      ]
+    }
+  ]
+}

@@ -149,7 +149,8 @@ kimi mcp test agent-bus            # Kimi Code
 ```
 
 Full walkthrough + troubleshooting in [`docs/install.md`](docs/install.md);
-copy-paste agent prompts in [`docs/agent-prompts.md`](docs/agent-prompts.md).
+copy-paste agent prompts in [`docs/agent-prompts.md`](docs/agent-prompts.md), and the short
+guide [What to tell each agent](docs/what-to-tell-agents.md).
 
 That's the whole setup. One tiny SQLite file appears at `~/.agent-bus/bus.db`, no
 daemon is required, and ordinary bus data stays on your machine. The optional

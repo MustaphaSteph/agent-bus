@@ -3,6 +3,8 @@
 Copy-paste prompts for starting agent-bus sessions in Claude Code,
 Codex, Cursor, or any MCP-speaking agent.
 
+New to this? Start with the short guide, [What to tell each agent](what-to-tell-agents.md).
+
 ## Register a normal agent
 
 Use a stable name that includes the tool, role, and project. Keep

@@ -1,4 +1,5 @@
 import { getDb } from "./db.js";
+import { ANY_WORD_BM25, ANY_WORD_CANDIDATES, ANY_WORD_MIN_COVERAGE, anyWordQuery, contentWords, pathOnlyQuery, wordCoverage } from "./core/knowledge-match.js";
 import { SemanticKnowledgeScope } from "./core/semantic-knowledge.js";
 import { semanticSourceHash, SEMANTIC_LIMITS, type SemanticSourceStore, type SemanticScope } from "./core/semantic-retrieval.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -7101,6 +7102,25 @@ function knowledgeWhere(opts: KnowledgeFilters): { where: string[]; params: unkn
   return { where, params };
 }
 
+/**
+ * Fallback when no record contains every query word: rank records holding any content word
+ * by BM25 and keep those covering enough of the question. One bounded page, no cursor.
+ */
+function anyWordKnowledge(opts: { limit: number; preview_chars: number; budget_chars: number },
+  scoped: { where: string[]; params: unknown[] }, query: string): KnowledgeSearchResult | null {
+  const words = contentWords(query);
+  if (words.length < 2 || pathOnlyQuery(query)) return null;
+  const rows = getDb().prepare(`SELECT ${KNOWLEDGE_PREVIEW_COLUMNS},
+      k.key || ' ' || k.title || ' ' || k.summary || ' ' || k.content AS match_text
+    FROM knowledge_fts JOIN knowledge_revisions k ON k.id = knowledge_fts.rowid
+    WHERE knowledge_fts MATCH ? AND ${scoped.where.join(" AND ")}
+    ORDER BY ${ANY_WORD_BM25}, k.id DESC LIMIT ?`)
+    .all(anyWordQuery(words), ...scoped.params, ANY_WORD_CANDIDATES) as Array<KnowledgePreviewRow & { match_text: string }>;
+  const kept = rows.filter(row => wordCoverage(words, row.match_text.replace(/-/g, " ")) >= ANY_WORD_MIN_COVERAGE)
+    .map(({ match_text: _text, ...row }) => row as KnowledgePreviewRow);
+  return { ...boundedKnowledge(kept, opts), match: "any_words", next_cursor: null, has_more: false };
+}
+
 function boundedKnowledge(rows: KnowledgePreviewRow[], opts: { limit: number; preview_chars: number; budget_chars: number }): KnowledgeSearchResult {
   const items: KnowledgePreview[] = [];
   let requiredChars: number | undefined;
@@ -7138,22 +7158,31 @@ export function searchKnowledge(input: SearchKnowledgeOptions): KnowledgeSearchR
   // Quote each literal keyword, including double quotes. Caller input never supplies FTS grammar.
   const terms = [...new Set((opts.query ?? "").trim().split(/\s+/).filter(Boolean))];
   if (terms.length > 32) throw new BusError("INVALID_INPUT", "query may contain at most 32 keywords");
+  // Scope and status filters without the keyword clause, for the any-word fallback below.
+  const scoped = { where: [...where], params: [...params] };
   if (terms.length > 0) {
     where.push("k.id IN (SELECT rowid FROM knowledge_fts WHERE knowledge_fts MATCH ?)");
     params.push(terms.map(term => `"${term.replace(/"/g, '""')}"`).join(" AND "));
   }
   const ranked = opts.order === "relevance", db = getDb();
+  // Only a first page with no all-words match falls back; cursors keep their exact semantics.
+  const firstPage = opts.before_cursor === undefined && opts.rank_cursor === undefined;
+  const withFallback = (page: KnowledgeSearchResult): KnowledgeSearchResult => {
+    const fallback = page.items.length === 0 && terms.length > 0 && firstPage ? anyWordKnowledge(opts, scoped, opts.query ?? "") : null;
+    // Keep the page's order fields (relevance window); the fallback is always a single page.
+    return fallback ? { ...page, ...fallback, ...(Object.hasOwn(page, "next_rank_cursor") ? { next_rank_cursor: null } : {}) } : page;
+  };
   const sql = `SELECT ${ranked ? RANK_PREVIEW_COLUMNS : KNOWLEDGE_PREVIEW_COLUMNS} FROM knowledge_revisions k WHERE ${where.join(" AND ")}`;
   const load = (ceiling:number|undefined, limit:number) => db.prepare(
     sql + (ceiling===undefined ? "" : " AND k.id <= ?") + " ORDER BY k.id DESC LIMIT ?"
   ).all(...params,...(ceiling===undefined ? [] : [ceiling]),limit) as KnowledgePreviewRow[];
-  if (!ranked) return boundedKnowledge(load(undefined,opts.limit+1),opts);
+  if (!ranked) return withFallback(boundedKnowledge(load(undefined,opts.limit+1),opts));
   try {
-    return db.transaction(()=>{
+    return withFallback(db.transaction(()=>{
       const window=rankedKnowledgeWindow(opts,"local",load);
       const page=boundedKnowledge(window.rows,opts);
       return {...page,...window.finish(page.items.length)};
-    })();
+    })());
   } catch (err) {
     if (err instanceof KnowledgeRankCursorError) throw new BusError("INVALID_INPUT","Invalid or stale relevance cursor; restart the search.");
     throw err;

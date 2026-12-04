@@ -66,7 +66,8 @@ The wake bridges deliver to a session you already run:
   channel. Claude calls `channel_complete` to reply before acknowledgement.
 - `cloud codex-listen <workspace> --agent NAME --thread ID --cwd DIR` resumes a
   dedicated, stopped Codex thread through the App Server. Read-only sandbox is
-  the default; interactive approval requests stop the bridge.
+  the default. Commands or file changes that need approval are declined (never
+  approved) and listed in the reply; other requests for your input stop the bridge.
 - `--presence-session` binds receiver presence to an already registered session
   when the server supports it.
 

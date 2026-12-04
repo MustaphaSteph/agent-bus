@@ -99,6 +99,7 @@ export const LOCAL_SERVER_INSTRUCTIONS = [
   "Agent Bus connects independent sessions. No installed skill is required: each tool describes When, Required workflow and Next.",
   "START: register a unique session identity in the intended project/team, then read session_brief or project_context. Names are globally unique; scope filters are not filesystem security boundaries.",
   "WORK: create/claim tracked work before implementation, check scope conflicts, record actual tests with record_test_result, and respect required independent review. Assignments grant no extra permissions.",
+  "KANBAN: inspect project_board/team_board first; move cards across Backlog (state=backlog) -> Todo (open) -> Accepted (claimed) -> Doing (working) -> Testing (phase=testing + record_test_result) -> Review (phase=review / submit_review) -> Done (completed) or Blocked (blocked).",
   "REMEMBER WHEN: use record_decision for durable choices; remember for reusable lessons/risks/handoffs; knowledge_write for versioned plans/file summaries. Read existing records first, cite sources, and avoid duplicate writes or full transcripts. Do not record memory for routine acknowledgements.",
   "OPTIONAL: pinning, extra evidence reads and memory writes are conditional on relevance. Continuous listening and Git inspection need an applicable user request; do not enable them merely because tools exist.",
   "MEMORY JOBS: when maintenance is enabled, inspect memory_jobs then memory_job_get. Claim or submit explicitly; a proposal is not approved memory.",
@@ -161,12 +162,17 @@ export function resultGuidance(name: string, input: unknown, result: unknown): G
     }
     return [guidanceBlock(["Handle received messages before ack; do not advance past unhandled work."], ["If a new durable decision or lesson emerged, record it once with sources; routine messages need no memory write."])];
   }
+  if (["create_task", "delegate", "delegate_team"].includes(name)) {
+    if (typeof task.id !== "number") return [];
+    const lane = task.state === "backlog" ? "Backlog" : "Todo";
+    return [guidanceBlock([], [`Card #${task.id} is in ${lane}. The assignee claims via claim_task (Accepted), then sets update_task(state:'working') when starting.`])];
+  }
   if (["claim_task", "claim_best_task", "acknowledge_task"].includes(name)) {
     if (name === "acknowledge_task" && args.response !== "claimed") return [];
     if (typeof task.id !== "number" || task.state === "blocked") return [];
-    return [guidanceBlock(["Respect task mode, edit scope and user permissions."], ["Check scope conflicts and relevant decisions/memory before implementation."])];
+    return [guidanceBlock(["Respect task mode, edit scope and user permissions."], ["Check scope conflicts and relevant decisions/memory before implementation. Card is in Accepted; set update_task(state:'working') when starting edits."])];
   }
-  if (name === "record_test_result") return [guidanceBlock([], ["Inspect task_result and arrange submit_review when required. A recorded result is not independent verification."])];
+  if (name === "record_test_result") return [guidanceBlock([], ["Inspect task_result, set update_task(phase:'review') and arrange submit_review when required. A recorded result is not independent verification."])];
   if (name === "update_task" && task.state === "completed") return [guidanceBlock(["Completion is not proof of merge/deployment or authority to release."], ["Preserve new reusable lessons/handoffs with remember or versioned file knowledge; do not duplicate existing records."])];
   if (name === "submit_review") return [guidanceBlock([], ["Inspect the returned review state. Changes requested require follow-up; approval does not merge/deploy."])];
   if (name === "review_gate" || name === "final_report") return [guidanceBlock(["This report grants no release authority."], ["Inspect blockers and evidence; proceed only within the owner's authorization."])];

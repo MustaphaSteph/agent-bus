@@ -1,10 +1,18 @@
 import { createInterface } from 'node:readline';
 const mode = process.argv[2];
 let reads = 0;
+let pendingTurn;
 const send = value => process.stdout.write(JSON.stringify(value) + '\n');
 createInterface({ input: process.stdin }).on('line', line => {
   const request = JSON.parse(line);
   const { id, method, params } = request;
+  // The bridge's answer to an approval request: finish the turn and report the decision it received.
+  if (!method && id === 'approval' && pendingTurn) {
+    const { threadId, turn } = pendingTurn; pendingTurn = undefined;
+    const text = request.result ? `Reviewed without running it (decision: ${request.result.decision}).` : 'unexpected';
+    send({ method: 'item/completed', params: { threadId, turnId: turn.id, item: { type: 'agentMessage', text } } });
+    return send({ method: 'turn/completed', params: { threadId, turn: { ...turn, status: 'completed' } } });
+  }
   if (!method || id === undefined) return;
   if (method === 'initialize') return send({ id, result: {} });
   if (method === 'thread/resume' || method === 'thread/read') {
@@ -25,9 +33,13 @@ createInterface({ input: process.stdin }).on('line', line => {
     }
   }
   const turn = { id: 'turn-1', status: 'completed' };
-  if (mode === 'approval') {
+  const asks = { approval: ['item/commandExecution/requestApproval', { command: 'node --test slugify.test.js' }],
+    'legacy-approval': ['execCommandApproval', { command: ['npm', 'test'] }], 'file-approval': ['item/fileChange/requestApproval', {}],
+    'user-input': ['item/tool/requestUserInput', {}] };
+  if (asks[mode]) {
     send({ id, result: { turn } });
-    return send({ id: 'approval', method: 'item/commandExecution/requestApproval', params: { threadId: params.threadId, turnId: turn.id } });
+    pendingTurn = { threadId: params.threadId, turn };
+    return send({ id: 'approval', method: asks[mode][0], params: { threadId: params.threadId, turnId: turn.id, ...asks[mode][1] } });
   }
   if (mode === 'hang') return send({ id, result: { turn } });
   // Exercise completion notifications arriving before the request response.

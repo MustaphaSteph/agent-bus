@@ -963,7 +963,13 @@ program
       throw new Error("send requires a message body via --message or positional argument");
     }
     const work = opts.workFile === undefined ? undefined : messageWorkSchema.parse(JSON.parse(readFileSync(opts.workFile, "utf8")));
-    const scope = resolveScopeOptions(opts.project, opts.area, opts.team);
+    // A direct message without explicit scope goes to the recipient's own project/team, so it reaches
+    // a listener scoped there; the current folder only decides when the recipient has no scope.
+    const explicit = [opts.project, opts.area, opts.team].some(value => value !== undefined);
+    const recipient = whois().find(agent => agent.name === opts.to);
+    const scope = !explicit && recipient && (recipient.project || recipient.team)
+      ? { project: recipient.project ?? undefined, area: recipient.area ?? undefined, team: recipient.team ?? undefined }
+      : resolveScopeOptions(opts.project, opts.area, opts.team);
     register({
       name: opts.from,
       capabilities: ["cli"],
@@ -981,6 +987,12 @@ program
       priority: opts.priority as MessagePriority | undefined,
     });
     console.log(formatMessage(sent));
+    // Say so when the message's scope differs from where the recipient listens, instead of letting it wait unseen.
+    const mismatch = recipient && (["project", "team"] as const).filter(key => recipient[key] && recipient[key] !== sent[key]);
+    if (recipient && mismatch && mismatch.length) {
+      console.error(kleur.yellow(`warning: ${opts.to} is in project ${recipient.project ?? "-"}, team ${recipient.team ?? "-"}; this message is in project ${sent.project ?? "-"}, team ${sent.team ?? "-"}. ` +
+        `A listener scoped to its own project/team will not receive it. Re-send with --project ${recipient.project ?? "<name>"}${recipient.team ? ` --team ${recipient.team}` : ""}.`));
+    }
   });
 
 program

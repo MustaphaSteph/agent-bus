@@ -10,6 +10,41 @@ export const TASK_TRANSITIONS = {
   canceled: [],
 } as const;
 
+export const KANBAN_ACTIVE_COLUMNS = ["Backlog", "Todo", "Accepted", "Doing", "Testing", "Review", "Blocked"] as const;
+export const KANBAN_COLUMNS = [...KANBAN_ACTIVE_COLUMNS, "Done"] as const;
+export type KanbanColumn = (typeof KANBAN_COLUMNS)[number];
+
+export interface KanbanTaskLike {
+  state: string;
+  phase?: string | null;
+  review_required?: boolean;
+  review_state?: string | null;
+}
+
+function normalizePhase(phase: string | null | undefined): string {
+  return phase?.trim().toLowerCase().replace(/[\s-]+/g, "_") ?? "";
+}
+
+/**
+ * Canonical, mutually exclusive Kanban column classifier shared by CLI and UI.
+ * Every task maps to exactly one column: terminal states always land in Done.
+ */
+export function kanbanColumn(task: KanbanTaskLike): KanbanColumn {
+  if (task.state === "completed" || task.state === "failed" || task.state === "canceled") return "Done";
+  if (task.state === "backlog") return "Backlog";
+  if (task.state === "open") return "Todo";
+  if (task.state === "claimed") return "Accepted";
+  if (task.state === "blocked") return "Blocked";
+  const phase = normalizePhase(task.phase);
+  if ((task.review_required && task.review_state === "pending") || phase === "review" || phase === "reviewing" || phase === "waiting_review") {
+    return "Review";
+  }
+  if (phase === "testing" || phase === "test" || phase === "qa" || phase === "verification" || phase === "verify") {
+    return "Testing";
+  }
+  return "Doing";
+}
+
 export interface ReportTask {
   id: number;
   title: string;
