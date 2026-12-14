@@ -143,7 +143,10 @@ export function resultGuidance(name: string, input: unknown, result: unknown): G
   if (name === "work_attempt_update" && value.scope_gate)
     return [guidanceBlock(["Scope reconciliation is a report, not an execution attempt, approval or completion."],
       ["Read work_attempts again; any new start is a separate, explicit action."])];
-  if (name === "register") return [guidanceBlock([], ["Read session_brief or project_context in the intended scope before starting work."])];
+  if (name === "register") return [guidanceBlock([], ["Read session_brief or project_context in the intended scope before starting work. Use view catch_up to resume; check current plans and owner decisions."])];
+  if ((name==="knowledge_write" || name==="project_context") && value.view_path)
+    return [guidanceBlock(["Proposals are not approval. Check approved_plan_get and reconcile changed scope before dependent work."],
+      ["When asked to display the plan, use agent-bus ui --no-open on loopback if needed. Open view_path on the actual UI origin in the host browser, or give a link. For one plan read project_context view plan with its plan_key and scope. With write access, opt in via subscribe(agent, channel=follow_channel) for revisions. Resume the same view and scope with changes_only=true and after_event=next_cursor only after handling changes."])];
   if (name === "history_search" && Array.isArray(value.items) && !value.items.length && typeof value.next_before_id === "number")
     return [guidanceBlock([], ["No match on this page. Use next_before_id as before_id with the same scope and filters to inspect older candidates."])];
   if (name === "get_message" && (record(value.message).work || record(value.message).work_preview)) {

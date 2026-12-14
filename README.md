@@ -244,6 +244,11 @@ The fun part — here's what people actually do with it:
 
 ## Project context and Git visibility
 
+**Live plans** in `agent-bus ui` opens the project catch-up and a focused checklist.
+Ask your connected agent: "Show our plan in the sidebar, link the existing tasks
+and keep their reviews and test evidence current." Clients without browser tools
+can return a link. [Setup, following and evidence limits](docs/live-plans.md).
+
 [Reported delivery milestones](docs/git-delivery.md) keep implementation, tests,
 review, push, integration and deployment separate for an exact source revision,
 target and environment. Reports retain evidence and history; none grants release approval.

@@ -56,7 +56,7 @@ export const MAX_ASK_TIMEOUT_S = 110;
 const planReadInput = planScopeSchema;
 const planApproveInput = planReadInput.extend({ key: z.string().min(1).max(200),
   expected_knowledge_version: z.number().int().positive(), expected_approval_id: z.number().int().min(0),
-  task_ids: z.array(z.number().int().positive()).max(25).refine(ids => new Set(ids).size === ids.length),
+  task_ids: z.array(z.number().int().positive()).max(50).refine(ids => new Set(ids).size === ids.length),
   reason: z.string().min(1).max(1000).refine(v => !!v.trim() && !v.includes("\0")),
 }).strict();
 function currentApprovedPlan(scope: z.infer<typeof planReadInput>) {
@@ -7043,6 +7043,15 @@ export function knowledgeAssessmentChanges(input:unknown) {
   })();
 }
 
+import { projectPulse, pulseInput, validLivePlan } from "./core/project-pulse.js";
+const readPulse = (sql:string,...args:(number|string|null)[]) =>
+  getDb().prepare(sql).all(...args) as Record<string,number|string|null>[];
+
+export function readProjectPulse(raw: unknown) {
+  const input = parseProjectInput(pulseInput,raw);
+  return getDb().transaction(()=>projectPulse(readPulse,input))();
+}
+
 export function writeKnowledge(input: WriteKnowledgeOptions): Knowledge {
   return writeKnowledgeInternal(input);
 }
@@ -7083,6 +7092,8 @@ function writeKnowledgeInternal(input: WriteKnowledgeOptions, operator: false | 
     if (opts.kind === "goal_status" || current?.kind === "goal_status" || opts.key.startsWith(GOAL_STATUS_PREFIX)) {
       validateGoalKnowledge(opts, current, operator);
     }
+    if (!validLivePlan(readPulse,opts))
+      throw new BusError("INVALID_INPUT","Expected live:<slug>, kind plan, ## Phase headings with - #ID lines for 1-50 distinct tasks in this project/team.");
     const id=insertKnowledgeRevision(opts,now());
     if (operator) getDb().prepare("INSERT INTO local_goal_authorship(revision_id,takeover) VALUES (?,?)").run(id, operator.takeover ? 1 : 0);
     return toKnowledge(getDb().prepare("SELECT * FROM knowledge_revisions WHERE id = ?").get(id) as KnowledgeRow);

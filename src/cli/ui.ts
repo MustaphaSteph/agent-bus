@@ -46,6 +46,8 @@ import { assessmentFormPage } from "./knowledge-assessment-ui.js";
 import { assessKnowledgeAsOperator } from "../bus.js";
 import { receiverCheckDialog, receiverCheckCss, receiverCheckClientJs } from "./receiver-check-ui.js";
 import { approvedPlansHtml, approvedPlansCss, approvedPlansJs, approvedPlansRead, approvedPlansWrite } from "./approved-plans-ui.js";
+import { liveCss, liveScript } from "../core/live-view.js";
+import { readProjectPulse } from "../bus.js";
 
 export interface UiOptions {
   host?: string;
@@ -201,6 +203,30 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse, defaultS
       navigationAllowed: () => localProposalRequestAllowed(req, false),
       postAllowed: () => localGoalRequestAllowed(req, writeToken, true) && localProposalRequestAllowed(req, true),
     })) return;
+    if (["/plans","/plans.css","/api/plans"].includes(url.pathname)) {
+      if (req.method !== "GET" || !localProposalRequestAllowed(req,false)) return send(res,403,"Local navigation required","text/plain");
+      if (url.pathname==="/api/plans") {
+        if (!localGoalRequestAllowed(req,writeToken,false)) return send(res,403,"Local UI required","text/plain");
+        const input:Record<string,string|number>={};
+        for(const [key,value] of url.searchParams) {
+          if(key in input) return send(res,400,"Duplicate parameter","text/plain");
+          input[key]=["after_event","detail_task_id"].includes(key)?Number(value):value;
+        }
+        try {sendJson(res,{result:readProjectPulse(input)});}
+        catch {sendJson(res,{error:"Invalid scope or unavailable plan"},400);}
+        return;
+      }
+      res.setHeader("content-security-policy","default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+      res.setHeader("referrer-policy","no-referrer");
+      if (url.pathname==="/plans.css") return send(res,200,liveCss,"text/css; charset=utf-8");
+      const hash = new URLSearchParams({v:"plans",p:url.searchParams.get("project") || "*"});
+      for (const [name,field] of [["team","t"],["repo_id","repo_id"],["plan_key","plan_key"]] as const) {
+        const value = url.searchParams.get(name);
+        if (value) hash.set(field,value);
+      }
+      res.setHeader("location", "/#" + hash);
+      return send(res,302,"","text/plain");
+    }
     if (["/approved-plans", "/approved-plans.css", "/approved-plans.js"].includes(url.pathname)) {
       if (req.method !== "GET") { send(res, 405, "Use GET", "text/plain"); return; }
       if (!localProposalRequestAllowed(req, false)) { send(res, 403, "Local navigation required", "text/plain"); return; }
@@ -562,7 +588,7 @@ function html(): string {
     <div class="tr"><span class="cmdk" id="cmdkBtn" title="Jump anywhere">⌘K</span><span class="cmdk" id="scopeText">loading…</span><span class="clock"><span class="dotlive"></span><span id="clock">live</span></span></div>
   </header>
   <div class="shell">
-    <nav class="sidebar">
+    <nav class="sidebar" id="cockpit-sidebar">
       <div class="s-grp">Views</div>
       <div class="viewitem" data-view="attention"><span class="g">⚡</span>Attention<span class="c alert" id="vc-attention"></span></div>
       <div class="viewitem" data-view="kanban"><span class="g">▤</span>Kanban<span class="c" id="vc-kanban"></span></div>
@@ -572,12 +598,16 @@ function html(): string {
       <button type="button" class="viewitem ctx-nav" data-view="git">Git tracking</button>
       <a class="viewitem ctx-nav" href="/history">History search</a>
       <a class="viewitem ctx-nav" href="/semantic">Knowledge recall</a>
+      <a class="viewitem ctx-nav" id="live-plans" href="/plans">Live plans</a>
       <a class="viewitem ctx-nav" href="/approved-plans">Approved plans</a>
       ${process.env.AGENT_BUS_MEMORY_MAINTENANCE === "1" ? '<a id="memory-jobs-link" class="viewitem ctx-nav" href="/memory-jobs">Memory proposals</a>' : ''}
       <a class="viewitem ctx-nav" href="/thread-digest">Thread digest</a>
       <div class="s-grp">Projects <span id="projCount"></span></div>
       <div id="projects"></div>
     </nav>
+    <main id="plan-panel" aria-label="Live plans" hidden>
+      <button type="button" id="plan-menu" aria-expanded="false" aria-controls="cockpit-sidebar" aria-label="Toggle navigation" title="Toggle navigation"></button>
+    </main>
     <div class="center">
       <div class="metrics-strip" id="metrics"></div>
       <div class="chat-card">
@@ -625,6 +655,20 @@ h1,h2,h3,h4,p{margin:0}.mono{font-family:var(--mono)}button{font:inherit}
 .dotlive{width:8px;height:8px;border-radius:50%;background:var(--accent);box-shadow:0 0 14px var(--accent)}
 .shell{display:grid;grid-template-columns:248px 1fr 326px;height:calc(100vh - 58px)}
 .sidebar{border-right:1px solid var(--line-soft);overflow-y:auto;padding:12px 10px}
+#plan-panel{--plan-font:Inter,ui-sans-serif,system-ui,sans-serif}
+#plan-menu{display:none}
+.plan-mode .center,.plan-mode .right{display:none}
+body.plan-mode .shell{grid-template-columns:220px minmax(0,1fr);height:calc(100dvh - 58px)}
+.plan-mode #live-plans{color:var(--accent);background:var(--panel-2)}
+.plan-mode .viewitem{text-decoration:none}
+@media(max-width:980px){.plan-mode .kpis{display:none}}
+@media(max-width:820px){
+  body.plan-mode .shell{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr)}
+  .plan-mode .sidebar{display:none}
+  .plan-mode.menu-open .sidebar{display:block;position:absolute;z-index:10;top:108px;bottom:0;left:0;width:min(85%,300px);background:var(--bg);box-shadow:0 14px 36px #0006}
+  .plan-mode #plan-menu{display:grid;place-items:center;color:var(--text);cursor:pointer;background:none;border:0;width:34px;height:40px;flex:none}
+  .plan-mode .brand{width:auto}.plan-mode .cmdk{display:none}
+}
 .s-grp{font-size:10px;text-transform:uppercase;letter-spacing:.1em;color:var(--soft);margin:14px 8px 6px;display:flex;justify-content:space-between}
 .viewitem{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:9px;cursor:pointer;color:var(--muted);font-size:13px}
 .viewitem:hover{background:var(--panel)}.viewitem.active{background:var(--panel-2);color:var(--text)}
@@ -878,7 +922,7 @@ export function classifyTaskMessage(content: string): { isTask: boolean; taskId:
 }
 
 function js(): string {
-  return CLIENT_JS;
+  return liveScript + "\n" + CLIENT_JS;
 }
 
 // Client script served at /app.js. Plain ES5-ish JS using string concatenation
@@ -918,6 +962,40 @@ const CLIENT_JS = [
   // scope query for state/metrics/messages
   "function qScope(){var p=new URLSearchParams();p.set('project',ui.sel.project==='__null__'?'*':(ui.sel.project||'*'));if(ui.sel.team&&ui.sel.team!=='__null__')p.set('team',ui.sel.team);return p;}",
   "function chatKey(){return (ui.sel.project||'*')+'|'+(ui.sel.team||'');}",
+  "document.getElementById('live-plans').onclick=function(){var p=qScope();if(p.get('project')==='*')p.delete('project');this.href='/plans?'+p;};",
+  `let planKey,closePlan;
+  const planPanel=document.getElementById("plan-panel"),planMenu=document.getElementById("plan-menu");
+  function planNav(open){
+    document.body.classList.toggle("menu-open",open);
+    planMenu.setAttribute("aria-expanded",String(open));
+  }
+  planMenu.onclick=()=>planNav(!document.body.classList.contains("menu-open"));
+  document.addEventListener("keydown",e=>{if(e.key==="Escape")planNav(false)});
+  document.addEventListener("click",e=>{if(e.target!==planMenu&&!e.target.closest("#cockpit-sidebar,#plan-menu"))planNav(false)});
+  function syncPlan(){
+    const active=ui.sel.view==="plans";
+    const key=active?location.hash:null;
+    if(planKey===key)return active;
+    planKey=key;
+    planNav(false);
+    if(closePlan)closePlan();
+    closePlan=null;
+    planPanel.hidden=!active;
+    document.body.classList.toggle("plan-mode",active);
+    if(active){
+      const params=qScope(),hash=new URLSearchParams(location.hash.slice(1));
+      if(params.get("project")==="*")params.delete("project");
+      for(const k of ["plan_key","repo_id"])if(hash.has(k))params.set(k,hash.get(k));
+      closePlan=mountLivePlans(planPanel,{params,approval:"/approved-plans",endpoint:"/api/plans",navigate:openPlan});
+    }
+    return active;
+  }
+  function openPlan(params){
+    const hash=new URLSearchParams({v:"plans",p:params.get("project")||"*"});
+    if(params.has("team"))hash.set("t",params.get("team"));
+    for(const k of ["plan_key","repo_id"])if(params.has(k))hash.set(k,params.get(k));
+    location.hash=hash;
+  }`,
   // null-bucket client filter for state (bus has no IS-NULL-only query)
   "function applyNullFilters(st){var pn=ui.sel.project==='__null__',tn=ui.sel.team==='__null__';if(!pn&&!tn)return st;var keep=function(p,t){return (!pn||p==null)&&(!tn||t==null);};st.agents=st.agents.filter(function(a){return keep(a.project,a.team);});st.tasks=st.tasks.filter(function(t){return keep(t.project,t.team);});st.activity=st.activity.filter(function(it){var o=it.message||it.event||it.decision||it.memory||it.test_result||{};return keep(o.project,o.team);});var b=st.cockpit.board;var ft=function(arr){return (arr||[]).filter(function(t){return keep(t.project,t.team);});};b.active_tasks=ft(b.active_tasks);b.open_tasks=ft(b.open_tasks);b.blocked_tasks=ft(b.blocked_tasks);b.waiting_review=ft(b.waiting_review);b.waiting_acknowledgement=ft(b.waiting_acknowledgement);b.stale_tasks=ft(b.stale_tasks);b.overdue_tasks=ft(b.overdue_tasks);b.checkin_due_tasks=ft(b.checkin_due_tasks);st.stats.online=st.agents.filter(function(a){return a.presence==='online';}).length;st.stats.working=st.agents.filter(function(a){return a.status==='working';}).length;st.stats.active_tasks=b.active_tasks.length;st.stats.attention=b.blocked_tasks.length+b.stale_tasks.length+b.overdue_tasks.length+b.checkin_due_tasks.length+b.waiting_review.length+b.waiting_acknowledgement.length+b.scope_conflicts.length;return st;}",
   // hash routing
@@ -942,7 +1020,7 @@ const CLIENT_JS = [
   "function refreshLatest(){var p=qScope();p.set('limit','30');return api('/api/messages?'+p.toString()).then(function(r){if(r.error||!r.messages)return;var newest=ui.chat.msgs.length?ui.chat.msgs[ui.chat.msgs.length-1].id:0;var added=r.messages.filter(function(m){return m.id>newest;});if(added.length)ui.chat.msgs=ui.chat.msgs.concat(added);});}",
   "window.loadEarlier=loadEarlier;",
   // top-level render
-  "function render(){if(!ui.scopes||!ui.state){return;}if(!ui.inited){initSelection();ui.inited=true;}document.getElementById('scopeText').textContent=ui.sel.team?(projDisplay(ui.sel.project)+' / #'+(ui.sel.team==='__null__'?'unteamed':ui.sel.team)):projDisplay(ui.sel.project);document.getElementById('clock').textContent=new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'});renderKpis();renderSidebar();renderMetrics();renderMain();renderRight();receiverCheckSync();}",
+  "function render(){if(!ui.scopes||!ui.state){return;}if(!ui.inited){initSelection();ui.inited=true;}document.getElementById('scopeText').textContent=ui.sel.team?(projDisplay(ui.sel.project)+' / #'+(ui.sel.team==='__null__'?'unteamed':ui.sel.team)):projDisplay(ui.sel.project);document.getElementById('clock').textContent=new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'});renderKpis();renderSidebar();if(syncPlan())return;renderMetrics();renderMain();renderRight();receiverCheckSync();}",
   // Land on Attention — the first question a returning human asks is \"what needs me?\"
   "function initSelection(){if(location.hash){return;}var ps=ui.scopes.projects;if(ps&&ps.length){ui.sel.project=projKey(ps[0].project);ui.sel.team=null;ui.sel.view='attention';writeHash();}}",
   // kpis
@@ -1070,5 +1148,5 @@ const CLIENT_JS = [
   "(function(){var mb=document.getElementById('mainBody');if(mb)mb.addEventListener('scroll',function(){ui.chat.atBottom=(mb.scrollHeight-mb.scrollTop-mb.clientHeight)<80;});})();",
   contextClientJs(),
   receiverCheckClientJs(),
-  "readHash();Promise.resolve(tick()).then(function(){if(ui._deepTask){openTask(ui._deepTask);ui._deepTask=null;}});setInterval(tick,3000);",
+  "readHash();syncPlan();Promise.resolve(tick()).then(function(){if(ui._deepTask){openTask(ui._deepTask);ui._deepTask=null;}});setInterval(tick,3000);",
 ].join("\n");

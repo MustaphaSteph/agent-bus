@@ -1,6 +1,6 @@
 {
   "name": "@agent-bus-connect/cli",
-  "version": "0.45.1",
+  "version": "0.46.0",
   "homepage": "https://github.com/MustaphaSteph/agent-bus",
   "repository": {
     "type": "git",
@@ -77,7 +77,8 @@
     "test:decisions:browser": "tsx test/decisions.ts --browser",
     "test:goals": "tsx test/goal-status.ts && tsx test/goal-status-migration.ts && tsx test/goal-status-adapters.ts && tsx test/goal-status-ui.ts && npm run test:approved-plans",
     "test:goals:browser": "tsx test/goal-status-ui.ts --browser",
-    "test:guidance": "tsx test/mcp-guidance.ts",
+    "test:guidance": "tsx test/mcp-guidance.ts && tsx test/project-pulse.ts",
+    "test:live-plans:ui": "node test/live-plans-ui.mjs",
     "test:wake": "tsx test/wake.ts && tsx test/wake-cancellation.ts",
     "test:wake:local": "npm run build && tsx test/wake-local.ts && tsx test/wake-local-codex-disconnect.ts && tsx test/wake-receipt-binding.ts && tsx test/receiver-check.ts && tsx test/receiver-check-adapters.ts && tsx test/receiver-check-ui.ts",
     "test:receiver-check": "npm run build && tsx test/receiver-check.ts && tsx test/receiver-check-adapters.ts && tsx test/receiver-check-ui.ts",

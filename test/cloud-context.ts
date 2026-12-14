@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { execFileSync } from "node:child_process";
+import cp, { execFileSync } from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
 import { Command } from "commander";
 import { registerCloudContextCommands } from "../src/cli/cloud-context.js";
 import { gitSnapshotSchema } from "../src/core/project-context.js";
@@ -47,7 +48,7 @@ try {
   assert(!JSON.stringify(observed.input).includes("Never upload this file body"));
   assert(!JSON.stringify(observed.input).includes(tmp));
   const optIn=["git-track",...options,"--github","fixture/repo","--github-revision",head.toUpperCase()];
-  const previousPath=process.env.PATH, bin=mkdtempSync(join(tmpdir(),"private-fake-gh-"));
+  const originalExec = cp.execFileSync, bin=mkdtempSync(join(tmpdir(),"private-fake-gh-"));
   try {
     const log=join(bin,"calls"); writeFileSync(log,"");
     writeFileSync(join(bin,"gh"),`#!${process.execPath}
@@ -58,7 +59,12 @@ else if(p[3].startsWith("repos/fixture/repo/pulls?")) console.log("[]");
 else if(p[3]==="repos/fixture/repo/compare/${head}...${head}") console.log(JSON.stringify({base_commit:{sha:"${head}"},merge_base_commit:{sha:"${head}"},status:"identical",ahead_by:0,behind_by:0}));
 else process.exit(1);
 `,{mode:0o700});
-    process.env.PATH=bin+":"+previousPath;
+    // Never allow an inherited PATH or a host shim to contact GitHub from this test.
+    cp.execFileSync=new Proxy(originalExec,{apply(target,self,args) {
+      if (args[0]==="gh") args.splice(0,2,process.execPath,[join(bin,"gh"),...args[1]]);
+      return Reflect.apply(target,self,args);
+    }});
+    syncBuiltinESMExports();
     git("remote","add","origin","https://github.com/fixture/repo.git");
     const count=calls.length;
     await assert.rejects(run(["git-track",...options,"--github-revision",head]),/requires --github/);
@@ -91,7 +97,7 @@ else process.exit(1);
     await assert.rejects(run([...optIn.slice(0,-1),"f".repeat(40)]),/worktree HEAD/);
     assert.equal(readFileSync(log,"utf8"),ghCalls,"mismatched worktrees must fail before any provider lookup");
     assert.equal(calls.filter(c=>c.tool==="git_observe").length,writes,"no prefix of the batch may be reported");
-  } finally {process.env.PATH=previousPath;rmSync(bin,{recursive:true,force:true});}
+  } finally {cp.execFileSync=originalExec;syncBuiltinESMExports();rmSync(bin,{recursive:true,force:true});}
   await run(["git-history", ...options]);
   assert.equal(records.size, 1);
   const written = calls.filter(call => call.tool === "knowledge_write").length;

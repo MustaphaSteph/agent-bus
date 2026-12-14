@@ -2,7 +2,7 @@
 name: agent-bus
 description: Coordinate work across Claude/Codex/Cursor sessions on the same machine via a local message bus. Use to delegate to helpers, get a second opinion, ask specialists by capability, or track shared tasks.
 requires:
-  - agent-bus-mcp >= 0.41.0
+  - agent-bus-mcp >= 0.46.0
 ---
 
 # agent-bus
@@ -138,6 +138,25 @@ The user speaks normally. You pick the tool. Common patterns:
 | "Set <agent> blocked / waiting for review" | `set_agent_status(agent=…, status=…)` |
 | "Record this decision…" | `record_decision(by_agent=<your name>, decision=…, rationale=…)` |
 | "Final merge report" | `review_gate()` first, then `final_report()`; render blockers, warnings, implemented work, gaps, risks, tests, and safe-to-commit/push flags |
+
+## Live plans
+
+For "show the plan in the sidebar" or substantial shared work, check
+`project_context` with `view: "catch_up"` first. Reuse the plan and its task IDs.
+To create one, create scoped tasks, then `knowledge_write` with `kind: "plan"`,
+`key: "live:<slug>"`, title, summary, proposed status, by_agent, expected_version
+(0 to create), and content like `## Build\n- #12\n## Verify\n- #13`.
+Use real IDs, up to 50 distinct tasks. Propose changes as new revisions, never as approval.
+Read `project_context` with `view: "plan"` and `plan_key` in the same scope.
+Open its view_path when asked, in the host browser if available, otherwise give a link.
+Use `detail_task_id` for evidence. Update the actual tasks, not a separate checklist.
+For authorized following, call `subscribe` with your agent and the returned follow_channel;
+verify notices against the plan, handle before ack, unsubscribe when done.
+For reconnects, read the same view with `changes_only: true` and `after_event` set to
+the last handled next_cursor. Follow has_more pages. Recheck approvals on revision changes.
+The first read is recent only; pass after_event 0 for the full captured history.
+Resolve view_path against the actual loopback UI origin. If the user asks to see it
+and the UI is not running, use `agent-bus ui --no-open` and the URL it prints.
 
 ## Teamwork rules
 

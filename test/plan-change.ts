@@ -123,7 +123,7 @@ test("service verification cannot silently drop, add or duplicate affected tasks
   for (const ids of [[], [1], [1, 2, 3]])
     rejects(() => approvePlanChange(request, proposal, { ...context, verified_affected_task_ids: ids }, 2000), "PLAN_TASK_SNAPSHOT_MISMATCH");
   rejects(() => approvePlanChange(request, proposal, { ...context, verified_affected_task_ids: [1, 1] }, 2000), "INVALID_INPUT");
-  for (const ids of [[1, 1], [0], [Number.MAX_SAFE_INTEGER + 1], Array.from({ length: 26 }, (_, i) => i + 1)])
+  for (const ids of [[1, 1], [0], [Number.MAX_SAFE_INTEGER + 1], Array.from({ length: 51 }, (_, i) => i + 1)])
     assert.equal(planChangeSchema.safeParse({ ...proposal, affected_task_ids: ids }).success, false);
 });
 

@@ -39,6 +39,11 @@ Source-checkout Codex failures report host execution as not_started,
 interrupted, terminal or unknown. Inspect side effects before retrying; an
 interrupt request or closed transport is not proof of cancellation.
 
+Live plans: project_context(view="catch_up") for recent references and decisions;
+view="plan", plan_key="live:<slug>" for phases and task status. Use detail_task_id
+for evidence. Follow after_event=last handled next_cursor with changes_only=true.
+Use the loopback UI origin plus view_path when asked. See docs/live-plans.md.
+
 approved_plan_get reads operator-approved knowledge and task gates. Active
 knowledge and goal status are not approval. Agents cannot clear plan-change
 reconciliation. See docs/approved-plans.md.

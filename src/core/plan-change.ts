@@ -5,7 +5,7 @@ const text = (max: number) => z.string().min(1).max(max)
 const name = text(128).refine(value => !value.includes("*"), "Exact scope required");
 const id = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const timestamp = z.number().int().min(0).max(8640000000000000);
-const taskIds = z.array(id).max(25).refine(ids => new Set(ids).size === ids.length, "Duplicate task IDs");
+const taskIds = z.array(id).max(50).refine(ids => new Set(ids).size === ids.length, "Duplicate task IDs");
 const scopeFields = { project: name, team: name.nullable(), repo_id: name.nullable() };
 export const planScopeSchema = z.object(scopeFields).strict();
 const planKey = text(200).refine(value => !value.startsWith("__goal_status__/"), "Goal status is not a plan");
@@ -201,7 +201,7 @@ export function planTaskReconciliation(rawApproval: unknown, rawTasks: unknown, 
   coverage: "declared_tasks_only"; tasks: PlanTaskReconciliation[];
 } {
   const approval = parse(planApprovalSchema, rawApproval);
-  const tasks = parse(z.array(planTaskSnapshotSchema).max(25), rawTasks);
+  const tasks = parse(z.array(planTaskSnapshotSchema).max(50), rawTasks);
   const attempts = parse(z.array(planAttemptSnapshotSchema).max(1000), rawAttempts);
   if (new Set(tasks.map(task => task.id)).size !== tasks.length ||
       !sameIds(approval.affected_task_ids, tasks.map(task => task.id)) || new Set(attempts.map(a => a.id)).size !== attempts.length)

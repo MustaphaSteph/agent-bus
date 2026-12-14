@@ -81,6 +81,25 @@ the same state:
      (`approved: true` or `false` with concrete `notes`).
   3. Notify the holder in the task thread. Approval never merges or deploys.
 
+### Live plans
+
+For "show the plan in the sidebar" or substantial shared work, check
+`project_context` with `view: "catch_up"` first. Reuse the plan and its task IDs.
+To create one, create scoped tasks, then `knowledge_write` with `kind: "plan"`,
+`key: "live:<slug>"`, title, summary, proposed status, by_agent, expected_version
+(0 to create), and content like `## Build\n- #12\n## Verify\n- #13`.
+Use real IDs, up to 50 distinct tasks. Propose changes as new revisions, never as approval.
+Read `project_context` with `view: "plan"` and `plan_key` in the same scope.
+Open its view_path when asked, in the host browser if available, otherwise give a link.
+Use `detail_task_id` for evidence. Update the actual tasks, not a separate checklist.
+For authorized following, call `subscribe` with your agent and the returned follow_channel;
+verify notices against the plan, handle before ack, unsubscribe when done.
+For reconnects, read the same view with `changes_only: true` and `after_event` set to
+the last handled next_cursor. Follow has_more pages. Recheck approvals on revision changes.
+The first read is recent only; pass after_event 0 for the full captured history.
+Verify the workspace first. Resolve view_path against the configured service origin.
+Never include a token, change client settings, or silently switch to Local.
+
 ## 3. Messaging, Threads & Inbox Rules
 
 - **Connection setup & troubleshooting**: Workspace tokens cannot enumerate or
@@ -90,7 +109,7 @@ the same state:
   acknowledge previews. `agent-bus cloud --host <host> doctor <workspace>`
   checks the live server using `AGENT_BUS_CLOUD_TOKEN` (it cannot refresh
   another client's cached schema). If the server is missing, ask the user to
-  reconnect/restart after `npx --package=@agent-bus-connect/cli@0.45.0 agent-bus setup`.
+  reconnect/restart after `npx --package=@agent-bus-connect/cli@0.46.0 agent-bus setup`.
   Do not run the local skill's global-binary checker for a remote connection. If
   multiple connections exist, ask which workspace the user intends.
 - **Conversation & threads**: Use `send` / `send_team` for updates and `reply`

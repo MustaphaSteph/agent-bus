@@ -2,7 +2,7 @@
 
 An active knowledge entry or goal card is not human approval. The Local
 operator can approve an exact existing `kind: plan` knowledge revision and
-declare up to 25 affected tasks. Approval is separate immutable history;
+declare up to 50 affected tasks. Approval is separate immutable history;
 it never rewrites the source plan, task instructions, Git or files.
 
 ```bash
@@ -56,7 +56,7 @@ Read the current approval, its full pinned source and declared task gates.
 Enter the plan knowledge key, expected knowledge version and current approval
 head ID (`0` only for the first approval). **Inspect full revision** displays the
 full exact current knowledge revision, including provenance. Explicitly declare
-up to 25 distinct task IDs, or `none`, and a reason. Confirm source inspection,
+up to 50 distinct task IDs, or `none`, and a reason. Confirm source inspection,
 then **Preview approval**. Review the exact scope, old/new plan references,
 complete task declaration and effects before separately confirming approval.
 Successors must retain every previously enrolled task. Messages, goal cards and

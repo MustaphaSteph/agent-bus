@@ -21,6 +21,8 @@ try {
   assert(instructions.length < 2600);
   for (const word of ["REMEMBER WHEN", "OPTIONAL", "claim_s", "record_decision", "untrusted", "ack_and_wait", "TEAMWORK", "even while waiting on a teammate", "NO_ACTION"]) assert(instructions.includes(word), word);
   const { tools } = await client.listTools();
+  assert.equal(tools.find(t => t.name === "project_context")?.annotations?.readOnlyHint, true);
+  assert.notEqual(tools.find(t => t.name === "knowledge_write")?.annotations?.readOnlyHint, true);
   assert.match(tools.find(t=>t.name==="knowledge_write")!.description!,/separate key/);
   assert.match(tools.find(t=>t.name==="remember")!.description!,/exact project, team and area/);
   for (const tool of tools) {
@@ -58,6 +60,24 @@ try {
   assert(!((await call("submit_review", { reviewer: "pm", task_id: task.id, approved: true, notes: "Isolated fixture approval" })).response.isError));
   const completed = await call("update_task", { agent: "worker", task_id: task.id, state: "completed" });
   assert(!completed.response.isError); assert.match(completed.blocks[1]!.text, /not proof/);
+  const scope = { project: "fixture", team: "test" };
+  const draft = { ...scope, key: "live:release", by_agent: "pm", expected_version: 0, kind: "plan",
+    title: "Release", summary: "Check the release", status: "proposed", content: "## Verify\n- #" + task.id };
+  const created = await call("knowledge_write", draft);
+  assert(!created.response.isError, JSON.stringify(created.data));
+  const overview = await call("project_context", { ...scope, view: "catch_up" });
+  assert.match(overview.blocks[1]!.text, /plan_key/);
+  const focus = { ...scope, view: "plan", plan_key: overview.data.plans[0].key };
+  const live = await call("project_context", focus);
+  assert.equal(live.data.plan.done, 1);
+  assert.match(live.blocks[1]!.text, /follow_channel/);
+  assert(!(await call("subscribe", { agent: "worker", channel: live.data.follow_channel })).response.isError);
+  assert(!(await call("knowledge_write", { ...draft, expected_version: 1, title: "Release v2" })).response.isError);
+  const changes = await call("project_context", { ...focus, changes_only: true, after_event: live.data.next_cursor });
+  assert.equal(changes.data.revision, 2);
+  assert.deepEqual(changes.data.events.map((e: {category: string}) => e.category), ["knowledge"]);
+  const notices = await call("inbox", { agent: "worker", mark_delivered: false });
+  assert.equal(notices.data.filter((m: {channel: string}) => m.channel === live.data.follow_channel).length, 1);
   assert.deepEqual(resultGuidance("claim_best_task", {}, null), []);
   assert.deepEqual(resultGuidance("claim_best_task", {}, { task: null }), []);
   assert.deepEqual(resultGuidance("acknowledge_task", { response: "declined" }, { id: 1, state: "open" }), []);

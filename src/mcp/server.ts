@@ -1851,7 +1851,13 @@ const server = new Server(
 server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...TOOLS, ...projectContextTools].map(tool => {
   const workflow = workflowForTool(tool.name);
   if (!workflow) throw new Error(`Missing workflow guidance for ${tool.name}`);
-  return { ...tool, description: describeWorkflow(tool.description, workflow) };
+  return {
+    ...tool,
+    description: describeWorkflow(tool.description, workflow),
+    ...(tool.name === "project_context" && {
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+    }),
+  };
 }) }));
 
 server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {

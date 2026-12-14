@@ -1,3 +1,4 @@
+import { livePlanInstructions,planPath } from "../core/project-pulse.js";
 import { writeKnowledge, searchKnowledge, getKnowledge, knowledgeChanges, projectContext, recordGitObservation, gitOverview, writeGoalStatus, getGoalStatus, getApprovedPlan } from "../bus.js";
 import { goalStatusTools, writeGoalStatusSchema, getGoalStatusSchema } from "../core/goal-status.js";
 import { writeKnowledgeSchema, searchKnowledgeSchema, getKnowledgeSchema, knowledgeChangesSchema, projectContextSchema, recordGitObservationSchema, gitOverviewSchema, parseProjectInput } from "../core/project-context.js";
@@ -108,7 +109,7 @@ export const projectContextTools = [
   ...goalStatusTools,
   ...ownerQuestionTools,
   { name: "history_search", description: "Find a past message or decision using literal text, entity or creation-time filters. Returns bounded excerpts and source lookups, not approvals. An empty page may have a continuation cursor.", inputSchema: historySearchJsonSchema },
-  { name: "knowledge_write", description: "Append a versioned project plan/decision/file summary. expected_version=0 creates; updates require the exact current version. Evidence is caller-reported, not approval. Never put secrets in memory.", inputSchema: object({
+  { name: "knowledge_write", description: "Append a versioned project plan/decision/file summary. expected_version=0 creates; updates require the exact current version. Evidence is caller-reported, not approval. Never put secrets in memory. " + livePlanInstructions, inputSchema: object({
     ...scope, by_agent: string, task_id: integer, key: string, expected_version: integer, kind: filters.kind,
     status: { enum: ["proposed", "active", "archived"] }, title: string, summary: string, content: string,
     paths: { type: "array", items: string }, pinned: { type: "boolean" },
@@ -121,7 +122,7 @@ export const projectContextTools = [
     before_cursor: integer, status: { enum: ["proposed", "active", "archived"] }, pinned: { type: "boolean" } }, ["project"]) },
   { name: "knowledge_get", description: "Read one exact knowledge key, optionally its historical version, after inspecting search/brief previews.", inputSchema: object({ ...scope, key: string, version: integer }, ["project", "key"]) },
   { name: "knowledge_changes", description: "Read bounded revision previews after a handled cursor, including archival. Save next_cursor only after handling the returned items. Preserve the same filters when resuming.", inputSchema: object({ ...filters, ...preview, after_cursor: integer }, ["project"]) },
-  { name: "project_context", description: "Start here: bounded project knowledge, active work and legacy memory/decision previews. Character-budgeted; fetch full evidence only as needed.", inputSchema: object({ ...scope, ...preview }, ["project"]) },
+  { name: "project_context", description: "Start here: bounded project knowledge, active work and legacy memory/decision previews. Character-budgeted; fetch full evidence only as needed. For changes use view catch_up or plan with plan_key live:<slug>, then after_event=next_cursor in the same scope, detail_task_id for evidence. Omit brief limits in these views.", inputSchema: object({ ...scope, ...preview, view: {enum:["catch_up","plan"]}, plan_key:string, changes_only:{type:"boolean",description:"Only changed references and checkpoint; omit detail_task_id."}, after_event:integer, detail_task_id:integer }, ["project"]) },
   { name: "git_observe", description: "Append a reported read-only Git snapshot. Stores no source files. It does not grant edit/merge rights and does not prove deployment or current remote state.", inputSchema: object({ ...scope, by_agent: string, clone_id: string, worktree_id: string, task_id: integer, observation: snapshot }, ["project", "repo_id", "by_agent", "clone_id", "worktree_id", "observation"]) },
   { name: "git_overview", description: "Inspect latest reported worktree state, freshness and overlapping paths. Resume with before_cursor=next_cursor and unchanged filters while has_more. Live observed_at/id ordering, not a frozen snapshot; refresh for new reports. Stale or inconsistent snapshots are unknown. Ancestry is not proof a change remains effective or deployed.", inputSchema: object({ ...scope, clone_id: string, worktree_id: string, limit: { ...integer, minimum: 1, maximum: 100 }, stale_after_ms: integer, before_cursor: { ...string, maxLength: 40, pattern: "^(0|[1-9][0-9]*):([1-9][0-9]*)$", description: "Opaque next_cursor from the previous page" } }, ["project"]) },
   { name: "git_collect", description: "Explicitly collect read-only Git metadata. Optional github reads provider metadata after checking origin; github_target and github_revision require github. github_revision adds an exact HEAD-to-target-SHA comparison. Never fetch, mutate Git or infer deployment.", inputSchema: object({ ...scope, by_agent: string, cwd: string, target_ref: string, all_worktrees: { type: "boolean" }, task_id: integer, github: string, github_target: string, github_revision: { ...string, pattern: fullRevision.source } }, ["project", "repo_id", "by_agent", "cwd"]) },
@@ -134,7 +135,10 @@ const collectSchema = z.object({ project: z.string().min(1), team: z.string().op
   .refine(v => v.github_revision === undefined || v.github !== undefined, { path: ["github_revision"], message: "github_revision requires github" })
   .refine(v => v.github_target === undefined || v.github !== undefined, { path: ["github_target"], message: "github_target requires github" });
 export const parseGitCollectInput = (raw: unknown) => parseProjectInput(collectSchema, raw);
+import { readProjectPulse } from "../bus.js";
+import { pulseInput,pulseResponse } from "../core/project-pulse.js";
 export function dispatchProjectContext(name: string, raw: unknown): unknown {
+  if (name === "project_context" && raw && typeof raw==="object" && "view" in raw) return pulseResponse(pulseInput.parse(raw),readProjectPulse(raw));
   if (name === "knowledge_recall") return searchSemanticKnowledge(raw);
   if (name === "knowledge_recall_expand") return expandSemanticKnowledge(raw);
   if (name === "approved_plan_get") {
@@ -167,7 +171,11 @@ export function dispatchProjectContext(name: string, raw: unknown): unknown {
     case "question_update": return updateQuestion(parseProjectInput(updateQuestionSchema, raw));
     case "goal_status_write": return writeGoalStatus(parseProjectInput(writeGoalStatusSchema, raw));
     case "goal_status_get": return getGoalStatus(parseProjectInput(getGoalStatusSchema, raw));
-    case "knowledge_write": return writeKnowledge(parseProjectInput(writeKnowledgeSchema, raw));
+    case "knowledge_write": {
+      const input=parseProjectInput(writeKnowledgeSchema, raw);
+      const saved=writeKnowledge(input);
+      return input.key.startsWith("live:")?{...saved,view_path:planPath(input,input.key)}:saved;
+    }
     case "knowledge_search": return searchKnowledge(parseProjectInput(searchKnowledgeSchema, raw));
     case "knowledge_get": return getKnowledge(parseProjectInput(getKnowledgeSchema, raw));
     case "knowledge_changes": return knowledgeChanges(parseProjectInput(knowledgeChangesSchema, raw));

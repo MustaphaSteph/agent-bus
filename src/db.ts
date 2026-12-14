@@ -162,6 +162,7 @@ function rebuildTasksTableForBacklog(db: Database.Database): void {
   }
 }
 
+import { pulseSchema } from "./core/project-pulse.js";
 function migrate(db: Database.Database): void {
   db.exec(`CREATE TABLE IF NOT EXISTS wake_receipts (
     message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
@@ -828,6 +829,7 @@ function migrate(db: Database.Database): void {
     CREATE INDEX IF NOT EXISTS ix_git_attention_task_reports
       ON git_observations(project,team,repo_id,task_id,observed_at DESC,id DESC) WHERE task_id IS NOT NULL;
     CREATE INDEX IF NOT EXISTS ix_git_attention_completed_tasks ON tasks(project,team,id DESC) WHERE state='completed';
+    ${pulseSchema("recorded_at")}
   `)).immediate();
 }
 

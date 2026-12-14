@@ -1,5 +1,8 @@
 # MCP tools reference
 
+For [Live plans](live-plans.md), use `knowledge_write` and `project_context`
+with `view: "plan"` or `view: "catch_up"`. No additional server is needed.
+
 `knowledge_recall({project, team, repo_id, query, key_prefix?, refresh_index?})`
 offers bounded hybrid summary retrieval only for operator-enrolled Local
 embedding scopes. Team/repository are explicit nullable values. Disabled mode
