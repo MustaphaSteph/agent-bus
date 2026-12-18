@@ -66,6 +66,7 @@ try {
       });
       await page.goto(base + "/#p=commit-ui&t=editors&v=knowledge");
       const form = page.locator("#ctxForm"), results = page.locator("#ctxResults");
+      await form.getByText("More filters", {exact: true}).click();
       const cited = form.getByLabel("Cited commit", {exact: true});
       const apply = form.getByRole("button", {name: "Apply", exact: true});
       const item = (key: string) => results.locator('[data-knowledge-key="' + key + '"]');

@@ -286,28 +286,35 @@ threads instead of every message.
 
 ### `agent-bus ui`
 
-Start the local Agent Bus Cockpit web UI — a dense, enterprise-style
-"command center" over the same local SQLite bus database. The browser is
-the cockpit; you do **not** restart the server to change scope. Every
-widget is backed by real bus data (no demo/sample numbers).
+Open the local Agent Bus cockpit. Choose a project and team in the header.
+The overview shows who needs help, current tasks and recent conversations.
+Switch projects without restarting the server or leaving the current view.
 
-The layout has three regions plus a global KPI strip:
+- **Conversations** lets you post as the local operator to a specific team,
+  address peers with @mentions, reply and attach up to four files (5 MiB
+  combined). Files stay in the local database. **Create task** starts an
+  editable draft; sending a message by itself never assigns work.
+- **Agents → Team roles** shows capabilities and lets you name an optional
+  coordinator and responsibilities per project, team and area. The last
+  20 changes are visible. Reload after a conflicting edit. These labels
+  give no extra authority and are cleared when the peer leaves the scope.
+- **Task board** switches between columns and a compact list. Open a task
+  for its history, results, and discussion. Create work unassigned or
+  choose an agent. **Ready** filters to unassigned work without unresolved
+  dependencies, reservations or blocking questions. Assignment is not
+  proof of acknowledgement, execution or completion.
+- **Decisions** and **Owner questions** open the selected team's records.
+- **Needs attention**, **Agents**, and **Activity** show blockers, session
+  status, and trends for the selection.
+- **Live plans**, **Approved plans**, **Git tracking** and **Knowledge**
+  open with the project already selected.
+- **Search project** finds recent messages, tasks, agents and destinations.
+  Search history for older messages or decisions. Knowledge recall searches
+  indexed entries. Thread digest can start from a recent conversation.
 
-- **Wide project sidebar** (left) — full project names, each expandable
-  to its nested teams with presence dots and live task/attention counts.
-  A **Views** section (Attention, Kanban, Activity, People) switches the
-  center pane at project scope.
-- **Center view switcher** — **Chat** (Slack-style bubbles: avatars,
-  sender grouping, day dividers, ask→reply quoting with
-  awaiting/answered pills, large-message collapse, **cursor-paged "load
-  earlier" history**), **Kanban** (full Todo/Accepted/Doing/Testing/
-  Review/Blocked/Done board), **Activity** (timeline), **People**
-  (roster grouped by presence + work status), and **Attention**
-  (blocked / overdue / check-in due / stale / pending-review /
-  unacknowledged / scope-conflict, sorted by severity).
-- **Ops right rail** — KPIs, real time-series sparklines (message volume
-  + trend delta), an agent×status roster heatmap, a mini-Kanban, a
-  tasks/day throughput chart, decisions, and pinned memory.
+The overview and conversation views can span all teams. Tools that require
+an exact team show a single team or **No team** (unteamed records only).
+Check the team in the header when changing views.
 
 ```bash
 agent-bus ui
@@ -497,7 +504,7 @@ preserved history rows. It does not erase messages, tasks, decisions,
 memories, or test evidence.
 
 The same cleanup actions are available in `agent-bus ui`: open the
-People view to remove a member, or use the delete-team button when a team
+Agents view to remove a member, or use the delete-team button when a team
 is selected.
 
 ### `agent-bus wait-for-agents`

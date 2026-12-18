@@ -69,6 +69,7 @@ try {
           });
           await page.goto(base+"/#p=rank-ui&t=editors&v=knowledge");
           const form=page.locator("#ctxForm"),box=page.locator("#ctxResults"),order=form.getByLabel("Search order");
+          await form.getByText("More filters",{exact:true}).click();
           const q=form.getByLabel("Search",{exact:true}),project=form.getByLabel("Project",{exact:true});
           const apply=form.getByRole("button",{name:"Apply"}),more=box.getByRole("button",{name:"Next results"});
           const keysOnPage=()=>box.locator("[data-knowledge-key]").evaluateAll(nodes=>nodes.map(n=>n.getAttribute("data-knowledge-key")));

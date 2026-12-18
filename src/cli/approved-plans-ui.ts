@@ -175,42 +175,81 @@ export function approvedPlansWrite(operation: string, raw: unknown, secret: stri
 export const approvedPlansHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Approved plans | Agent Bus</title>
 <link rel="stylesheet" href="/approved-plans.css"><script src="/approved-plans.js" defer></script></head>
-<body><header><a href="/">Agent Bus</a><h1>Approved plans</h1><span>Local operator</span></header><main>
-<form id="scope"><div class="fields"><label>Project<input name="project" required maxlength="128"></label>
-<label>Team (empty means none)<input name="team" maxlength="128"></label><label>Repository (empty means none)<input name="repo_id" maxlength="128"></label></div>
-<button>Read current approval</button></form><p id="status" role="status" aria-live="polite"></p><p id="error" role="alert"></p>
+<body><main><header hidden><a href="/">Agent Bus</a><h1>Approved plans</h1><span class="meta">Local operator</span></header>
+<form id="scope" class="fields" autocomplete="off">
+<label>Project<input name="project" required maxlength="128"></label>
+<label>Team<input name="team" maxlength="128" placeholder="No team"></label>
+<label>Repository<input name="repo_id" maxlength="128" placeholder="No repository"></label>
+<button class="primary">Read current approval</button></form>
+<p id="status" role="status" aria-live="polite"></p><p id="error" role="alert"></p>
 <div id="workspace" hidden><section><h2>Current approval</h2><div id="current"></div></section>
 <section id="plans" hidden><h2>Plans in this scope</h2><p id="plansNote" role="status"></p><ul id="planList" class="plan-list"></ul></section>
-<section><h2>Approve a revision</h2><form id="sourceForm"><div class="fields"><label>Plan knowledge key<input name="key" required maxlength="128"></label>
+<section><h2>Approve a revision</h2><form id="sourceForm" class="fields"><label>Plan knowledge key<input name="key" required maxlength="128"></label>
 <label>Expected knowledge version<input name="expected_knowledge_version" required type="number" min="1" step="1"></label>
-<label>Expected approval head ID<input name="expected_approval_id" required type="number" min="0" step="1"></label></div><button>Inspect full revision</button></form>
+<label>Expected approval head ID<input name="expected_approval_id" required type="number" min="0" step="1"></label><button>Inspect full revision</button></form>
 <div id="source"></div><form id="approvalForm" hidden><fieldset id="taskPicker"><legend>Tasks in this scope</legend><p id="pickerNote" role="status"></p><ul id="taskOptions" class="task-options"></ul></fieldset>
-<label>Declared task IDs (filled from your selection; or type comma-separated IDs, or none)<input name="task_ids" required maxlength="500"></label>
+<label>Declared task IDs (comma-separated or "none")<input name="task_ids" required maxlength="500"></label>
 <label>Approval reason<textarea name="reason" required maxlength="1000"></textarea></label>
-<label class="check"><input name="reviewed" type="checkbox" required>I inspected the full exact revision and declare these affected tasks.</label><button>Preview approval</button></form></section>
-<section><h2>Task effects and reconciliation</h2><form id="effectsForm"><div class="fields"><label>Task ID<input name="task_id" required type="number" min="1" step="1"></label>
-<label>Expected approval head ID<input name="expected_approval_id" required type="number" min="1" step="1"></label></div><button>Inspect prior effects</button></form><div id="effects"></div>
+<label class="check"><input name="reviewed" type="checkbox" required>I inspected the full exact revision and declare these affected tasks.</label><button class="primary">Preview approval</button></form></section>
+<section><h2>Task effects and reconciliation</h2><form id="effectsForm" class="fields"><label>Task ID<input name="task_id" required type="number" min="1" step="1"></label>
+<label>Expected approval head ID<input name="expected_approval_id" required type="number" min="1" step="1"></label><button>Inspect prior effects</button></form><div id="effects"></div>
 <form id="reconcileForm" hidden><label>Effects inspection and reconciliation reason<textarea name="reason" required maxlength="1000"></textarea></label>
-<label class="check"><input name="reviewed" type="checkbox" required>I inspected prior effects and separately reconciled uncertain attempts.</label><button>Preview reconciliation</button></form></section>
-<section id="previewSection" hidden><h2>Change preview</h2><div id="preview"></div><form id="confirmForm"><label class="check"><input name="confirmed" type="checkbox" required>I confirm this exact change.</label><button id="confirm">Confirm change</button><button type="button" id="cancel">Cancel preview</button></form></section></div>
+<label class="check"><input name="reviewed" type="checkbox" required>I inspected prior effects and separately reconciled uncertain attempts.</label><button class="primary">Preview reconciliation</button></form></section>
+<section id="previewSection" hidden tabindex="-1"><h2>Change preview</h2><div id="preview"></div><form id="confirmForm"><label class="check"><input name="confirmed" type="checkbox" required>I confirm this exact change.</label><div class="actions"><button class="primary" id="confirm">Confirm change</button><button type="button" id="cancel">Cancel preview</button></div></form></section></div>
 </main></body></html>`;
 
-export const approvedPlansCss = `:root{color-scheme:dark;font-family:system-ui,sans-serif;color:#e5e7eb;background:#111315;font-size:14px;letter-spacing:0}
-*{box-sizing:border-box}body{margin:0}header{display:flex;align-items:center;gap:24px;padding:16px 24px;border-bottom:1px solid #3b4045;flex-wrap:wrap}header span{color:#a9b2bc}
-a{color:#69dac0}h1{font-size:20px;margin:0}h2{font-size:17px;margin:0 0 16px}h3{font-size:15px}main{max-width:1120px;margin:auto;padding:24px}
-section{padding:24px 0;border-top:1px solid #3b4045}.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px}
-label{display:block;margin:0 0 14px;overflow-wrap:anywhere}input,textarea,button{font:inherit;color:inherit;background:#202427;border:1px solid #69737d;border-radius:4px}
-input,textarea{display:block;width:100%;min-width:0;margin-top:6px;padding:10px}textarea{min-height:90px;resize:vertical}button{padding:10px 14px;min-height:42px;cursor:pointer;max-width:100%;white-space:normal;margin:0 8px 8px 0}
-button:hover{border-color:#69dac0}button:disabled{opacity:.5;cursor:wait}:focus-visible{outline:2px solid #69dac0;outline-offset:3px}.check{display:flex;align-items:flex-start;gap:10px}.check input{width:18px;height:18px;flex:none;margin:1px 0}
-p,pre,dd{overflow-wrap:anywhere}pre{white-space:pre-wrap;font:13px/1.6 ui-monospace,monospace;max-width:100%;margin:12px 0}dl{display:grid;grid-template-columns:minmax(100px,180px) minmax(0,1fr);gap:8px}dt{color:#a9b2bc}dd{margin:0}
-details{border-left:2px solid #69737d;padding:8px 12px;margin:12px 0}summary{cursor:pointer;padding:4px}#error{color:#ffaba9}#status{color:#69dac0}.warning{color:#e8c778}.source-body{line-height:1.65;font-family:inherit;max-height:480px;overflow:auto;padding:12px;border:1px solid #69737d;border-radius:4px}
-fieldset{border:0;padding:0;margin:0 0 14px;min-width:0}legend{font-weight:600;padding:0;margin:0 0 6px}
-.plan-list,.task-options{list-style:none;padding:0;margin:0;display:grid;gap:8px}.plan{display:grid;gap:2px;width:100%;text-align:left;margin:0;padding:10px 12px}
-.plan[aria-current="true"]{border-color:#69dac0}.meta{color:#a9b2bc}.badge{display:inline-block;margin-left:8px;padding:0 7px;border:1px solid currentColor;border-radius:999px;font-size:12px;font-weight:400}
-.badge.approved{color:#7fe0aa}.badge.changed{color:#e8c778}.task-options label{display:flex;align-items:flex-start;gap:10px;margin:0;padding:4px 0}.task-options input{width:18px;height:18px;flex:none;margin:1px 0}
-.changes{border:1px solid #3b4045;border-radius:4px;padding:12px;margin:12px 0}.changes h4{margin:0 0 8px;font-size:14px}.diff{max-height:420px;overflow:auto;border-top:1px solid #3b4045;padding:8px 0;font:13px/1.6 ui-monospace,monospace}
-.diff span{display:block;white-space:pre-wrap;overflow-wrap:anywhere;padding:0 6px}.diff .add{color:#7fe0aa}.diff .del{color:#ffaba9}.diff .same{color:#a9b2bc}
-[hidden]{display:none!important}@media(max-width:480px){header{padding:14px 16px;gap:12px}main{padding:16px}.fields{grid-template-columns:minmax(0,1fr)}dl{grid-template-columns:minmax(0,1fr)}dd{margin-bottom:8px}button{width:100%;margin-right:0}}`;
+export const approvedPlansCss = `:root{color-scheme:dark;--bg:#0b1016;--surface:#111820;--line:#24303d;--text:#edf3fa;--muted:#9aabbd;--accent:#2dd4bf;--ink:#07211e;--error:#ffaaa5;--warning:#f0ca80;--control:#415365}
+@media(prefers-color-scheme:light){:root{color-scheme:light;--bg:#f6f8fa;--surface:#fff;--line:#d7dfe7;--text:#142232;--muted:#526577;--accent:#087468;--ink:#fff;--error:#b02a31;--warning:#825300;--control:#8395a7}}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 system-ui,sans-serif;overflow-wrap:anywhere;accent-color:var(--accent)}
+main{max-width:1064px;margin:auto;padding:24px}
+header{display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin-bottom:24px}
+h1,h2,h3,p{margin:0}h1{font-size:22px}h2{font-size:17px}h3{font-size:15px}
+a{color:var(--accent);text-underline-offset:3px}a:not(:hover){text-decoration:none}
+label{display:grid;gap:6px;color:var(--muted);font-size:13px;font-weight:500}
+input,textarea,button{font:400 14px/1.5 system-ui,sans-serif;color:var(--text);background:var(--surface);border:1px solid var(--control);border-radius:7px;padding:8px 11px;min-height:40px;width:100%}
+button{width:auto;max-width:100%;font-weight:600;cursor:pointer;align-self:end;padding-inline:16px}
+button:hover,input:hover,textarea:hover{border-color:var(--accent)}
+button.primary{background:var(--accent);color:var(--ink);border-color:transparent}
+button.primary:hover{filter:brightness(1.08)}
+button:disabled{opacity:.6;cursor:wait}
+:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.meta{color:var(--muted);font-size:13px}
+pre{white-space:pre-wrap;font:13px/1.6 ui-monospace,monospace;overflow-wrap:anywhere;margin:12px 0}
+[role=alert]{color:var(--error)}
+[hidden]{display:none!important}
+@media(max-width:600px){main{padding:16px}header{gap:10px;margin-bottom:16px}button{width:100%;min-height:44px}}
+.fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) auto;gap:12px;align-items:end}
+#effectsForm{grid-template-columns:repeat(2,minmax(0,1fr)) auto}
+input::placeholder{color:var(--muted)}
+input[readonly]{border-color:transparent;background:none;color:var(--text);padding-inline:0;font-weight:600;text-overflow:ellipsis}
+textarea{min-height:84px;resize:vertical}
+section{padding-top:20px;margin-top:20px;border-top:1px solid var(--line)}
+section,form:not(.fields),#current,#preview,#source,#effects{display:grid;gap:12px;grid-template-columns:minmax(0,1fr)}
+form:not(.fields),#source:not(:empty),#effects:not(:empty){margin-top:6px}
+form:not(.fields)>button,#current>button{justify-self:start}
+.actions{display:flex;gap:10px;flex-wrap:wrap}
+#status:not(:empty),#error:not(:empty){margin-top:12px}#status{color:var(--accent)}
+#source:empty,#effects:empty,#current:empty{display:none}
+.warning{font-size:13px;padding:10px 12px;color:var(--warning);background:var(--surface);border-left:3px solid;border-radius:0 6px 6px 0}
+dl{display:grid;grid-template-columns:180px minmax(0,1fr);gap:8px;margin:0}dt,#plansNote,#pickerNote{color:var(--muted)}dd{margin:0}
+details{border-left:2px solid var(--line);padding-left:12px}summary{cursor:pointer;color:var(--accent);padding-block:5px}
+.source-body,.changes{background:var(--surface);padding:14px;border:1px solid var(--line);border-radius:8px}
+.source-body{line-height:1.65;font-family:inherit;max-height:480px;overflow:auto;margin:0}
+fieldset{border:0;padding:0;margin:0}legend{font-weight:600;padding:0;margin-bottom:6px}
+.plan-list,.task-options{list-style:none;padding:0;margin:0;display:grid;gap:8px;max-height:360px;overflow:auto;scroll-padding:6px}
+.plan-list:empty{display:none}.plan{display:grid;gap:4px;width:100%;text-align:left;padding:12px;border-color:var(--line);font-weight:400}
+.plan:focus-visible,.task-options input:focus-visible{outline-offset:-3px}
+.plan[aria-current=true]{border-color:var(--accent);box-shadow:inset 3px 0 var(--accent)}
+.badge{display:inline-block;margin-left:8px;padding:0 7px;border:1px solid currentColor;border-radius:6px;font-size:12px;font-weight:500}
+.badge.approved,.diff .add{color:var(--accent)}.badge.changed{color:var(--warning)}
+.check,.task-options label{display:flex;align-items:flex-start;gap:10px;color:var(--text);font-size:14px;font-weight:400;padding:7px 0;cursor:pointer}
+input[type=checkbox]{width:18px;height:18px;min-height:0;flex:none;margin:2px 0}
+.changes h4{margin:0 0 8px}.diff{max-height:420px;overflow:auto;border-top:1px solid var(--line);padding-top:8px;margin-top:10px;font:13px/1.6 ui-monospace,monospace}
+.diff span{display:block;white-space:pre-wrap;overflow-wrap:anywhere;padding:0 6px}.diff .del{color:var(--error)}.diff .same{color:var(--muted)}
+#previewSection{border-color:var(--accent);scroll-margin:12px}
+@media(max-width:870px){.fields{grid-template-columns:repeat(2,minmax(0,1fr))}#effectsForm{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:600px){.fields,#effectsForm,dl{grid-template-columns:minmax(0,1fr)}dd{margin-bottom:6px}#scope.embedded{grid-template-columns:repeat(2,minmax(0,1fr))}#scope.embedded>:nth-child(n+3){grid-column:1/-1}}`;
 
 export const approvedPlansJs = String.raw`(() => {
   'use strict';
@@ -308,16 +347,25 @@ export const approvedPlansJs = String.raw`(() => {
     }catch(e){if(scope===ticket&&sourceRead===read)$('pickerNote').textContent=(e.message||'Tasks could not be listed.')+' Type task IDs below instead.';}
   }
   $('scope').addEventListener('input',invalidate);
-  $('scope').onsubmit=e=>{e.preventDefault();invalidate();scope={project:field('scope','project').value,team:field('scope','team').value||null,repo_id:field('scope','repo_id').value||null};const selected={...scope};history.replaceState(null,'','/approved-plans?'+params(selected));run(async valid=>{const data=await request('current',selected);if(!valid())return;showCurrent(data);$('workspace').hidden=false;});};
+  const initial=new URLSearchParams(location.search),embedded=initial.get('embed')==='1';
+  function scopeValue(key){return embedded && key!=='repo_id' ? initial.get(key) : field('scope',key).value;}
+  $('scope').onsubmit=e=>{
+    e.preventDefault();invalidate();
+    scope={project:scopeValue('project'),team:scopeValue('team')||null,repo_id:scopeValue('repo_id')||null};
+    const selected={...scope},query=params(selected);
+    if(embedded)query.set('embed','1');
+    history.replaceState(null,'','/approved-plans?'+query);
+    run(async valid=>{const data=await request('current',selected);if(!valid())return;showCurrent(data);$('workspace').hidden=false;});
+  };
   $('sourceForm').addEventListener('input',()=>{generation++;busy=false;sourceRead=null;clearPreview();clearPicker();markPlan();$('source').replaceChildren();$('approvalForm').hidden=true;document.querySelectorAll('button').forEach(b=>b.disabled=false);});
   $('effectsForm').addEventListener('input',()=>{generation++;busy=false;effectsRead=null;clearPreview();$('effects').replaceChildren();$('reconcileForm').hidden=true;document.querySelectorAll('button').forEach(b=>b.disabled=false);});
   $('sourceForm').onsubmit=e=>{e.preventDefault();clearPreview();sourceRead=null;$('approvalForm').hidden=true;$('source').replaceChildren();run(async valid=>{const input={...scope,key:field('sourceForm','key').value,expected_knowledge_version:positive('sourceForm','expected_knowledge_version'),expected_approval_id:positive('sourceForm','expected_approval_id',true)};const data=await request('source',input);if(!valid())return;if(!sameScope(data.scope)||!sameScope(data.source)||data.source.key!==input.key||data.source.version!==input.expected_knowledge_version||(data.current.current?.id??0)!==input.expected_approval_id||typeof data.inspection!=='string')throw Error('Invalid source inspection response.');showSource($('source'),data.source);sourceRead={input,inspection:data.inspection};$('approvalForm').reset();$('approvalForm').hidden=false;
     const read=sourceRead,declared=data.current.current?.approval.affected_task_ids??[];if(declared.length)field('approvalForm','task_ids').value=declared.join(', ');
-    renderChanges(data);markPlan();loadTasks(read);});};
+    renderChanges(data);markPlan();loadTasks(read);$('source').scrollIntoView({block:'start'});});};
   $('effectsForm').onsubmit=e=>{e.preventDefault();clearPreview();effectsRead=null;$('effects').replaceChildren();$('reconcileForm').hidden=true;run(async valid=>{const input={...scope,task_id:positive('effectsForm','task_id'),expected_approval_id:positive('effectsForm','expected_approval_id')};const data=await request('effects',input);if(!valid())return;if(!sameScope(data.scope)||data.task.id!==input.task_id||data.task.project!==scope.project||data.task.team!==scope.team||data.current.current?.id!==input.expected_approval_id||typeof data.inspection!=='string')throw Error('Invalid effects inspection response.');
     const root=$('effects');root.append(text('h3','Task #'+data.task.id+' / '+data.task.title),text('p','Inspect actual files, external effects and the owner reports separately. Approval does not stop a process or undo effects.','warning'));json(root,'Task snapshot',data.task);
     root.append(text('h3','Prior attempts'));for(const a of data.attempts){root.append(text('p','Attempt #'+a.id+' / '+a.state+' / '+(a.summary||'No outcome reported')));json(root,'Attempt #'+a.id+' evidence',a);}if(!data.attempts.length)root.append(text('p','No attempts in the current task scope.'));
-    json(root,'Work events',data.work_events);
+    json(root,'Work events',data.work_events);root.scrollIntoView({block:'start'});
     const unresolved=data.attempts.some(a=>['running','needs_reconciliation'].includes(a.state));
     if(unresolved){root.append(text('p','Unresolved attempts block reconciliation. The task owner must inspect effects and reconcile those records separately, then inspect again.','warning'));return;}
     if(!data.current.tasks.some(gate=>gate.task_id===input.task_id&&gate.needs_reconciliation===1)){root.append(text('p','This task\'s plan change is already reconciled.'));return;}
@@ -332,6 +380,19 @@ export const approvedPlansJs = String.raw`(() => {
   field('approvalForm','task_ids').addEventListener('input',syncBoxes);
   $('confirmForm').onsubmit=e=>{e.preventDefault();if(!confirmation||busy)return;const saved=confirmation;run(async valid=>{await request('confirm',{confirmation:saved,confirmed:field('confirmForm','confirmed').checked},true);if(!valid())return;clearReview();$('status').textContent='Change recorded. Read current approval to inspect the latest state.';const data=await request('current',scope);if(valid())showCurrent(data);});};
   addEventListener('popstate',invalidate);addEventListener('hashchange',invalidate);addEventListener('pagehide',invalidate);
-  const initial=new URLSearchParams(location.search);for(const key of ['project','team','repo_id'])field('scope',key).value=initial.get(key)||'';
+  const pageHeader=document.querySelector('header');
+  if(embedded)pageHeader.replaceChildren(pageHeader.querySelector('h1'));
+  pageHeader.hidden=false;
+  for(const key of ['project','team','repo_id']){
+    const input=field('scope',key);
+    input.value=initial.get(key)||'';
+    input.readOnly=embedded && key!=='repo_id';
+  }
+  if(embedded){
+    $('scope').classList.add('embedded');
+    if(!scopeValue('project')||['project','team'].some(key=>initial.getAll(key).length>1||/[*\r\n]/.test(initial.get(key)||''))){
+      $('scope').hidden=true;$('error').textContent='Choose an exact project and, optionally, a team in the cockpit.';return;
+    }
+  }
   if(field('scope','project').value)$('scope').requestSubmit();
 })();`;

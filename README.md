@@ -178,14 +178,10 @@ online  todo-pm        [pm]
   task #1: implement the first screen using the approved design
 ```
 
-And `agent-bus ui`? That's your mission control. We built a **Slack-style cockpit**
-so the whole show plays out in front of you in one window — watch your agents talk
-in real time, see exactly what each one is working on, and scroll back through
-everything that's already shipped. It's the most satisfying way to follow a project
-you've ever had: threaded team chat, task messages, a live Kanban board, an activity
-timeline, who's online right now, what needs *your* call next, and real metrics —
-across every project and team on your machine. Read-only, local, and honestly kind
-of addictive to watch.
+Run `agent-bus ui` to open your project overview. See blockers, task owners
+and recent conversations together. Choose a project and team once in the
+header, then move between chat, plans, Git tracking and knowledge. Use
+**Search project** to jump to a task, agent, message or view.
 
 ![Agent Bus cockpit Kanban view](docs/assets/cockpit-kanban.png)
 
@@ -340,7 +336,7 @@ An explicitly requested `receiver_check_start` sends a harmless native-path
 challenge; `receiver_check_get` shows reply/ack evidence and stale bindings.
 It may consume a model turn. A historical pass is not live readiness or model
 attestation; see the native wake guide before using it.
-The source-build cockpit exposes **People / Check receiving path** for an
+The source-build cockpit exposes **Agents / Check receiving path** for an
 explicit Local operator test, without impersonating a registered agent. Consent
 is required; results show the native reply and acknowledgement timestamps.
 
@@ -542,10 +538,18 @@ By default it opens:
 http://127.0.0.1:8787
 ```
 
-The cockpit is local-only, with explicit goal editing and roster cleanup. It shows every project and
-team, team chat with threaded replies, task messages, Kanban, activity,
-people, attention items, and real metrics. Switch projects and teams in
-the browser without restarting anything.
+Select your project and team. In **Conversations**, mention an agent, reply
+in a thread or attach files. Use **Create task** on a message to edit a
+backlog draft, then move it to **Ready** and assign it or leave it for pickup.
+Follow owners, reviews and blockers in **Live plans**. Under **Agents → Team
+roles**, choose a coordinator or leave the team as peers. Responsibilities
+are visible in the session brief and do not grant permissions.
+
+Keep the dashboard on loopback: it can write as the local operator. Its
+project filters are not user access controls.
+Local MCP agents can retrieve a message attachment by ID with `read_file`
+or attach files directly with `send` (256 KiB total). See the
+[MCP workflow](docs/mcp-workflow.md) for chunking and scope rules.
 
 Optional initial view flags:
 
@@ -572,7 +576,7 @@ want a global view across every local project and team.
 
 ### What you'll see
 
-Within seconds it comes alive. The People view lights up with who's idle,
+Within seconds it comes alive. The Agents view lights up with who's idle,
 working, blocked, or waiting on review. Cards slide across the Kanban board as
 the work actually happens:
 
@@ -623,7 +627,7 @@ Everything below ships in that one `npm install`. No add-ons, no tiers, no aster
 - **Truly cross-tool** — Claude Code, Codex CLI, Codex Desktop, Kimi Code, Cursor, and any MCP-speaking agent all share the same bus. Mix and match freely.
 - **Never forgets** — agents, messages, channels, threads, tasks, task events, decisions, test results, and memories all survive restarts via SQLite WAL. Close everything, reopen tomorrow, pick up right where you left off.
 - **Scoped by default, global when you ask** — sessions derive a local project from cwd and optional area from `.agent-bus.json`; go wide explicitly with `project: "*"`, `area: "*"`, `team: "*"`, or CLI `--global` / `--project all --area all --team all`.
-- **A cockpit you'll actually keep open** — `agent-bus ui` is a dense command center: project/team sidebar, Slack-style bubble chat with paged history, a full Kanban board, activity timeline, a People roster grouped by presence + status, an Attention view, and an ops rail with real time-series sparklines, an agent×status heatmap, throughput, and decisions. Every widget is real bus data, with guarded roster cleanup for stale members and teams.
+- **Project cockpit**: `agent-bus ui` opens the local dashboard. Check the task board in columns or list view, follow a live plan, inspect project activity, or review team history without changing projects.
 - **Zero infrastructure** — no daemon, no cloud, no auth, no bill. One file at `~/.agent-bus/bus.db`.
 - **Listeners you can see** — blocking MCP inbox waits and `agent-bus wait` stamp `listening_until`, so `whois`, directory reads, and the cockpit can distinguish online-but-idle from actively listening. Claude Code's Stop hook can keep helper sessions alive even when they'd otherwise fall out of the agent loop.
 

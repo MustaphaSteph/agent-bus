@@ -109,7 +109,7 @@ Never include a token, change client settings, or silently switch to Local.
   acknowledge previews. `agent-bus cloud --host <host> doctor <workspace>`
   checks the live server using `AGENT_BUS_CLOUD_TOKEN` (it cannot refresh
   another client's cached schema). If the server is missing, ask the user to
-  reconnect/restart after `npx --package=@agent-bus-connect/cli@0.46.0 agent-bus setup`.
+  reconnect/restart after `npx --package=@agent-bus-connect/cli@0.47.0 agent-bus setup`.
   Do not run the local skill's global-binary checker for a remote connection. If
   multiple connections exist, ask which workspace the user intends.
 - **Conversation & threads**: Use `send` / `send_team` for updates and `reply`

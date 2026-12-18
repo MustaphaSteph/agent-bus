@@ -75,16 +75,19 @@ export function renderGitAttention(page:GitAttentionResult,params:URLSearchParam
       ${note(bases[item.source_basis]??"Source basis unknown")}
       <ul class="ctx-summary">${item.reasons.length?item.reasons.map(r=>`<li>${esc(reasons[r]??"Additional concern unavailable; inspect the source.")}</li>`).join(""):
         "<li>No listed concerns in this snapshot; not clearance.</li>"}</ul>
-      ${obs?`<dl class="ctx-fields">${field("Observation",`#${obs.id}`)}${field("Clone",obs.clone_id)}${field("Worktree",obs.worktree_id)}${field("Reporter (not verified owner)",obs.reporter)}
+      ${obs?`<dl class="ctx-fields">${field("Worktree",obs.worktree_id)}${field("Branch",obs.branch)}${field("Source HEAD",obs.head)}</dl>
+        <details><summary>Observation #${esc(obs.id)} / Snapshot and target</summary>
+        <dl class="ctx-fields">${field("Clone",obs.clone_id)}${field("Reporter (not verified owner)",obs.reporter)}
         ${field("Observed",date(obs.observed_at))}${field("Freshness at read",obs.unreadable?"Unreadable / unknown":obs.stale===null?"Unknown":obs.stale?"Stale / current state unknown":"Within freshness window / not live verification")}
-        ${field("Source HEAD",obs.head)}${field("Branch",obs.branch)}${field("Dirty snapshot",obs.dirty===null?"Unknown":obs.dirty?"Reported dirty":"Reported clean")}
+        ${field("Dirty snapshot",obs.dirty===null?"Unknown":obs.dirty?"Reported dirty":"Reported clean")}
         ${field("Cached upstream",obs.upstream)}${field("Cached upstream SHA",obs.upstream_sha)}${field("Ahead / behind cached upstream",`${obs.ahead??"Unknown"} / ${obs.behind??"Unknown"}`)}
         ${field("Snapshot target",obs.snapshot_target_ref)}${field("Target SHA",obs.target_matches?obs.target_sha:null)}
-        ${field("Cached selected target contains HEAD",!obs.target_matches||obs.target_contains_head===null?"Unknown":obs.target_contains_head?"Reported yes / not integration proof":"Reported no")}</dl>`:note("Observation unavailable; no revision inferred.")}
+        ${field("Cached selected target contains HEAD",!obs.target_matches||obs.target_contains_head===null?"Unknown":obs.target_contains_head?"Reported yes / not integration proof":"Reported no")}</dl></details>`:note("Observation unavailable; no revision inferred.")}
       ${task?`<dl class="ctx-fields">${field("Task",`#${task.id}`)}${field("Stored task state",task.state)}${field("Task area",task.area??"No area")}${field("Task holder (not filesystem owner)",task.holder)}</dl>`:""}
       ${attempt?`<dl class="ctx-fields">${field("Latest attempt",`#${attempt.id}`)}${field("Reported attempt state",attempt.state)}${field("Finished",date(attempt.finished_at))}</dl>`:""}
       ${reservation?`<dl class="ctx-fields">${field("Reservation / version",`#${reservation.id} / v${reservation.version}`)}${field("Reservation holder",reservation.holder)}${field("Expired at",date(reservation.expires_at))}${field("Reported path count",reservation.path_count)}</dl>`:""}
-      ${obs||item.kind==="completed_task"?delivery:""}<div class="ctx-recovery-inspects">${actions}</div>${suggestions.map(note).join("")}</article>`;
+      ${obs||item.kind==="completed_task"?`<details><summary>Push: ${esc(item.delivery.pushed?.outcome??"unknown")} / Integration: ${esc(item.delivery.integrated?.outcome??"unknown")} (reported)</summary>${delivery}</details>`:""}
+      <div class="ctx-recovery-inspects">${actions}</div>${suggestions.map(note).join("")}</article>`;
   }).join("");
   const next=new URLSearchParams(params);
   if(page.next_cursor!==null)next.set("before_cursor",page.next_cursor);
@@ -142,6 +145,7 @@ function recoveryInspect(button){
   node.textContent='Loading inspection...';
   api('/api/context/'+button.dataset.recoveryInspect+'?'+button.dataset.recoveryParams).then(function(result){
     if(!current())return;if(result.error)throw Error(result.error.message);node.innerHTML=result.html;
+    node.querySelectorAll('[data-git-age]').forEach(function(status){status.dataset.gitClock=String(performance.now());});
     node.querySelectorAll('[data-recovery-attempts]').forEach(function(box){mountWorkAttempts(JSON.parse(box.dataset.recoveryAttempts),current,box,
       ()=>{node.textContent='Task unavailable in this scope.';});});
   }).catch(function(error){if(current())node.textContent='Inspection unavailable: '+error.message;});

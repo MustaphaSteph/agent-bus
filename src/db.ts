@@ -1,4 +1,5 @@
 import Database from "better-sqlite3";
+import { coordinationSchema } from "./core/coordination.js";
 import { createHash } from "node:crypto";
 import { parseMemoryProposal } from "./core/memory-proposal.js";
 import { buildMemoryLesson } from "./core/memory-publication.js";
@@ -206,6 +207,28 @@ function migrate(db: Database.Database): void {
       ON messages(to_agent, status, id);
     CREATE INDEX IF NOT EXISTS idx_messages_reply_to
       ON messages(reply_to);
+
+    CREATE TABLE IF NOT EXISTS local_human_requests (
+      request_id TEXT PRIMARY KEY,
+      digest TEXT NOT NULL,
+      result_ids TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS local_attachments (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      bytes BLOB NOT NULL CHECK (length(bytes) BETWEEN 1 AND 5242880)
+    );
+    CREATE TABLE IF NOT EXISTS local_message_attachments (
+      message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+      attachment_id TEXT NOT NULL REFERENCES local_attachments(id),
+      PRIMARY KEY (message_id, attachment_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_local_attachment_refs ON local_message_attachments(attachment_id);
+    CREATE TRIGGER IF NOT EXISTS local_attachment_cleanup AFTER DELETE ON local_message_attachments
+    BEGIN
+      DELETE FROM local_attachments WHERE id=OLD.attachment_id AND NOT EXISTS
+        (SELECT 1 FROM local_message_attachments WHERE attachment_id=OLD.attachment_id);
+    END;
 
     CREATE TABLE IF NOT EXISTS subscriptions (
       channel        TEXT NOT NULL,
@@ -730,6 +753,7 @@ function migrate(db: Database.Database): void {
       ON task_events(event_type);
   `);
   migrateProjectContext(db);
+  db.exec(coordinationSchema);
   migrateKnowledgeAssessments(db);
   // Attempt triggers reference columns added by older task/session migrations.
   db.transaction(() => {

@@ -52,6 +52,7 @@ import {
   reply,
   replyThread,
   send,
+  readMessageFile,
   sendChannel,
   sendTeam,
   sessionBrief,
@@ -137,6 +138,7 @@ const DeleteTeamInput = z.object({
 });
 
 const SendInput = z.object({
+  attachments: z.array(z.object({name:z.string().max(180),data_base64:z.string().max(349528)}).strict()).max(4).optional(),
   work: messageWorkSchema.optional(),
   from: z.string().min(1),
   to: z.string().min(1),
@@ -698,6 +700,12 @@ const TOOLS = [
     },
   },
   {
+    name: "read_file",
+    description: "Read one Local message attachment, not an arbitrary filesystem path. Returns at most 256 KiB of content_base64.",
+    annotations: { readOnlyHint: true },
+    inputSchema: { type:"object", properties:{id:{type:"string",format:"uuid"},offset:{type:"integer",minimum:0}},required:["id"],additionalProperties:false },
+  },
+  {
     name: "send",
     description:
       "Send a fire-and-forget message to another agent's inbox. Returns immediately. " +
@@ -708,6 +716,8 @@ const TOOLS = [
         from: { type: "string", description: "Your registered agent name" },
         to: { type: "string", description: "Recipient agent name" },
         message: { type: "string", description: "Message body (no size cap)" },
+        attachments: { type:"array",maxItems:4,description:"Optional same-scope attachment files, 256 KiB total. Never send secrets.",
+          items:{type:"object",properties:{name:{type:"string",maxLength:180},data_base64:{type:"string",maxLength:349528}},required:["name","data_base64"],additionalProperties:false} },
         work: messageWorkJsonSchema,
         thread_id: {
           type: "string",
@@ -1196,11 +1206,11 @@ const TOOLS = [
   {
     name: "delegate",
     description:
-      "Create a task, assign it to an agent, require acknowledgement by default, notify the assignee, and record a delegation event. Use for long-running work instead of ask.",
+      "Create and assign new work with acknowledgement requested by default. With allow_pending_agent an unregistered recipient gets an open reservation: register, claim_task, then acknowledge_task.",
     inputSchema: {
       type: "object",
       properties: {
-        from: { type: "string", description: "Coordinator/requester agent name" },
+        from: { type: "string", description: "Requesting agent name" },
         to_agent: { type: "string", description: "Assignee agent name" },
         title: { type: "string", description: "1-200 chars" },
         description: { type: "string" },
@@ -1233,12 +1243,11 @@ const TOOLS = [
     name: "delegate_team",
     description:
       "Create board-visible tracked tasks for active members of a team. " +
-      "Use this instead of send_team when the user expects work to appear on team_board/project_board/Kanban. " +
       "Returns created tasks plus skipped stale/paused/mismatched recipients.",
     inputSchema: {
       type: "object",
       properties: {
-        from: { type: "string", description: "Coordinator/requester agent name" },
+        from: { type: "string", description: "Requesting agent name" },
         team: { type: "string", description: "Team to delegate to; defaults to sender team when omitted" },
         title: { type: "string", description: "1-200 chars" },
         description: { type: "string" },
@@ -1308,7 +1317,7 @@ const TOOLS = [
   },
   {
     name: "wake_agent",
-    description: "Wake a sleeping agent by setting status to idle.",
+    description: "Set board status to idle only. This does not wake a model or start a listener.",
     inputSchema: {
       type: "object",
       properties: { agent: { type: "string" } },
@@ -1317,7 +1326,7 @@ const TOOLS = [
   },
   {
     name: "assign_task",
-    description: "Assign an open task directly to an agent, moving it to claimed.",
+    description: "Assign an open task. With allow_pending_agent an unregistered recipient remains pending_assignee on open work: register, claim_task, then acknowledge_task.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1346,9 +1355,9 @@ const TOOLS = [
   {
     name: "update_task",
     description:
-      "Update a task. State transitions are strict: backlog->open|canceled, open->backlog|claimed|canceled, claimed->working|open|canceled|failed, " +
+      "Update a task. State transitions are strict: backlog->open|canceled, open->backlog|claimed|canceled, claimed->working|completed|open|canceled|failed, " +
       "working->blocked|completed|failed|canceled, blocked->working|completed|failed|canceled. " +
-      "Terminal states (completed, failed, canceled) cannot transition. Only the claimer or the requester can update.",
+      "Terminal states (completed, failed, canceled) cannot transition. Only holder or requester changes state. Use submit_review for verdicts, not review fields or manager_reviewed.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1421,7 +1430,7 @@ const TOOLS = [
   {
     name: "submit_review",
     description:
-      "Submit verifier review for a task. Approved reviews satisfy review gates; rejected reviews mark changes_requested.",
+      "Record a task review verdict. Approval satisfies the task review requirement only; rejection marks changes_requested.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1452,7 +1461,7 @@ const TOOLS = [
   {
     name: "check_scope_conflicts",
     description:
-      "Check whether a proposed file_scope overlaps active claimed/working/blocked tasks in the same project/area.",
+      "Check proposed edit_scope or file_scope against active work. Pass project, team, area and exclude_task_id for your current task.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1634,7 +1643,7 @@ const TOOLS = [
   {
     name: "cockpit",
     description:
-      "Coordinator dashboard: waiting items, ready items, blockers, suggested next actions, and the underlying project board.",
+      "Coordination dashboard for any peer: waiting items, ready items, blockers, suggested next actions, and the underlying project board.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1665,7 +1674,7 @@ const TOOLS = [
   {
     name: "project_board",
     description:
-      "Manager board: agents, open/active/blocked/waiting-review/stale tasks, scope conflicts, pinned risks/handoffs, and deterministic next actions.",
+      "Project board: agents, open/active/blocked/waiting-review/stale tasks, scope conflicts, pinned risks/handoffs, and deterministic next actions.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1680,7 +1689,7 @@ const TOOLS = [
   {
     name: "team_board",
     description:
-      "Manager board for one team: agents, tasks, review queue, acknowledgements, conflicts, pinned risks/handoffs, and next actions.",
+      "Team board: agents, tasks, review queue, acknowledgements, conflicts, pinned risks/handoffs, and next actions.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1907,9 +1916,14 @@ async function dispatch(tool: string, raw: unknown, signal?: AbortSignal): Promi
         area: input.area ?? (SESSION_SCOPE.area ?? undefined),
       });
     }
+    case "read_file": {
+      const input = z.object({id:z.string().uuid(),offset:z.number().int().nonnegative().optional()}).strict().parse(raw);
+      return readMessageFile(input.id,input.offset);
+    }
     case "send": {
       const input = SendInput.parse(raw);
       return send({
+        attachments: input.attachments,
         from: input.from,
         to: input.to,
         content: input.message,

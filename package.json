@@ -1,6 +1,6 @@
 {
   "name": "@agent-bus-connect/cli",
-  "version": "0.46.0",
+  "version": "0.47.0",
   "homepage": "https://github.com/MustaphaSteph/agent-bus",
   "repository": {
     "type": "git",
@@ -79,6 +79,9 @@
     "test:goals:browser": "tsx test/goal-status-ui.ts --browser",
     "test:guidance": "tsx test/mcp-guidance.ts && tsx test/project-pulse.ts",
     "test:live-plans:ui": "node test/live-plans-ui.mjs",
+    "test:project-navigation:ui": "node test/project-navigation-ui.mjs",
+    "test:team-work": "tsx test/human-api.ts && tsx test/coordination.ts && tsx test/mcp-peer-guidance.ts",
+    "test:team-work:ui": "node test/team-work-ui.mjs && node test/live-view.mjs",
     "test:wake": "tsx test/wake.ts && tsx test/wake-cancellation.ts",
     "test:wake:local": "npm run build && tsx test/wake-local.ts && tsx test/wake-local-codex-disconnect.ts && tsx test/wake-receipt-binding.ts && tsx test/receiver-check.ts && tsx test/receiver-check-adapters.ts && tsx test/receiver-check-ui.ts",
     "test:receiver-check": "npm run build && tsx test/receiver-check.ts && tsx test/receiver-check-adapters.ts && tsx test/receiver-check-ui.ts",

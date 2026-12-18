@@ -1,4 +1,5 @@
 import { getDb } from "./db.js";
+import { readCoordination } from "./core/coordination.js";
 import { ANY_WORD_BM25, ANY_WORD_CANDIDATES, ANY_WORD_MIN_COVERAGE, anyWordQuery, contentWords, pathOnlyQuery, wordCoverage } from "./core/knowledge-match.js";
 import { SemanticKnowledgeScope } from "./core/semantic-knowledge.js";
 import { semanticSourceHash, SEMANTIC_LIMITS, type SemanticSourceStore, type SemanticScope } from "./core/semantic-retrieval.js";
@@ -212,7 +213,15 @@ export interface Agent {
   listening_until: number | null;
 }
 
+export interface LocalAttachment {
+  id: string;
+  name: string;
+  size: number;
+  url: string;
+}
+
 export interface Message {
+  attachments?: LocalAttachment[];
   work?: MessageWork;
   id: number;
   from_agent: string;
@@ -315,7 +324,9 @@ function toAgent(row: AgentRow): Agent {
 
 function toMessage(row: MessageRow): Message {
   const work = readStoredMessageWork(row.work_json);
+  const attachments = messageAttachments(row.id);
   return {
+    ...(attachments.length ? { attachments } : {}),
     ...(work ? { work } : {}),
     id: row.id,
     from_agent: row.from_agent,
@@ -693,12 +704,7 @@ function notifyPendingAssignments(name: string): void {
     .prepare("SELECT * FROM tasks WHERE pending_assignee = ? AND state = 'open' ORDER BY priority DESC, created_at ASC LIMIT 50")
     .all(name) as TaskRow[];
   for (const row of rows) {
-    send({
-      from: row.requested_by,
-      to: name,
-      content: `pending assignment task #${row.id}: ${row.title}. Claim with claim_task then acknowledge_task.`,
-      thread_id: row.thread_id,
-    });
+    assignmentNotice(row, name, `pending assignment task #${row.id}: ${row.title}. Claim with claim_task then acknowledge_task.`);
   }
 }
 
@@ -864,6 +870,7 @@ function inspectAgents(opts: WaitForAgentsOptions): WaitForAgentsResult {
 }
 
 export interface SendOptions {
+  attachments?: {name:string; data_base64:string}[];
   work?: MessageWorkInput;
   from: string;
   to: string;
@@ -882,6 +889,7 @@ function insertMessage(
   senderArea: string | null,
   senderTeam: string | null,
   work?: MessageWork,
+  hook: typeof runLocalHook = runLocalHook,
 ): Message {
   validatePriority(opts.priority);
   const db = getDb();
@@ -909,30 +917,39 @@ function insertMessage(
       work ? JSON.stringify(work) : null,
     );
 
+  // Dashboard recipients have no agent inbox or delivery lease.
+  if (opts.to === LOCAL_GOAL_OPERATOR) {
+    db.prepare("UPDATE messages SET status='delivered', delivered_at=? WHERE id=?").run(ts, info.lastInsertRowid);
+  }
   const row = db
     .prepare("SELECT * FROM messages WHERE id = ?")
     .get(info.lastInsertRowid as number) as MessageRow;
   const message = toMessage(row);
-  if (!work) runLocalHook("message.created", message);
+  if (!work) hook("message.created", message);
   return message;
 }
 
 export function send(opts: SendOptions): Message {
   validateName(opts.from);
-  validateName(opts.to);
+  const files = opts.attachments === undefined ? [] : parseProjectInput(localFiles, opts.attachments);
+  // Agents may respond to the Local operator, never act as it or delegate work to it.
+  const toOperator = opts.to === LOCAL_GOAL_OPERATOR && opts.work === undefined;
+  if (!toOperator) validateName(opts.to);
   if (typeof opts.content !== "string") {
     throw new BusError("INVALID_INPUT", "content must be a string");
   }
   const work = opts.work === undefined ? undefined : parseProjectInput(messageWorkSchema, opts.work);
   const write = () => {
-    const sender = requireAgent(opts.from), recipient = requireAgent(opts.to);
+    const sender = requireAgent(opts.from), recipient = toOperator ? null : requireAgent(opts.to);
+    if (files.length && recipient && (recipient.project !== sender.project || recipient.team !== sender.team || recipient.area !== sender.area))
+      throw new BusError("INVALID_INPUT", "Files require an exact shared project, team and area.");
     let threadId = opts.thread_id;
     if (work && threadId !== undefined && (typeof threadId !== "string" || !threadId.trim()))
       throw new BusError("INVALID_INPUT", "Structured work requires a nonblank thread ID when supplied");
     if (work?.task_id || work?.goal_id) {
       const exact = (other: Pick<Agent, "project" | "team" | "area">) =>
         other.project === sender.project && other.team === sender.team && other.area === sender.area;
-      if (!sender.project || !exact(recipient) || [sender.project,sender.team,sender.area].includes("*"))
+      if (!sender.project || !recipient || !exact(recipient) || [sender.project,sender.team,sender.area].includes("*"))
         throw new BusError("INVALID_INPUT", "Linked work requires an exact shared project, team and area");
       if (work.task_id) {
         const task = getDb().prepare("SELECT project,team,area,thread_id FROM tasks WHERE id=?").get(work.task_id) as Pick<TaskRow,"project"|"team"|"area"|"thread_id"> | undefined;
@@ -952,9 +969,13 @@ export function send(opts: SendOptions): Message {
     }
     heartbeat(opts.from);
     threadId ??= (!work ? inferTaskThreadId(opts.content, opts.from, opts.to) : null) ?? newThreadId();
-    return insertMessage(opts, threadId, sender.project, sender.area, sender.team, work);
+    if (!files.length) return insertMessage(opts, threadId, sender.project, sender.area, sender.team, work);
+    const ids = storeFiles(files, 256 * 1024);
+    const message = insertMessage(opts, threadId, sender.project, sender.area, sender.team, work, () => {});
+    attachFiles(message,ids);
+    return message;
   };
-  if (!work) return write();
+  if (!work && !files.length) return write();
   const message = getDb().transaction(write).immediate();
   // Hooks may open another SQLite connection. Notify only after the structured send commits.
   runLocalHook("message.created", message);
@@ -2552,7 +2573,14 @@ export function threadMessages(threadId: string, limit = 200): Message[] {
   return rows.map(toMessage);
 }
 
-export interface MessagePageOptions {
+interface CockpitFilters {
+  /** Local cockpit filters; other callers retain legacy shared-message behavior. */
+  exact_project?: boolean;
+  unscoped?: boolean;
+  unteamed?: boolean;
+}
+
+export interface MessagePageOptions extends CockpitFilters {
   project?: string;
   area?: string;
   team?: string;
@@ -2588,9 +2616,10 @@ export function messagePage(opts: MessagePageOptions = {}): MessagePageResult {
     where.push("id < ?");
     params.push(opts.before_id);
   }
-  if (opts.project !== undefined && opts.project !== PROJECT_WILDCARD) {
+  if (opts.unscoped) where.push("project IS NULL");
+  else if (opts.project !== undefined && opts.project !== PROJECT_WILDCARD) {
     validateProject(opts.project);
-    where.push("(project = ? OR project IS NULL)");
+    where.push(opts.exact_project ? "project = ?" : "(project = ? OR project IS NULL)");
     params.push(opts.project);
   }
   if (opts.area !== undefined && opts.area !== AREA_WILDCARD) {
@@ -2598,7 +2627,8 @@ export function messagePage(opts: MessagePageOptions = {}): MessagePageResult {
     where.push("(area = ? OR area IS NULL)");
     params.push(opts.area);
   }
-  if (opts.team !== undefined && opts.team !== TEAM_WILDCARD) {
+  if (opts.unteamed) where.push("team IS NULL");
+  else if (opts.team !== undefined && opts.team !== TEAM_WILDCARD) {
     validateTeam(opts.team);
     where.push("team = ?");
     params.push(opts.team);
@@ -3067,7 +3097,10 @@ export function createTask(opts: CreateTaskOptions): Task {
   validateSessionId(opts.session_id);
   const requester = requireAgent(opts.requested_by);
   heartbeat(opts.requested_by);
+  return insertTask(opts, requester, runLocalHook);
+}
 
+function insertTask(opts: CreateTaskOptions, requester: Pick<Agent,"project"|"area"|"team"|"session_id">, hook: typeof runLocalHook): Task {
   const db = getDb();
   if (opts.blocked_on_task_id !== undefined) {
     const exists = db
@@ -3141,7 +3174,7 @@ export function createTask(opts: CreateTaskOptions): Task {
     );
 
   const task = toTask(getTaskRow(info.lastInsertRowid as number));
-  runLocalHook("task.created", task);
+  hook("task.created", task);
   return task;
 }
 
@@ -3209,8 +3242,12 @@ export interface ClaimTaskOptions {
 }
 
 export function claimTask(opts: ClaimTaskOptions): Task & {edit_guard?:TaskEditGuard} {
+  const task = getDb().transaction(() => claimTaskLocked(opts)).immediate();
+  return notifyClaim(task, opts.agent);
+}
+
+function claimTaskLocked(opts: ClaimTaskOptions): Task & {edit_guard?:TaskEditGuard} {
   const db = getDb();
-  const task=db.transaction(()=>{
   validateName(opts.agent);
   const agent = requireAgent(opts.agent);
   heartbeat(opts.agent);
@@ -3267,8 +3304,10 @@ export function claimTask(opts: ClaimTaskOptions): Task & {edit_guard?:TaskEditG
 
   const claimed=getTaskRow(opts.task_id),guard=bindTaskEdits(claimed,opts.agent,opts.edit_reservation,ts);
   return {...toTask(claimed),...(guard?{edit_guard:guard}:{})};
-  }).immediate();
-  notifyTaskRequester(task, opts.agent, `claimed task #${task.id}: ${task.title}`);
+}
+
+function notifyClaim(task: Task & {edit_guard?:TaskEditGuard}, agent: string) {
+  notifyTaskRequester(task, agent, `claimed task #${task.id}: ${task.title}`);
   runLocalHook("task.claimed", task);
   return task;
 }
@@ -3307,7 +3346,10 @@ export function updateTask(opts: UpdateTaskOptions): Task {
   validateName(opts.agent);
   requireAgent(opts.agent);
   heartbeat(opts.agent);
+  return updateTaskInternal(opts, runLocalHook);
+}
 
+function updateTaskInternal(opts: UpdateTaskOptions, hook: typeof runLocalHook): Task {
   const db = getDb();
   const row = getTaskRow(opts.task_id);
 
@@ -3317,7 +3359,8 @@ export function updateTask(opts: UpdateTaskOptions): Task {
       `task ${opts.task_id} is held by '${row.claimed_by}'; only the holder or requester can update it`,
     );
   }
-  if (row.claimed_by === null && row.requested_by !== opts.agent && opts.state !== undefined) {
+  const promoting = opts.agent === LOCAL_GOAL_OPERATOR && row.state === "backlog" && opts.state === "open";
+  if (!promoting && row.claimed_by === null && row.requested_by !== opts.agent && opts.state !== undefined) {
     throw new BusError(
       "TASK_FORBIDDEN",
       `task ${opts.task_id} is unclaimed; only the requester can change state until someone claims it`,
@@ -3560,7 +3603,7 @@ export function updateTask(opts: UpdateTaskOptions): Task {
   if (opts.state !== undefined && task.requested_by !== opts.agent && ["working", "blocked", "completed", "failed"].includes(opts.state)) {
     notifyTaskRequester(task, opts.agent, `task #${task.id} ${opts.state}: ${task.title}${opts.final_answer ? ` - ${opts.final_answer}` : opts.result ? ` - ${opts.result}` : ""}`);
   }
-  runLocalHook(`task.${task.state}`, task);
+  hook(`task.${task.state}`, task);
   return task;
 }
 
@@ -3909,6 +3952,10 @@ export interface AssignTaskOptions {
 }
 
 export function assignTask(opts: AssignTaskOptions): Task {
+  return assignTaskInternal(opts);
+}
+
+function assignTaskInternal(opts: AssignTaskOptions, operatorHook?: typeof runLocalHook): Task {
   validateName(opts.to_agent);
   let agent: Agent | null = null;
   try {
@@ -3947,16 +3994,207 @@ export function assignTask(opts: AssignTaskOptions): Task {
        WHERE id = ? AND state = 'open' AND claimed_by IS NULL`,
     )
     .run(opts.to_agent, ts, ts, opts.task_id);
-  heartbeat(opts.to_agent);
+  if (!operatorHook) heartbeat(opts.to_agent);
   const task = toTask(getTaskRow(opts.task_id));
-  send({
-    from: task.requested_by,
-    to: opts.to_agent,
-    content: `assigned task #${task.id}: ${task.title}. Please acknowledge with acknowledge_task.`,
-    thread_id: task.thread_id,
-  });
-  runLocalHook("task.claimed", task);
+  assignmentNotice(task, opts.to_agent, `assigned task #${task.id}: ${task.title}. Please acknowledge with acknowledge_task.`, operatorHook);
+  (operatorHook ?? runLocalHook)("task.claimed", task);
   return task;
+}
+
+function assignmentNotice(task: Task | TaskRow, to: string, content: string, operatorHook?: typeof runLocalHook) {
+  if (!operatorHook && task.requested_by !== LOCAL_GOAL_OPERATOR) {
+    return send({ from: task.requested_by, to, content, thread_id: task.thread_id });
+  }
+  // A non-UI assignment of a human-created task is not a human-authored message.
+  const from = operatorHook ? LOCAL_GOAL_OPERATOR : "system:assignment";
+  return insertMessage({ from, to, content }, task.thread_id, task.project, task.area, task.team, undefined, operatorHook);
+}
+
+export const HUMAN_ATTACHMENT_BYTES = 5 * 1024 * 1024;
+export const HUMAN_ATTACHMENT_COUNT = 4;
+const humanName = z.string().min(1).max(64).regex(/^[a-zA-Z0-9_.-]+$/);
+const humanId = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+const humanText = z.string().max(50000).refine(s => !s.includes("\0"));
+const humanScope = z.object({
+  project: humanName.nullable(), team: humanName.nullable(),
+  request_id: z.string().min(1).max(128).regex(/^[a-zA-Z0-9_.-]+$/),
+});
+const localFiles = z.array(z.object({
+    name: z.string().trim().min(1).max(180)
+      .refine(s => !/[\/\\:\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/u.test(s) && !/^\.+$/.test(s) && Buffer.byteLength(s) <= 240),
+    data_base64: z.string().min(1),
+  }).strict()).max(HUMAN_ATTACHMENT_COUNT);
+const humanSend = humanScope.extend({
+  content: humanText, to: z.array(humanName).max(100).default([]),
+  broadcast: z.boolean().default(false), reply_to: humanId.optional(),
+  attachments: localFiles.default([]),
+}).strict();
+const humanTask = humanScope.extend({
+  source_message_id: humanId.optional(),
+  title: z.string().trim().min(1).max(200).refine(s => !s.includes("\0")),
+  description: humanText.optional(), priority: z.number().int().min(-2147483648).max(2147483647).default(0),
+  state: z.enum(["backlog","open"]).default("open"), assignee: humanName.optional(),
+}).strict();
+const humanAction = z.discriminatedUnion("action", [
+  z.object({action: z.literal("send"), input: humanSend}),
+  z.object({action: z.literal("tasks"), input: humanTask}),
+  z.object({action: z.literal("assign"), input: humanScope.extend({task_id: humanId, assignee: humanName}).strict()}),
+  z.object({action: z.literal("promote"), input: humanScope.extend({task_id: humanId}).strict()}),
+]);
+type HumanScope = z.infer<typeof humanScope>;
+type HumanWrite = z.infer<typeof humanAction>;
+
+function exactHumanScope<T extends Pick<Agent, "project"|"team">>(scope: HumanScope, row: T): T {
+  if (row.project !== scope.project || row.team !== scope.team)
+    throw new BusError("INVALID_INPUT", "The target is outside the selected project and team.");
+  return row;
+}
+
+function attachmentLookup() {
+  return getDb().prepare('SELECT a.id,a.name,length(a.bytes) AS size FROM local_message_attachments m ' +
+    'JOIN local_attachments a ON a.id=m.attachment_id WHERE m.message_id=? ORDER BY m.rowid');
+}
+const attachmentLookups = new WeakMap<ReturnType<typeof getDb>, ReturnType<typeof attachmentLookup>>();
+function messageAttachments(id: number): LocalAttachment[] {
+  const db = getDb();
+  let lookup = attachmentLookups.get(db);
+  if (!lookup) { lookup = attachmentLookup(); attachmentLookups.set(db,lookup); }
+  const rows = lookup.all(id) as Omit<LocalAttachment,"url">[];
+  return rows.map(file => ({ ...file, url: "/api/human/attachments/" + file.id }));
+}
+
+export function readLocalAttachment(id: string) {
+  return getDb().prepare("SELECT name,bytes FROM local_attachments WHERE id=?").get(id) as
+    {name:string; bytes:Buffer} | undefined;
+}
+
+export function readMessageFile(id: string, offset = 0) {
+  const file = readLocalAttachment(id);
+  if (!file || !Number.isSafeInteger(offset) || offset < 0 || offset >= file.bytes.length)
+    throw new BusError("INVALID_INPUT", "Unknown attachment or invalid byte offset.");
+  const end = Math.min(file.bytes.length,offset + 256 * 1024);
+  return {id,name:file.name,size:file.bytes.length,offset,next_offset:end < file.bytes.length ? end : null,
+    content_base64:file.bytes.subarray(offset,end).toString("base64")};
+}
+
+function storeFiles(files: z.infer<typeof localFiles>, limit: number) {
+  let total = 0;
+  return files.map(({name,data_base64}) => {
+    if (data_base64.length > Math.ceil((limit-total)/3)*4)
+      throw new BusError("INVALID_INPUT", "Attachments exceed the file limit.");
+    const bytes = Buffer.from(data_base64, "base64");
+    total += bytes.length;
+    if (total > limit || !bytes.length || bytes.toString("base64") !== data_base64)
+      throw new BusError("INVALID_INPUT", "Expected nonempty base64 file data within the file limit.");
+    const id = randomUUID();
+    getDb().prepare("INSERT INTO local_attachments(id,name,bytes) VALUES(?,?,?)").run(id, name, bytes);
+    return id;
+  });
+}
+
+function attachFiles(message: Message, ids: string[]) {
+  for (const id of ids)
+    getDb().prepare("INSERT INTO local_message_attachments(message_id,attachment_id) VALUES(?,?)").run(message.id,id);
+  if (ids.length) message.attachments = messageAttachments(message.id);
+}
+
+function sendAsHuman(s: z.infer<typeof humanSend>, hook: typeof runLocalHook): Message[] {
+  const db = getDb();
+  const parent = s.reply_to === undefined ? null : exactHumanScope(s, getMessageRow(s.reply_to));
+  if (parent && !parent.thread_id) throw new BusError("INVALID_INPUT", "Reply target has no thread.");
+  const recipients = new Set(s.to);
+  for (const match of s.content.matchAll(/(?:^|[\s([{,])@([a-zA-Z0-9_.-]+)/g)) {
+    const name = match[1]!.replace(/\.+$/, "");
+    validateName(name);
+    recipients.add(name);
+  }
+  if (s.broadcast) {
+    const rows = db.prepare("SELECT name FROM agents WHERE project IS ? AND team IS ? AND removed_at IS NULL ORDER BY name LIMIT 101")
+      .all(s.project, s.team) as {name:string}[];
+    for (const row of rows) recipients.add(row.name);
+  }
+  if (parent && !s.to.length && !s.broadcast)
+    recipients.add(parent.from_agent === LOCAL_GOAL_OPERATOR ? parent.to_agent : parent.from_agent);
+  if (!recipients.size || recipients.size > 100) throw new BusError("INVALID_INPUT", "Select 1-100 recipients.");
+  if (!s.content.trim() && !s.attachments.length) throw new BusError("INVALID_INPUT", "Enter a message or attach a file.");
+  for (const name of recipients) exactHumanScope(s, requireAgent(name));
+
+  const attachments = storeFiles(s.attachments,HUMAN_ATTACHMENT_BYTES);
+  const thread = parent?.thread_id ?? newThreadId();
+  return [...recipients].map(to => {
+    // A dashboard comment must not resolve an ask addressed to another agent.
+    const message = insertMessage({
+      from: LOCAL_GOAL_OPERATOR, to, content: s.content, reply_to: parent?.id,
+      kind: parent && parent.kind !== "ask" ? "reply" : "msg",
+    }, thread, s.project, parent?.area ?? null, s.team, undefined, hook);
+    attachFiles(message,attachments);
+    return message;
+  });
+}
+
+function taskAsHuman(command: Exclude<HumanWrite,{action:"send"}>, hook: typeof runLocalHook) {
+  let task: Task;
+  if (command.action === "tasks") {
+    const s = command.input;
+    if (s.assignee && s.state === "backlog") throw new BusError("INVALID_INPUT", "Promote a backlog task before assigning it.");
+    const source = s.source_message_id ? exactHumanScope(s, getMessageRow(s.source_message_id)) : null;
+    task = insertTask({requested_by: LOCAL_GOAL_OPERATOR, title:s.title, description:s.description, state:s.state, priority:s.priority,
+      thread_id:source?.thread_id ?? undefined},
+      {project:s.project, team:s.team, area:source?.area ?? null, session_id:null}, hook);
+  } else {
+    task = exactHumanScope(command.input, getTask(command.input.task_id));
+    if (task.pending_assignee !== null || task.claimed_by !== null)
+      throw new BusError("TASK_NOT_CLAIMABLE", "Task is already reserved or claimed.");
+    if (command.action === "promote") {
+      if (task.state !== "backlog") throw new BusError("TASK_INVALID_TRANSITION", "Only backlog tasks can be promoted.");
+      task = updateTaskInternal({task_id:task.id, agent:LOCAL_GOAL_OPERATOR, state:"open"}, hook);
+    }
+  }
+  const assignee = command.action === "promote" ? undefined : command.input.assignee;
+  if (assignee) {
+    const peer = exactHumanScope(command.input, requireAgent(assignee));
+    if (peer.paused || (task.area && task.area !== peer.area) || (task.required_capability && !peer.capabilities.includes(task.required_capability)))
+      throw new BusError("INVALID_INPUT", "Select an available agent with the required capability in this area.");
+    if (!readyTaskIds([task]).has(task.id))
+      throw new BusError("TASK_NOT_CLAIMABLE", "This task is no longer ready. Refresh the board.");
+    task = assignTaskInternal({task_id:task.id, to_agent:assignee}, hook);
+  }
+  const message = command.action === "promote" ? "Promoted from backlog." :
+    assignee ? "Assigned to " + assignee + "." : "Created task.";
+  const source = command.action === "tasks" ? command.input.source_message_id : undefined;
+  insertTaskEvent({task_id:task.id, by_agent:LOCAL_GOAL_OPERATOR, message,
+    metadata:source ? {source_message_id:source} : {}});
+  return task;
+}
+
+// Local UI only. Receipts contain IDs, not copies of message content or attachments.
+export function writeAsLocalHuman(action: string, input: unknown) {
+  const parsed = humanAction.safeParse({action,input});
+  if (!parsed.success) throw new BusError("INVALID_INPUT", "Invalid dashboard request. Check scope, fields and file limits.");
+  const command = parsed.data, scope = command.input;
+  const digest = createHash("sha256").update(JSON.stringify(command)).digest("hex");
+  const db = getDb(), hooks: Array<() => void> = [];
+  const defer: typeof runLocalHook = (event, payload) => { hooks.push(() => runLocalHook(event,payload)); };
+  const result = db.transaction(() => {
+    const receipt = db.prepare("SELECT digest,result_ids FROM local_human_requests WHERE request_id=?")
+      .get(scope.request_id) as {digest:string; result_ids:string} | undefined;
+    if (receipt) {
+      if (receipt.digest !== digest) throw new BusError("INVALID_INPUT", "Request ID already used for a different action.");
+      const ids = JSON.parse(receipt.result_ids) as number[];
+      return command.action === "send"
+        ? {messages:ids.map(id => toMessage(exactHumanScope(scope, getMessageRow(id))))}
+        : {task:exactHumanScope(scope, getTask(ids[0]!))};
+    }
+    ensureLocalOperator();
+    const result = command.action === "send"
+      ? {messages:sendAsHuman(command.input, defer)} : {task:taskAsHuman(command, defer)};
+    const ids = result.messages ? result.messages.map(m => m.id) : [result.task.id];
+    db.prepare("INSERT INTO local_human_requests(request_id,digest,result_ids) VALUES(?,?,?)")
+      .run(scope.request_id,digest,JSON.stringify(ids));
+    return result;
+  }).immediate();
+  for (const hook of hooks) hook();
+  return result;
 }
 
 export interface DelegateOptions extends Omit<CreateTaskOptions, "requested_by"> {
@@ -4090,23 +4328,55 @@ export interface ClaimBestTaskOptions {
   team?: string;
 }
 
+const pickupDependencies = `
+  (t.blocked_on_task_id IS NULL OR EXISTS
+    (SELECT 1 FROM tasks dep WHERE dep.id=t.blocked_on_task_id AND dep.state='completed'))
+  AND NOT EXISTS (SELECT 1 FROM approved_plan_tasks p WHERE p.task_id=t.id AND p.needs_reconciliation=1)`;
+
+// Compute the public queue in one batch. An agent may additionally pick up its own reservation.
+export function readyTaskIds(tasks: readonly Pick<Task,"id"|"state">[]): Set<number> {
+  const ids = tasks.filter(t => t.state === "open").map(t => t.id);
+  if (!ids.length) return new Set();
+  const rows = getDb().prepare(`SELECT t.id FROM tasks t
+    WHERE t.id IN (SELECT value FROM json_each(?)) AND t.state='open'
+      AND t.claimed_by IS NULL AND t.pending_assignee IS NULL AND ${pickupDependencies}
+      AND NOT EXISTS (SELECT 1 FROM edit_reservations r WHERE r.task_id=t.id AND r.released_at IS NULL AND r.expires_at>?)`)
+    .all(JSON.stringify(ids),now()) as {id:number}[];
+  const ready = new Set(rows.map(t=>t.id));
+  for (const blocker of unresolvedTaskQuestions([...ready], -1)) ready.delete(blocker.task_id);
+  return ready;
+}
+
 export function claimBestTask(opts: ClaimBestTaskOptions): Task | null {
-  const agent = requireAgent(opts.agent);
-  heartbeat(opts.agent);
-  const project = opts.project !== undefined ? opts.project : agent.project;
-  const area = opts.area !== undefined ? opts.area : agent.area;
-  const team = opts.team !== undefined ? opts.team : agent.team;
-  const tasks = listTasks({
-    state: "open",
-    include_terminal: false,
-    project: project ?? undefined,
-    area: area ?? undefined,
-    team: team ?? undefined,
-    limit: 100,
-  }).filter((task) => task.required_capability === null || agent.capabilities.includes(task.required_capability));
-  const task = tasks.find((candidate) => candidate.pending_assignee === null || candidate.pending_assignee === opts.agent);
-  if (!task) return null;
-  return claimTask({ agent: opts.agent, task_id: task.id });
+  const db = getDb();
+  const task = db.transaction(() => {
+    const agent = requireAgent(opts.agent);
+    heartbeat(opts.agent);
+    const project = opts.project ?? agent.project, area = opts.area ?? agent.area, team = opts.team ?? agent.team;
+    if (project !== PROJECT_WILDCARD) validateProject(project);
+    validateArea(area); validateTeam(team);
+    // Filter before limiting: a queue of blocked tasks must not hide runnable work.
+    const candidates = db.prepare(`SELECT t.id FROM tasks t
+      WHERE t.state='open' AND t.claimed_by IS NULL
+        AND (@project IS NULL OR t.project=@project) AND (@area IS NULL OR t.area=@area)
+        AND (@team IS NULL OR t.team=@team)
+        AND (t.required_capability IS NULL OR t.required_capability IN (SELECT value FROM json_each(@capabilities)))
+        AND (t.pending_assignee IS NULL OR t.pending_assignee=@agent)
+        AND ${pickupDependencies}
+        AND t.id NOT IN (SELECT task_id FROM edit_reservations WHERE task_id IS NOT NULL
+          AND released_at IS NULL AND expires_at>@at AND by_agent!=@agent)
+      ORDER BY t.priority DESC,t.created_at,t.id`).iterate({
+      project: project === "*" ? null : project, area: area === "*" ? null : area, team: team === "*" ? null : team,
+      capabilities: JSON.stringify(agent.capabilities), agent: agent.name, at: now(),
+    });
+    let id: number | undefined;
+    for (const candidate of candidates) {
+      const taskId = (candidate as {id:number}).id;
+      if (!unresolvedTaskQuestions([taskId], 1).length) { id = taskId; break; }
+    }
+    return id === undefined ? null : claimTaskLocked({ agent: agent.name, task_id: id });
+  }).immediate();
+  return task && notifyClaim(task, opts.agent);
 }
 
 export interface AcknowledgeTaskOptions {
@@ -4338,6 +4608,10 @@ export function recordTaskEvent(opts: RecordTaskEventOptions): TaskEvent {
   validateTaskEventType(opts.event_type);
   requireAgent(opts.by_agent);
   heartbeat(opts.by_agent);
+  return insertTaskEvent(opts);
+}
+
+function insertTaskEvent(opts: RecordTaskEventOptions): TaskEvent {
   const task = getTask(opts.task_id);
   if (opts.message.trim().length === 0) throw new BusError("INVALID_INPUT", "message must be non-empty");
   if (opts.phase !== undefined && opts.phase !== null && opts.phase.trim().length === 0) {
@@ -4989,7 +5263,7 @@ function recordDecisionInternal(opts: RecordDecisionOptions, operator?: { text: 
   if ((fields.source || fields.supersedes_id || fields.task_id || fields.goal_id || fields.repo_id) && !exact(agent)) throw new BusError("INVALID_INPUT", "Sourced or linked decisions require the recorder's exact project/area/team scope");
   if (fields.repo_id && !fields.goal_id) throw new BusError("INVALID_INPUT", "repo_id requires a linked goal_id");
   return getDb().transaction(() => {
-    if (operator) ensureLocalQuestionOperator();
+    if (operator) ensureLocalOperator();
     if (fields.task_id && !exact(getTask(fields.task_id))) throw new BusError("INVALID_INPUT", "Decision task must be in the exact scope");
     if (fields.goal_id && (!project || !goalExists({ project, team: team ?? undefined, repo_id: fields.repo_id, goal_id: fields.goal_id }))) throw new BusError("INVALID_INPUT", "Decision goal must exist in the exact project/team/repository scope");
     let overriddenRecorder: string | undefined;
@@ -5208,7 +5482,7 @@ function questionView(row: OwnerQuestionRow, preview = 240) {
   const source = JSON.parse(source_json) as DecisionSource;
   return { ...rest, blocking_task_ids: blockingTasks(row.id), source: { ...source, text: source.text?.slice(0, preview) ?? null, text_chars: source.text?.length ?? 0, text_truncated: (source.text?.length ?? 0) > preview } };
 }
-function ensureLocalQuestionOperator(): void {
+function ensureLocalOperator(): void {
   // A tombstoned FK principal, not a registered agent or an authenticated user.
   getDb().prepare("INSERT OR IGNORE INTO agents(name,registered_at,last_seen,paused,removed_at,role) VALUES(?,?,?,1,?,'local_operator')")
     .run(LOCAL_GOAL_OPERATOR, now(), now(), now());
@@ -5234,7 +5508,7 @@ export function openQuestion(raw: OpenQuestionOptions) {
 function openQuestionInternal(opts: OpenQuestionOptions, operator: boolean) {
   return getDb().transaction(() => {
     const scope_key = questionScopeKey(opts);
-    if (operator) ensureLocalQuestionOperator(); else questionActor(opts);
+    if (operator) ensureLocalOperator(); else questionActor(opts);
     if (opts.repo_id && !opts.goal_id) throw new BusError("INVALID_INPUT", "Question repo_id requires a linked goal_id");
     if (opts.task_id && !sameQuestionScope(getTask(opts.task_id), opts)) throw new BusError("INVALID_INPUT", "Question task must exist in the exact scope");
     if (opts.goal_id && !goalExists({ project: opts.project, team: opts.team, repo_id: opts.repo_id, goal_id: opts.goal_id })) throw new BusError("INVALID_INPUT", "Question goal must exist in the exact project/team/repository scope");
@@ -5326,7 +5600,7 @@ export function updateQuestion(raw: UpdateQuestionOptions) {
 }
 function updateQuestionInternal(opts: UpdateQuestionOptions, operator: boolean, takeover = false) {
   return getDb().transaction(() => {
-    if (operator) ensureLocalQuestionOperator(); else questionActor(opts);
+    if (operator) ensureLocalOperator(); else questionActor(opts);
     const row = questionRow(opts);
     if (row.version !== opts.expected_version) throw new BusError("QUESTION_CONFLICT", "Question revision changed; read it and reconcile before retrying");
     const follows = !!getDb().prepare("SELECT 1 FROM owner_question_followers WHERE question_id=? AND agent=?").get(row.id, opts.by_agent);
@@ -5674,6 +5948,7 @@ export interface SessionBriefOptions {
 }
 
 export interface SessionBrief {
+  coordination?: ReturnType<typeof readCoordination>;
   project: string | null;
   area: string | null;
   team: string | null;
@@ -5743,6 +6018,8 @@ export function sessionBrief(opts: SessionBriefOptions = {}): SessionBrief {
     team: opts.team ?? null,
     agent: opts.agent ?? null,
     active_agents: activeAgents.slice(0, limit),
+    ...(opts.project && [opts.project, opts.area, opts.team].every(v => v == null || /^[a-zA-Z0-9_.-]{1,64}$/.test(v))
+      ? {coordination:readCoordination(scope)} : {}),
     backlog_tasks: backlogTasks,
     open_tasks: openTasks,
     blocked_tasks: blockedTasks,
@@ -6052,7 +6329,7 @@ export interface ScopesResult {
  * (directory/cockpit/listTasks) cannot provide: they require a scope, they do
  * not discover what scopes exist. Pure read; no scope argument by design.
  */
-export function scopes(): ScopesResult {
+export function scopes(includeArchivedProjects = false): ScopesResult {
   const agents = directory({ project: PROJECT_WILDCARD, area: AREA_WILDCARD, team: TEAM_WILDCARD });
   const tasks = listTasks({
     project: PROJECT_WILDCARD,
@@ -6114,6 +6391,17 @@ export function scopes(): ScopesResult {
   // Seed buckets for every scope that appears in message history, so a team
   // that has only chat (no current agents or active tasks) still shows up.
   for (const row of messageScopes) ensureTeam(row.project, row.team);
+  // A project with only recorded work still needs to be reachable from the UI.
+  if (includeArchivedProjects) {
+    const recorded = getDb().prepare(`
+      SELECT project, NULLIF(team, '') AS team FROM knowledge_revisions
+      UNION SELECT project, NULLIF(team, '') FROM git_observations
+      UNION SELECT project, team FROM tasks
+      UNION SELECT project, team FROM decisions
+      UNION SELECT project, team FROM memories
+    `).all() as Array<{project: string | null; team: string | null}>;
+    for (const row of recorded) ensureTeam(row.project, row.team);
+  }
   const ts = now();
 
   for (const agent of agents) {
@@ -6224,7 +6512,7 @@ function compareScopeBuckets(a: ScopeBucketOrder, b: ScopeBucketOrder): number {
   return an.localeCompare(bn);
 }
 
-export interface TimeseriesOptions {
+export interface TimeseriesOptions extends CockpitFilters {
   project?: string;
   area?: string;
   team?: string;
@@ -6249,14 +6537,15 @@ export interface TimeseriesResult {
 
 function scopedTimestamps(
   table: "messages" | "task_events" | "tasks",
-  scope: { project?: string; area?: string; team?: string },
+  scope: TimeseriesOptions,
   sinceMs: number,
 ): number[] {
   const where: string[] = ["created_at >= ?"];
   const params: unknown[] = [sinceMs];
-  if (scope.project !== undefined && scope.project !== PROJECT_WILDCARD) {
+  if (scope.unscoped) where.push("project IS NULL");
+  else if (scope.project !== undefined && scope.project !== PROJECT_WILDCARD) {
     validateProject(scope.project);
-    where.push("(project = ? OR project IS NULL)");
+    where.push(scope.exact_project ? "project = ?" : "(project = ? OR project IS NULL)");
     params.push(scope.project);
   }
   if (scope.area !== undefined && scope.area !== AREA_WILDCARD) {
@@ -6264,7 +6553,8 @@ function scopedTimestamps(
     where.push("(area = ? OR area IS NULL)");
     params.push(scope.area);
   }
-  if (scope.team !== undefined && scope.team !== TEAM_WILDCARD) {
+  if (scope.unteamed) where.push("team IS NULL");
+  else if (scope.team !== undefined && scope.team !== TEAM_WILDCARD) {
     validateTeam(scope.team);
     where.push("team = ?");
     params.push(scope.team);
@@ -6290,7 +6580,7 @@ export function timeseries(opts: TimeseriesOptions = {}): TimeseriesResult {
   const span = bucketMs * buckets;
   const start = nowMs - span;
   const prevStart = start - span;
-  const scope = { project: opts.project, area: opts.area, team: opts.team };
+  const scope = opts;
 
   const msgTimes = scopedTimestamps("messages", scope, prevStart);
   const evtTimes = scopedTimestamps("task_events", scope, prevStart);

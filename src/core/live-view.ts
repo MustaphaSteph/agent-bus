@@ -1,5 +1,5 @@
 // Lucide static 0.468.0. Keep attribution with the bundled icon paths.
-const icons = {
+export const icons = {
   "menu": "<line x1=\"4\" x2=\"20\" y1=\"12\" y2=\"12\" /><line x1=\"4\" x2=\"20\" y1=\"6\" y2=\"6\" /><line x1=\"4\" x2=\"20\" y1=\"18\" y2=\"18\" />",
   "list-checks": "<path d=\"m3 17 2 2 4-4\" /><path d=\"m3 7 2 2 4-4\" /><path d=\"M13 6h8\" /><path d=\"M13 12h8\" /><path d=\"M13 18h8\" />",
   "chevron-down": "<path d=\"m6 9 6 6 6-6\" />",
@@ -80,8 +80,10 @@ el("home").onclick=openLink;
 const approval=new URL(host.approval,location.origin);
 for(const [k,v] of Object.entries(scope))approval.searchParams.set(k,v);
 el("home").href=url();
-el("location").innerHTML='<span>'+escape(Object.values(scope).join(" / ")||"Choose a project")+'</span>'+icon("chevron-down",14);
-el("location").title="Change project, team or repository";
+const scopeLabel=scope.project?scope.project+" / "+(scope.team||"Unteamed")+" / "+(scope.repo_id||(key?"Project plan":"All repositories")):"Choose a project";
+el("location").innerHTML='<span>'+escape(scopeLabel)+'</span>'+icon("chevron-down",14);
+el("location").title=scopeLabel;
+el("location").setAttribute("aria-label","Change project, team or repository: "+scopeLabel);
 function picker(open){
   el("picker").hidden=!open;
   el("location").setAttribute("aria-expanded",String(open));
@@ -99,19 +101,33 @@ el("copy").onclick=async()=>{
 const id="bus.plan."+JSON.stringify([host.workspace,scope,key]);
 function read(k){try{return localStorage.getItem(id+k)}catch{return null}}
 function save(k,v){try{localStorage.setItem(id+k,v);return true}catch{return false}}
-let filter="All",data,expanded=null,request=0,timer,following=read(".follow")==="1",checkpoint=read(".cursor"),lastBody="",search="";
-const label=t=>({completed:"Done",open:"To do",working:"Working",claimed:"Claimed",review:"Review",revalidate:"Recheck",check_failed:"Test failed"})[t.status]||status(t.status);
-const group=t=>t.status==="completed"?"Done":["working","claimed"].includes(t.status)?"Working":["blocked","failed","check_failed","revalidate"].includes(t.status)?"Blocked":t.status==="review"?"Review":"To do";
-const styles={"Done":["green","circle-check"],"Blocked":["red","circle-alert"],"Working":["accent","circle-dot"],"Review":["amber","clock"],"To do":["dim","circle-dashed"]};
+let filter="All",data,expanded=null,request=0,timer,following=read(".follow")==="1",checkpoint=read(".cursor"),lastBody="",search="",owner="";
+const label=t=>({completed:"Done",open:"To do",working:"Working",claimed:"Claimed",review:"Review",revalidate:"Recheck",check_failed:"Test failed",blocked:"Blocked",failed:"Failed",canceled:"Canceled"})[t.status]||status(t.status);
+const group=t=>t.status==="completed"?"Done":["working","claimed"].includes(t.status)?"Working":["blocked","failed","check_failed","revalidate"].includes(t.status)?"Blocked":t.status==="review"?"Review":t.status==="canceled"?"Canceled":"To do";
+const styles={"Done":["green","circle-check"],"Blocked":["red","circle-alert"],"Working":["accent","circle-dot"],"Review":["amber","clock"],"To do":["dim","circle-dashed"],"Canceled":["dim","circle"]};
+const assignee=t=>t.claimed_by||t.pending_assignee;
+const ownerName=t=>t.claimed_by?escape(t.claimed_by):t.pending_assignee?"Pending: "+escape(t.pending_assignee):"Unassigned";
+const needsAttention=t=>t.unresolved_failure||["Blocked","Review"].includes(group(t))||t.review_state==="changes_requested"||t.status==="canceled";
+function reasons(t){
+  const lines=[];
+  if(t.status==="revalidate")lines.push(t.needs_reconciliation?"Task needs reconciliation with the plan.":"Task approval does not match this revision.");
+  if(t.state==="blocked"||t.status==="blocked")lines.push(t.blocker||"No blocker reason recorded.");
+  if(t.review_state==="changes_requested")lines.push("Changes requested"+(t.reviewed_by?" by "+t.reviewed_by:"")+".");
+  else if(t.status==="review")lines.push(t.independent_review?"Independent review required.":"Review approval required.");
+  if(t.unresolved_failure)lines.push("Unresolved test failure #"+t.unresolved_failure);
+  if(t.status==="failed")lines.push("Task failed. Check the reported result.");
+  if(t.status==="canceled")lines.push("Canceled task still linked to this plan.");
+  return lines.map(line=>'<small class="'+(group(t)==="Review"?"amber":"red")+'">'+escape(line)+'</small>').join("");
+}
 const binding=(kind,id)=>status(data.verification?.[kind]?.find(r=>r.id===id)?.binding||"unknown");
 function detail(t){
   const d=data.detail;
   if(!d||d.task.id!==t.id)return '<p>Loading evidence...</p>';
-  return '<div class="evidence"><b>Task #'+t.id+'</b> · '+time(t.updated_at)+
+  return '<div class="evidence"><b>Task #'+t.id+'</b> · Updated '+time(t.updated_at)+
+    '<p>Reported state: '+status(t.state)+(t.phase?" · Phase: "+status(t.phase):"")+' · Owner: '+ownerName(t)+'</p>'+
     '<p>'+escape(d.task.description||d.task.expected_output||"No description")+'</p>'+
     (d.task.result?'<p>'+escape(d.task.result)+'</p>':'')+
-    (t.blocker?'<p class="red">Blocked: '+escape(t.blocker)+'</p>':'')+
-    '<p>Review: '+status(t.review_state)+' '+escape(t.reviewed_by)+' · '+(t.covered?"Covered by approval":"No matching approval shown")+'</p>'+
+    '<p>Review: '+status(t.review_state)+(t.reviewed_by?" by "+escape(t.reviewed_by):"")+(t.review_required?(t.independent_review?" · Independent review required":" · Review required"):"")+' · '+(t.covered?"Covered by approval":"No matching approval shown")+'</p>'+
     (d.task.changed_files?'<p>Changed files: '+escape(d.task.changed_files)+'</p>':'')+
     (d.task.thread_id?'<p>Thread: '+escape(d.task.thread_id)+'</p>':'')+
     '<p>Latest related revision: '+escape(data.verification?.snapshot?.revision||"Unknown")+'</p><b>Test reports</b>'+
@@ -120,26 +136,35 @@ function detail(t){
     d.activity.map(e=>'<p>'+escape(e.by_agent)+' · '+time(e.created_at)+'<br>'+escape(e.message)+'</p>').join("")+'</div>';
 }
 function task(t){
-  const [tone,glyph]=styles[group(t)],owner=t.claimed_by||t.pending_assignee;
+  const [tone,glyph]=styles[group(t)];
   return '<details class="task" data-id="'+t.id+'" '+(expanded===t.id?"open":"")+'><summary data-focus="t'+t.id+'"><span class="'+tone+'">'+icon(glyph,18)+'</span>'+
-    '<strong>'+escape(t.title)+(t.unresolved_failure?'<small class="red">Unresolved test failure #'+t.unresolved_failure+'</small>':'')+'</strong>'+
-    '<span class="owner">'+(owner?icon("user-round",13)+escape(owner):'Unassigned')+'</span>'+
+    '<strong><span class="ref">#'+t.id+'</span> '+escape(t.title)+reasons(t)+
+      (t.last_test?'<small>Latest test: '+status(t.last_test)+'</small>':'')+'</strong>'+
+    '<span class="owner">'+icon("user-round",13)+'<span>'+ownerName(t)+'</span></span>'+
     '<span class="state '+tone+'">'+label(t)+'</span>'+icon("chevron-right",14)+'</summary>'+
     (expanded===t.id?detail(t):'')+'</details>';
 }
 const tasksFor=phase=>phase.tasks.map(n=>data.tasks.find(t=>t.id===n)).filter(Boolean);
+const doneCount=phase=>tasksFor(phase).filter(t=>group(t)==="Done").length;
+function matches(t){
+  if(owner&&owner!==(assignee(t)?"agent:"+assignee(t):"none"))return false;
+  if(filter==="Attention"?!needsAttention(t):filter!=="All"&&group(t)!==filter)return false;
+  return [t.title,t.claimed_by,t.pending_assignee,t.blocker,"#"+t.id].join(" ").toLowerCase().includes(search.trim().toLowerCase());
+}
 function rows(p){
   let html="";
   for(const [i,phase] of (p?.phases||[{title:"Active tasks",tasks:data.tasks.map(t=>t.id)}]).entries()){
     const all=tasksFor(phase);
-    const shown=all.filter(t=>(filter==="All"||group(t)===filter)&&[t.title,t.claimed_by,t.pending_assignee,"#"+t.id].join(" ").toLowerCase().includes(search.trim().toLowerCase()));
-    if(!shown.length)continue;
-    const done=all.filter(t=>group(t)==="Done").length;
+    const shown=all.filter(matches);
+    const missing=phase.tasks.filter(n=>p?.missing.includes(n)&&!owner&&["All","Attention"].includes(filter)&&("#"+n).includes(search.trim()));
+    if(!shown.length&&!missing.length)continue;
+    const done=doneCount(phase);
     html+='<details class="phase" data-fold="'+i+'" open><summary data-focus="phase'+i+'">'+icon("chevron-down",15)+
       '<span class="index">'+String(i+1).padStart(2,"0")+'</span><strong>'+escape(phase.title)+'</strong>'+
-      '<span class="fraction">'+done+' / '+phase.tasks.length+'</span></summary>'+shown.map(task).join("")+'</details>';
+      '<span class="fraction">'+done+' / '+phase.tasks.length+'</span></summary>'+shown.map(task).join("")+
+      (missing.length?'<p class="red">Unavailable tasks: '+missing.map(n=>"#"+n).join(", ")+'</p>':'')+'</details>';
   }
-  return html||'<p class="empty">'+(search||filter!=="All"?"No matching tasks.":"No active tasks.")+'</p>';
+  return html||'<p class="empty">'+(search||owner||filter!=="All"?'No matching tasks. <button id="reset">Clear filters</button>':p?"No linked tasks.":"No active tasks.")+'</p>';
 }
 function event(e){
   const kind={task:"Task created",task_change:"Task updated",knowledge:"Knowledge updated",decision:"Decision recorded",test:"Test reported",git:"Git update",approval:"Plan approved",activity:"Task activity",memory:"Memory saved",question:"Question opened",answer:"Question updated",delivery:"Delivery reported"};
@@ -151,47 +176,89 @@ function event(e){
     '<div><strong>'+title+state+'</strong>'+(e.title?'<p>'+escape(e.title)+'</p>':'')+'<time title="'+ref+'">'+time(e.at)+'</time></div></li>';
 }
 function rail(){
-  const questions=data.questions.map(q=>'<p>#'+q.id+' '+escape(q.question)+'</p>').join("");
+  const questions=data.questions.map(q=>'<p>#'+q.id+' '+escape(q.question)+
+    (q.task_id?(data.tasks.some(t=>t.id===q.task_id)?'<button class="jump" data-task="'+q.task_id+'">Task #'+q.task_id+icon("chevron-right",14)+'</button>':'<small>Task #'+q.task_id+' · Outside this list</small>'):"")+'</p>').join("");
   const decisions=data.decisions.map(d=>'<p>'+escape(d.decision)+'<small>#'+d.id+' · '+escape(d.by_agent)+' · '+status(d.provenance)+'</small></p>').join("");
   const phases=data.plan?.phases||[];
   const index=phases.length<2?"":'<div class="outline"><h2>'+icon("list-checks")+'Phases</h2>'+phases.map((phase,i)=>{
-    const tasks=tasksFor(phase),done=tasks.filter(t=>group(t)==="Done").length;
+    const tasks=tasksFor(phase),done=doneCount(phase);
     const tone=done===phase.tasks.length?"green":tasks.some(t=>group(t)==="Working")?"accent":"dim";
     return '<button data-phase="'+i+'"><span class="'+tone+'">'+icon(tone==="green"?"circle-check":tone==="accent"?"circle-dot":"circle",15)+'</span><span>'+escape(phase.title)+'</span><span class="fraction">'+done+'/'+phase.tasks.length+'</span></button>';
   }).join("")+'</div>';
-  return '<aside>'+index+(questions?'<h2>'+icon("messages-square")+'Open decisions</h2>'+questions:'')+
+  return '<aside>'+index+(questions?'<h2 id="questions" tabindex="-1">'+icon("messages-square")+'Owner questions in scope</h2>'+questions:'')+
     (decisions?'<h2>'+icon("book-open")+'Recent decisions</h2>'+decisions:'')+
     '<div class="activity"><h2>'+icon("history")+(checkpoint===null?"Recent changes":"Since last check")+'</h2>'+
     (data.events.length?'<button id="seen" data-focus="seen">'+icon("check",14)+(data.has_more?"Mark page seen and load more":"Mark seen")+'</button>':'')+'</div>'+
     (data.events.length?'<ol>'+data.events.map(event).join("")+'</ol>':'<p>No new events.</p>')+'</aside>';
 }
-function render(){
+function overview(p){
+  // The pulse has ordered phases, not an explicit milestone or a viewer identity.
+  const i=p?.phases?.findIndex(phase=>doneCount(phase)<phase.tasks.length)??-1;
+  const phase=p?.phases?.[i];
+  const count=data.tasks.filter(needsAttention).length+(p?.missing.length||0);
+  const active=(phase?tasksFor(phase):data.tasks).find(t=>group(t)==="Working");
+  let heading="";
+  if(phase&&p.status!=="archived"){
+    heading='<b>Current milestone · First unfinished phase</b><button class="milestone" data-jump="'+i+'" data-focus="milestone">'+
+      escape(phase.title)+'<span class="fraction">'+doneCount(phase)+' / '+phase.tasks.length+'</span>'+icon("chevron-right")+'</button>';
+  }else if(!p&&active){
+    heading='<b>In progress</b><strong>'+escape(active.title)+'</strong>';
+  }else heading='<b>'+(p?.status==="archived"?"Archived plan":p?.total&&p.done===p.total?"All linked tasks complete":"Next action")+'</b>';
+  const questions=data.questions.length;
+  let actions="";
+  if(count||filter==="Attention"){
+    actions+='<button data-filter="Attention" data-focus="attention" aria-pressed="'+(filter==="Attention")+'">'+
+      icon("circle-alert",15)+'Needs attention · '+count+'</button>';
+  }else if(phase&&active&&p.status!=="archived"){
+    actions+='<button data-task="'+active.id+'" data-focus="active">'+icon("circle-dot",15)+
+      '<span>'+label(active)+' · #'+active.id+' · '+ownerName(active)+'</span>'+icon("chevron-right",14)+'</button>';
+  }
+  if(questions)actions+='<button id="to-questions" data-focus="to-questions">'+icon("messages-square",15)+'Owner questions in scope · '+questions+'</button>';
+  return '<section class="focus">'+icon(phase?"circle-dot":"list-checks",20)+'<div>'+heading+'<p>'+escape(data.next)+'</p>'+
+    (actions?'<div class="actions">'+actions+'</div>':'')+'</div></section>';
+}
+function planSwitch(){
+  const others=data.plans.filter(x=>x.key!==key|| (x.repo_id||"")!==(scope.repo_id||""));
+  if(!others.length)return "";
+  return '<select id="switch" aria-label="Switch plan" data-focus="switch"><option value="">Switch plan</option>'+
+    others.map(x=>'<option value="'+escape(x.view_path)+'">'+escape(x.title+" · "+x.key+(x.repo_id?" / "+x.repo_id:""))+'</option>').join("")+'</select>';
+}
+function ownerFilter(){
+  const names=[...new Set(data.tasks.map(assignee).filter(Boolean))].sort();
+  if(owner.startsWith("agent:")&&!names.includes(owner.slice(6)))names.push(owner.slice(6));
+  const option=(value,name)=>'<option value="'+escape(value)+'"'+(value===owner?" selected":"")+'>'+escape(name)+'</option>';
+  return '<select id="owner" aria-label="Filter by owner or pending assignee" data-focus="owner">'+option("","All owners")+option("none","Unassigned")+
+    names.map(name=>option("agent:"+name,name)).join("")+'</select>';
+}
+function render(reveal=false){
   const p=data.plan,body=el("body");
   const previous=new Map([...body.querySelectorAll("[data-fold]")].map(x=>[x.dataset.fold,x.open]));
   const focus=root.activeElement?.dataset.focus,cursor=el("search")?.selectionStart;
-  const pct=p?Math.round(p.done/Math.max(p.total,1)*100):0;
+  const pct=p?.total?Math.round(p.done/p.total*100):0;
   let html='<article><div class="title"><h1>'+escape(key?p?.title||"Plan unavailable":"Project catch-up")+'</h1>'+
     (p?'<button id="follow" data-focus="follow" aria-pressed="'+following+'">'+icon(following?"bell-ring":"bell",15)+(following?"Following":"Follow plan")+'</button>':'')+'</div>';
   if(!key)html+='<h2>'+icon("clipboard-list")+'Live plans</h2>'+(data.plans.map(x=>'<a class="plan" href="'+escape(x.view_path)+'">'+icon("file-text",18)+'<strong>'+escape(x.title)+(x.repo_id?'<small>'+escape(x.repo_id)+'</small>':'')+'</strong><small>v'+x.version+' · '+time(x.created_at)+'</small>'+icon("chevron-right")+'</a>').join("")||'<p>No live plans in this scope.</p>');
   if(p){
-    html+='<p class="summary">'+escape(p.summary)+'</p><div class="meta"><span>'+icon("user-round",14)+escape(p.by_agent)+'</span><span>v'+p.version+'</span>'+
-      '<a class="'+(p.approved?"green":"amber")+'" href="'+escape(approval.href)+'">'+icon(p.approved?"shield-check":"clock",14)+(p.status==="archived"?"Archived":p.approved?"Revision approved":"Not approved")+icon("arrow-up-right",13)+'</a></div>'+
+    html+='<p class="summary">'+escape(p.summary)+'</p><div class="meta"><span>'+icon("user-round",14)+'By '+escape(p.by_agent)+'</span><span>v'+p.version+' · '+time(p.created_at)+'</span>'+
+      '<a class="'+(p.approved&&p.status!=="archived"?"green":"amber")+'" href="'+escape(approval.href)+'">'+icon(p.approved&&p.status!=="archived"?"shield-check":"clock",14)+(p.status==="archived"?"Archived":p.approved?"Revision approved":"Not approved")+icon("arrow-up-right",13)+'</a>'+planSwitch()+'</div>'+
       '<div class="completion"><strong>'+p.done+' of '+p.total+' tasks complete</strong><b>'+pct+'%</b></div>'+
       '<progress aria-label="Completed tasks" value="'+p.done+'" max="'+Math.max(1,p.total)+'"></progress>';
-    if(p.missing.length)html+='<p class="red">Unavailable tasks: '+p.missing.join(", ")+'</p>';
   }
   if(!key||p){
-    const active=data.tasks.find(t=>group(t)==="Working");
-    html+='<section class="focus">'+icon(active?"circle-dot":"list-checks",20)+'<div><b>'+(active?"In progress":"Next action")+'</b>'+
-      (active?'<strong>'+escape(active.title)+'</strong>':'')+'<p>'+escape(data.next)+'</p></div></section>';
-    html+='<div class="toolbar"><h2>'+icon("list-checks",18)+'Tasks</h2><label class="search">'+icon("search",15)+'<input id="search" data-focus="search" type="search" aria-label="Search tasks" placeholder="Search tasks" value="'+escape(search)+'"></label>'+
+    html+=overview(p);
+    html+='<div class="toolbar"><h2>'+icon("list-checks",18)+'Tasks</h2>'+ownerFilter()+'<label class="search">'+icon("search",15)+'<input id="search" data-focus="search" type="search" aria-label="Search tasks" placeholder="Search" value="'+escape(search)+'"></label>'+
       action("fold","Collapse all phases","chevrons-down-up")+'</div>';
-    html+='<nav aria-label="Filter tasks">'+["All","Working","To do","Review","Blocked","Done"].map(f=>'<button data-focus="'+f+'" data-filter="'+f+'" aria-label="'+f+'" aria-pressed="'+(filter===f)+'">'+f+'<span>'+data.tasks.filter(t=>f==="All"||group(t)===f).length+'</span></button>').join("")+'</nav>';
+    const groups=["All","Working","To do","Review","Blocked","Done"];
+    if(filter==="Canceled"||data.tasks.some(t=>group(t)==="Canceled"))groups.push("Canceled");
+    html+='<nav aria-label="Filter tasks">'+groups.map(f=>{
+      const count=f==="All"?p?.total??data.tasks.length:data.tasks.filter(t=>group(t)===f).length;
+      return '<button data-focus="'+f+'" data-filter="'+f+'" aria-label="'+f+'" aria-pressed="'+(filter===f)+'">'+f+'<span>'+count+'</span></button>';
+    }).join("")+'</nav>';
     html+='<div id="rows">'+rows(p)+'</div>';
   }else html+='<p>Check the project, team and repository in the plan link.</p>';
   html+='<footer><a href="'+escape(approval.href)+'">'+icon("shield-check")+'Approved plans'+icon("arrow-up-right",14)+'</a><span>Reports are not proof of deployment.</span></footer></article>';
   body.innerHTML=html+(!key||p?rail():"");
-  for(const x of body.querySelectorAll("[data-fold]"))if(previous.has(x.dataset.fold))x.open=previous.get(x.dataset.fold);
+  if(!reveal)for(const x of body.querySelectorAll("[data-fold]"))if(previous.has(x.dataset.fold))x.open=previous.get(x.dataset.fold);
   if(focus)[...body.querySelectorAll("[data-focus]")].find(b=>b.dataset.focus===focus)?.focus({preventScroll:true});
   if(focus==="search")el("search")?.setSelectionRange(cursor,cursor);
   foldLabel();
@@ -204,6 +271,10 @@ function foldLabel(){
   button.innerHTML=icon(open?"chevrons-down-up":"chevrons-up-down");
 }
 el("body").addEventListener("toggle",foldLabel,true);
+el("body").onchange=e=>{
+  if(e.target.id==="switch"&&e.target.value)navigate(e.target.value);
+  if(e.target.id==="owner"){owner=e.target.value;render(true)}
+};
 el("body").oninput=e=>{
   if(e.target.id!=="search")return;
   search=e.target.value;
@@ -212,15 +283,28 @@ el("body").oninput=e=>{
 el("body").onclick=e=>{
   if(e.target.closest("a"))return openLink(e);
   const b=e.target.closest("button");
-  if(b?.dataset.phase!==undefined){
-    const target=b.dataset.phase;
-    filter="All";search="";render();
+  if(b?.id==="to-questions"){
+    el("questions").focus({preventScroll:true});el("questions").scrollIntoView({block:"start"});return;
+  }
+  if(b?.dataset.task){
+    expanded=Number(b.dataset.task);
+    filter="All";search=owner="";render();
+    const row=root.querySelector('.task[open]');
+    row.closest(".phase").open=true;row.querySelector("summary").focus({preventScroll:true});
+    row.scrollIntoView({block:"start"});refresh();return;
+  }
+  const target=b?.dataset.phase??b?.dataset.jump;
+  if(target!==undefined){
+    filter="All";search=owner="";render();
     const phase=root.querySelector('[data-fold="'+target+'"]');
     if(phase){phase.open=true;phase.querySelector("summary").focus({preventScroll:true});phase.scrollIntoView({block:"start"})}
     return;
   }
+  if(b?.id==="reset"){filter="All";search=owner="";render(true);el("search").focus();return}
   if(b?.dataset.filter){
-    filter=b.dataset.filter;render();
+    filter=b.dataset.filter==="Attention"&&filter==="Attention"?"All":b.dataset.filter;
+    if(filter==="Attention")search=owner="";
+    render(true);
     root.querySelector('[aria-pressed="true"][data-filter]').scrollIntoView({block:"nearest",inline:"nearest"});
   }
   if(b?.id==="fold"){
@@ -255,7 +339,9 @@ async function refresh(){
     if(!r.ok)throw Error("Unavailable");
     const response=await r.json();
     if(ticket!==request)return;
-    data=response.result;const body=JSON.stringify(data);
+    data=response.result;
+    if(expanded&&!data.tasks.some(t=>t.id===expanded))expanded=null;
+    const body=JSON.stringify(data);
     if(lastBody!==body){render();lastBody=body}
     el("fresh").textContent="Checked "+new Date().toLocaleTimeString();el("notice").textContent=""
   }catch{
@@ -279,7 +365,9 @@ export const liveCss = `
 :host([hidden]),[hidden]{display:none!important}
 *{box-sizing:border-box;letter-spacing:0}
 svg{flex:none;vertical-align:middle}
-a,button,input,summary{font:inherit;color:inherit}
+a,button,input,summary,select{font:inherit;color:inherit}
+select{min-width:0;max-width:100%;height:35px;border:1px solid var(--line);border-radius:6px;padding:0 7px;cursor:pointer;background:var(--fill);font-size:13px;text-overflow:ellipsis}
+#switch{width:122px;margin-left:auto}#owner{width:145px;margin-left:auto}
 button,summary,a{cursor:pointer;text-decoration:none;-webkit-tap-highlight-color:transparent}
 button,input{background:none;border:0;min-width:0}
 button,a,.meta span,.owner,h2,.search{display:inline-flex;align-items:center;gap:7px}
@@ -328,14 +416,22 @@ progress{display:block;border:0;background:var(--raised);height:7px;width:100%;b
 progress::-webkit-progress-bar{background:var(--raised)}progress::-webkit-progress-value{background:var(--ink);border-radius:6px}
 progress::-moz-progress-bar{background:var(--ink)}
 .focus{margin:22px 0 26px;padding:15px 17px;background:var(--tint);border-left:3px solid var(--ink);border-radius:0 7px 7px 0;align-items:flex-start;gap:11px}
-.focus svg,.focus b{color:var(--ink)}.focus b{font-size:12px}.focus strong{display:block;font-size:16px;margin-top:3px}
+.focus>div{flex:1;min-width:0}
+.focus>svg,.focus b,.jump,#reset{color:var(--ink)}.focus b{font-size:12px}.focus strong{display:block;font-size:16px;margin-top:3px}
+.milestone{display:flex;width:100%;padding:3px 0;gap:10px;text-align:left;font-size:16px;color:var(--text);font-weight:670}
+.milestone:hover{color:var(--ink);background:none}
+.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.actions button{background:var(--fill);border:1px solid var(--line);color:var(--text);text-align:left}
+.actions button:hover,.actions [aria-pressed=true]{border-color:var(--ink);color:var(--ink)}
+.actions [aria-pressed=true]{background:var(--tint)}
+.jump{display:flex;padding:0}
 .focus p{font-size:13px;margin:3px 0 0;color:var(--text-2,var(--text))}
 h2{font-size:15px;font-weight:680}h2 svg,.search svg{color:var(--muted)}
 article>h2{margin:26px 0 4px}
 .plan{width:100%;gap:11px;padding:15px 5px;border-bottom:1px solid var(--line)}
 .plan strong{flex:1}.plan svg{color:var(--ink)}.plan small{font-weight:400}
 .toolbar{gap:7px}
-.search{margin-left:auto;padding:0 9px;min-width:0;width:190px}
+.search{padding:0 9px;min-width:0;width:190px}
 .search input{width:100%;height:33px;outline:0;font-size:13px}
 input::placeholder{color:var(--muted)}
 nav{margin-top:9px;gap:17px;border-bottom:1px solid var(--line);overflow-x:auto;scrollbar-width:thin}
@@ -353,7 +449,9 @@ summary>svg{color:var(--muted);transition:rotate .15s}
 .task summary{padding:13px 6px;min-height:52px}
 .task strong{flex:1;font-weight:530;min-width:0}
 .task[open] summary{background:var(--hovered)}
-.owner,.state{font-size:12px}.owner{width:19%;gap:4px}.state{min-width:68px;text-align:right;font-weight:600}
+.owner,.state{font-size:12px}.owner{width:20%;gap:4px}.state{min-width:68px;text-align:right;font-weight:600}
+.ref{font:500 12px var(--mono,ui-monospace,monospace);color:var(--muted)}
+.task strong small{margin-top:3px;font-weight:450}
 .evidence{font-size:13px;padding:14px 18px 16px 35px;background:var(--fill);color:var(--muted)}
 .evidence b{color:var(--text)}.evidence p{margin:6px 0 14px}
 small{display:block;font-size:12px}.empty{padding:26px 0;text-align:center}
@@ -374,24 +472,35 @@ footer{font-size:12px;padding:22px 0;flex-wrap:wrap}footer a{color:var(--ink);fo
   article,aside{padding:24px}
 }
 @container(max-width:640px){
-  #fresh,.owner svg{display:none}header{gap:6px;height:50px;padding:0 11px}
+  .divider,.owner svg{display:none}header{flex-wrap:wrap;gap:0 6px;height:auto;padding:3px 11px 4px}
+  #location{order:1;width:100%;justify-content:space-between;min-height:34px;padding:0 2px}
+  #fresh{font-size:11px;margin:0}
   button{min-height:40px}
-  #location{min-width:0}
   #location span{min-width:0}
   .tools{gap:0}.tools button{padding:0 7px}#home{font-size:13px}#home svg{display:none}
   article,aside,#picker{padding:18px 16px}h1{font-size:22px}.title{gap:10px}
   .summary{font-size:13px}#follow{padding:0 9px;font-size:12px}
   .completion{margin-top:20px}.focus{margin:18px 0;padding:13px;gap:8px}
-  .focus strong{font-size:15px}.focus p{font-size:12px}
+  .focus strong,.milestone{font-size:15px}.focus p{font-size:13px}
+  .actions button{font-size:12px}
+  .toolbar{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) 36px}
+  .toolbar h2{grid-column:1/-1}
+  select,#owner,.search{width:100%;height:40px}
+  #switch{margin:0}
   nav{display:grid;grid-template-columns:repeat(3,1fr);gap:0;border-bottom:0}
   nav button{justify-content:center;font-size:12px;border-bottom-color:var(--line);min-height:40px}
   nav [aria-pressed=true]{background:var(--tint)}
-  .search{width:156px}.search input,#picker input{font-size:16px}
-  .task summary{display:grid;grid-template-columns:18px minmax(0,1fr) auto 12px;gap:4px 9px;padding:11px 0}
+  .search input,#picker input{font-size:16px}
+  .task summary{display:grid;grid-template-columns:18px minmax(0,1fr) auto 14px;gap:4px 9px;padding:11px 0;align-items:start}
   .owner{grid-row:2;grid-column:2/4;width:auto}.state{min-width:auto}
+  .task summary>svg{margin-top:3px}
   .task strong{font-size:13px}.phase>summary{padding:14px 0;gap:8px}
   .plan{display:grid;grid-template-columns:18px minmax(0,1fr) 18px}.plan>small{grid-column:2;grid-row:2}
   .evidence{padding:12px}.meta{gap:9px}
+}
+@container(max-width:360px){
+  .tools{display:contents}#fresh{order:2;width:100%;padding:0 2px}#refresh{margin-left:auto}
+  .title{flex-wrap:wrap}.search{padding:0 6px}.search svg{display:none}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 `;
