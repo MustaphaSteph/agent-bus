@@ -50,6 +50,10 @@ connects clients to a hosted Agent Bus Cloud workspace instead, and the
 see docs/cloud.md. Local and Cloud are separate stores. Native listener bridges
 `claude-channel` and `codex-listen` require exclusive inbox ownership, handle
 and reply before ack, and need a running supported host. See docs/native-wake.md.
+Claude Code: if calls repeatedly require approval, report the exact tool once.
+The user can preview agent-bus claude-permissions --target plugin --allow listen
+(local/cloud for direct connections), or opt in during setup. Never self-grant
+access. Hosted sessions have separate settings. See docs/setup.md.
 The Local cockpit opens on a project overview. Select the project and team in
 the header. In exact-team views, No team means unteamed records only.
 The source cockpit also offers Agents / Check receiving path as a Local operator

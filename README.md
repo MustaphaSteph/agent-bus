@@ -69,6 +69,12 @@ You can also use the [source-build instructions](docs/setup.md#test-from-source)
 This installs **skills + MCP**, not marketplace plugins or listener hooks.
 [Setup options and troubleshooting](docs/setup.md).
 
+**Claude Code keeps asking for approvals?** In the source build, choose
+listener access or all tools for one trusted server during setup. For existing
+connections, preview `agent-bus claude-permissions --target plugin --allow listen`
+(use `local` or `cloud` for direct setup). See
+[permissions and hosted sessions](docs/setup.md#claude-code-permissions).
+
 **Prefer the marketplace plugins?** Keep the existing two-step installation:
 
 **1. Install the CLI:**

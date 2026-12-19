@@ -57,6 +57,47 @@ try {
   assert.equal((cloudToml.mcp_servers as any)["agent-bus-cloud"].http_headers.Authorization, "Bearer private-test-token");
   assert((cloudToml.mcp_servers as any)["agent-bus"], "cloud removed local entry");
   assert.equal(planSetup(cloud, home, env).changes.length, 0);
+  const settings = join(home, ".claude/settings.json");
+  assert(!existsSync(settings), "setup must not grant permissions by default");
+  const old = { model: "keep", permissions: { ask: ["mcp__agent-bus-cloud__send"], deny: ["Bash"], allow: ["Read"] } };
+  writeFileSync(settings, JSON.stringify(old));
+  const trusted: SetupOptions = { ...cloud, claudePermissions: "listen" };
+  const trustPlan = planSetup(trusted, home, env);
+  assert.deepEqual(trustPlan.changes.map(c => c.path), [settings]);
+  const [backup] = applySetup(trustPlan);
+  assert.equal(readFileSync(backup!, "utf8"), JSON.stringify(old));
+  const rawSettings = readFileSync(settings, "utf8");
+  assert(!rawSettings.includes(cloud.token!));
+  const { permissions: { allow } } = JSON.parse(rawSettings);
+  assert.deepEqual(JSON.parse(rawSettings), { ...old, permissions: { ...old.permissions, allow } });
+  assert(allow.includes("Read"));
+  assert(allow.slice(1).every((rule: string) => /^mcp__agent-bus-cloud__[a-z_]+$/.test(rule)));
+  for (const tool of ["cloud_workspace", "register", "ack_and_wait", "ack", "reply_thread"]) {
+    assert(allow.includes("mcp__agent-bus-cloud__" + tool));
+  }
+  assert(!allow.includes("mcp__agent-bus-cloud__cancel_task"));
+  assert.equal(planSetup(trusted, home, env).changes.length, 0);
+  const customPlan = planSetup({ ...trusted, clients: ["claude-code"], name: "agent-bus-dev", claudePermissions: "all" }, home, env);
+  assert.deepEqual(JSON.parse(customPlan.changes.find(c => c.path === settings)!.after).permissions.allow, [...allow, "mcp__agent-bus-dev__*"]);
+  for (const name of ["evil__prefix", "bad_", "*"]) assert.throws(() => planSetup({ ...trusted, name }, home, env));
+  assert.throws(() => planSetup({ ...trusted, clients: ["cursor"] }, home, env), /requires claude-code/);
+  const permit = (...args: string[]) => spawnSync(process.execPath, ["dist/cli/index.js", "claude-permissions", ...args], { env, encoding: "utf8", timeout: 10000 });
+  const plugin = ["--target", "plugin", "--allow", "all"];
+  const pluginRule = "mcp__plugin_agent-bus_agent-bus__*";
+  assert.deepEqual(JSON.parse(permit(...plugin).stdout), { permissions: { allow: [pluginRule] } });
+  assert.equal(readFileSync(settings, "utf8"), rawSettings);
+  assert.notEqual(permit("--target", "*", "--allow", "all", "--apply").status, 0);
+  assert.notEqual(permit("--target", "local", "--allow", "bad", "--apply").status, 0);
+  assert.equal(permit(...plugin, "--apply").status, 0);
+  assert.equal(permit(...plugin, "--apply").status, 0);
+  assert.deepEqual(JSON.parse(readFileSync(settings, "utf8")).permissions.allow, [...allow, pluginRule]);
+  for (const invalid of ["{", '{"permissions":{"allow":null}}', '{"permissions":[]}', '{"permissions":{"allow":[1]}}']) {
+    writeFileSync(settings, invalid);
+    assert.throws(() => planSetup(trusted, home, env), /Claude/);
+    assert.equal(readFileSync(settings, "utf8"), invalid);
+  }
+  writeFileSync(settings, rawSettings);
+  console.log("PASS: Claude permission preview, explicit opt-in, exact server scope, user policy preservation and retries.");
   const race = planSetup({ ...cloud, token: "rotated", replace: true }, home, env);
   writeFileSync(race.changes[0]!.path, "# concurrent edit\n");
   assert.throws(() => applySetup(race), /changed during setup/);

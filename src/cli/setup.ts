@@ -24,6 +24,7 @@ export interface SetupOptions {
   name?: string;
   replace?: boolean;
   localServer?: string;
+  claudePermissions?: "listen" | "all";
 }
 export interface Change { path: string; before: string | null; after: string; mode: number }
 export interface SetupPlan { options: SetupOptions; entry: Entry; changes: Change[]; configs: string[] }
@@ -102,10 +103,56 @@ export function mergeConfig(raw: string | null, entry: Entry, name: string, toml
   return stringifyToml({ ...parsed, [rootKey]: { ...(object(servers) ? servers : {}), [name]: entry } });
 }
 
+const claudeServers = {
+  local: "agent-bus",
+  cloud: "agent-bus-cloud",
+  plugin: "plugin_agent-bus_agent-bus",
+};
+
+function claudeRules(server: string, access: string, cloud: boolean): string[] {
+  // A rule is bound to a server name, not a URL or workspace. Never accept
+  // globs or a second MCP separator in a user-supplied server segment.
+  if (!/^[a-zA-Z0-9_-]{1,64}$/.test(server) || server.includes("__") || server.endsWith("_")) {
+    throw new Error("Choose an unambiguous Claude MCP server name without __ or a trailing underscore.");
+  }
+  if (access !== "listen" && access !== "all") throw new Error("Choose Claude permissions: listen or all.");
+  const tools = access === "all" ? ["*"] : [
+    ...(cloud ? ["cloud_workspace"] : []), "register", "session_brief", "directory",
+    "project_board", "team_board", "ack_and_wait", "ack", "inbox_status", "get_message",
+    "get_task", "reply", "reply_thread", "send",
+  ];
+  return tools.map(tool => `mcp__${server}__${tool}`);
+}
+
+function claudeSettings(path: string, rules: string[]): Change | undefined {
+  const before = readExisting(path);
+  let settings: unknown;
+  try { settings = JSON.parse(before ?? "{}"); }
+  catch { throw new Error("Invalid Claude settings JSON. No changes made."); }
+  if (!object(settings) || (settings.permissions !== undefined && !object(settings.permissions))) {
+    throw new Error("Invalid Claude settings or permissions object.");
+  }
+  const permissions = settings.permissions ?? {};
+  const allow = permissions.allow === undefined ? [] : permissions.allow;
+  if (!Array.isArray(allow) || allow.some(rule => typeof rule !== "string")) {
+    throw new Error("Claude permissions.allow must be a list of strings.");
+  }
+  const additions = rules.filter(rule => !allow.includes(rule));
+  if (!additions.length) return;
+  const raw = before ?? "{}";
+  const after = applyEdits(raw, modify(raw, ["permissions", "allow"], [...allow, ...additions], {
+    formattingOptions: { insertSpaces: true, tabSize: 2 },
+  }));
+  return { path, before, after: after.endsWith("\n") ? after : after + "\n", mode: 0o600 };
+}
+
 export function planSetup(options: SetupOptions, home = homedir(), env = process.env): SetupPlan {
   if (!["local", "cloud"].includes(options.mode)) throw new Error("Mode must be local or cloud.");
   if (!options.clients.length || options.clients.some(c => !CLIENTS.includes(c))) throw new Error(`Choose clients: ${CLIENTS.join(", ")}`);
   const name = options.name ?? (options.mode === "cloud" ? "agent-bus-cloud" : "agent-bus");
+  if (options.claudePermissions !== undefined && !options.clients.includes("claude-code")) {
+    throw new Error("--claude-permissions requires claude-code in --clients.");
+  }
   if (!/^[a-zA-Z0-9_-]{1,64}$/.test(name)) throw new Error("Server name must use 1-64 letters, digits, hyphens, or underscores.");
   if (options.mode === "local" && (options.url || options.token)) throw new Error("Cloud URL/token cannot be used in local mode.");
   if (options.mode === "cloud" && options.localServer) throw new Error("--local-server is only for local mode.");
@@ -146,6 +193,13 @@ export function planSetup(options: SetupOptions, home = homedir(), env = process
     const before = readExisting(paths.config);
     add(paths.config, mergeConfig(before, clientEntry, name, client === "codex", options.replace));
     configs.push(paths.config);
+    if (client === "claude-code" && options.claudePermissions !== undefined) {
+      const rules = claudeRules(name, options.claudePermissions, options.mode === "cloud");
+      const settings = join(paths.root, "settings.json");
+      const change = claudeSettings(settings, rules);
+      if (change) changes.push(change);
+      configs.push(settings);
+    }
     const copySkill = (dir: string, destination: string) => {
       for (const item of readdirSync(dir, { withFileTypes: true })) {
         const src = join(dir, item.name), dst = join(destination, item.name);
@@ -159,7 +213,7 @@ export function planSetup(options: SetupOptions, home = homedir(), env = process
   return { options, entry, changes, configs };
 }
 
-export function applySetup(plan: SetupPlan): string[] {
+export function applySetup(plan: Pick<SetupPlan, "changes">): string[] {
   const backups: string[] = [], written: Change[] = [];
   const transaction = randomUUID();
   // Preflight every file before the first write; recheck immediately before each replacement.
@@ -253,12 +307,34 @@ export async function verifySetup(plan: Pick<SetupPlan, "entry" | "options">, ti
 }
 
 export function registerSetupCommands(program: Command) {
+  program.command("claude-permissions")
+    .description("Print an Agent Bus Claude Code allow list. --apply adds it to user settings on this machine.")
+    .requiredOption("--target <target>", "plugin (bundled Local server), local or cloud (default setup server)")
+    .requiredOption("--allow <access>", "listen (receive and reply) or all (including writes and future tools)")
+    .option("--apply", "trust this server name across projects on this machine; leave ask and deny rules intact")
+    .action(({ target, allow, apply }) => {
+      if (!Object.hasOwn(claudeServers, target)) throw new Error("Choose --target plugin, local or cloud.");
+      const server = claudeServers[target as keyof typeof claudeServers];
+      const rules = claudeRules(server, allow, target === "cloud");
+      if (!apply) {
+        console.log(JSON.stringify({ permissions: { allow: rules } }, null, 2));
+        return;
+      }
+      const path = join(clientPaths("claude-code").root, "settings.json");
+      const change = claudeSettings(path, rules);
+      if (change) {
+        const backups = applySetup({ changes: [change] });
+        for (const backup of backups) console.log("Backup:", backup);
+      }
+      console.log(`${change ? "Added" : "Already present"}: ${allow} permissions for ${server} in ${path}. Check /permissions and /mcp in Claude Code. This does not start a listener.`);
+    });
   program.command("setup").description("Install bundled skills and connect clients to Local or Cloud MCP")
     .option("--mode <mode>", "local or cloud")
     .option("--clients <names>", `comma-separated: ${CLIENTS.join(", ")}`)
     .option("--url <url>", "Cloud workspace MCP URL")
     .option("--token-env <variable>", "environment variable containing a workspace token (never pass the token as an argument)")
     .option("--name <name>", "MCP server name (default agent-bus or agent-bus-cloud)")
+    .option("--claude-permissions <access>", "add Claude Code user allow rules for this server: listen or all (default: unchanged)")
     .option("--replace", "back up and replace differing Agent Bus entries/skill files; TOML comments may be reformatted")
     .option("--local-server <path>", "developer option: persistent built MCP server.js instead of a pinned npm package")
     .option("--dry-run", "show destination paths without writing or connecting")
@@ -289,10 +365,24 @@ export function registerSetupCommands(program: Command) {
         if (!token && flags.dryRun) token = "DRY_RUN_NOT_A_TOKEN";
         if (!token && interactive) token = await password({ message: "Workspace token (stored in private user config; never in this repository):", mask: "*" });
       }
-      const options: SetupOptions = { mode, clients, url, token, name: flags.name, replace: flags.replace, localServer: flags.localServer };
+      let claudePermissions = flags.claudePermissions;
+      if (interactive && clients.includes("claude-code") && claudePermissions === undefined) {
+        const choice = await select({ message: "Claude Code permissions across projects on this machine (additive)", choices: [
+          { name: "Keep current permissions", value: "keep" },
+          { name: "Trust listening, context reads and replies on this server", value: "listen" },
+          { name: "Trust all tools on this server, including writes and future tools", value: "all" },
+        ] });
+        if (choice !== "keep") claudePermissions = choice;
+      }
+      const options: SetupOptions = { mode, clients, url, token, name: flags.name, replace: flags.replace, localServer: flags.localServer, claudePermissions };
       const plan = planSetup(options);
       console.log(`\n${mode === "cloud" ? "Cloud" : "Local"} connection; ${plan.changes.length} file changes:`);
       for (const path of plan.configs) console.log(`  ${path}`);
+      if (claudePermissions) {
+        const rules = claudeRules(options.name ?? claudeServers[options.mode], claudePermissions, mode === "cloud");
+        console.log("Claude Code user allow rules (all projects, by server name, not workspace):", rules.join(", "));
+        console.log("Existing permissions, including ask and deny, remain. Remove these entries in /permissions to revoke.");
+      }
       console.log("Includes bundled Agent Bus skill files. Existing differing files require --replace; unrelated settings are preserved.");
       if (mode === "cloud") console.log("The token is stored as a static header in user config (0600), not encrypted. Backups also contain credentials; keep them private.");
       if (flags.replace && clients.includes("codex")) console.log("Replacing an existing TOML entry may reformat comments; the original is backed up.");

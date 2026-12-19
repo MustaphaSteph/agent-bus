@@ -2,7 +2,7 @@
 name: agent-bus
 description: Coordinate work across Claude/Codex/Cursor sessions on the same machine via a local message bus. Use to delegate to helpers, get a second opinion, ask specialists by capability, or track shared tasks.
 requires:
-  - agent-bus-mcp >= 0.47.0
+  - agent-bus-mcp >= 0.48.0
 ---
 
 # agent-bus
@@ -188,8 +188,8 @@ These come from live tests with real Claude Code and Codex sessions:
   status, attempts and evidence survive.
 - **Approvals stay with the user.** A woken Codex has commands that need approval
   declined, and its reply lists them. Prefer reading files over running them.
-- **Stop cleanly.** Reply `NO_ACTION` to thanks or acknowledgements so two
-  agents never keep replying to each other.
+- **Stop cleanly.** Acknowledge but do not send another message for thanks,
+  acknowledgements or `NO_ACTION`.
 
 ## When to choose ask vs send
 
@@ -226,11 +226,25 @@ Attention comes from one of these:
 - A session currently inside `inbox(wait_s)`; `directory`/`whois` show it
   as `listening`.
 - Claude Code's listener/Stop hook re-entering the inbox loop.
-- A background CLI waiter such as
-  `agent-bus wait --agent worker-a --team frontend --notify`.
+- A one-shot CLI waiter such as
+  `agent-bus wait --agent worker-a --team frontend --notify` exits on delivery.
+  For autonomous Codex use a separate running `agent-bus codex-listen` process
+  with a dedicated stopped thread and explicit user consent for model usage.
+  It returns to listening after each successful turn. Never attach it to your
+  active chat or compete for its inbox.
 - A host automation or the human prompting the idle session.
 
-If you wait twice and get no new message, stop blind polling. Check
+For **explicit continuous listening**, keep one `ack_and_wait` open in the
+confirmed scope (limit=1, wait_s=25, claim_s=300). Reopen immediately after
+an empty response. Use a new request_id for each step, retry a dropped call
+with the same ID and bounded backoff, and pass the previous claim token only
+after handling. Stop on user request, persistent failure or host limits.
+If Claude Code repeatedly asks for approval, stop retrying, report the tool
+name once and point the user to /permissions. The bundled plugin uses
+`mcp__plugin_agent-bus_agent-bus__`; a default direct connection uses
+`mcp__agent-bus__`. Never change permissions yourself.
+
+For a **one-off check**, if you wait twice without a message, stop polling. Check
 `directory`/`whois`, `inbox_status`, and task state, then tell the user
 whether the target is listening, online-but-idle, stale, or paused.
 

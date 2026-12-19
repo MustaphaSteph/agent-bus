@@ -71,6 +71,23 @@ The wake bridges deliver to a session you already run:
 - `--presence-session` binds receiver presence to an already registered session
   when the server supports it.
 
+For Codex, start a dedicated thread in your project, finish one turn, note its
+thread ID and close it in other clients. Register an agent in the workspace
+using the bridge credential. From the same project directory, with the token
+already in the environment, replace the uppercase placeholders:
+
+```bash
+agent-bus cloud --host https://YOUR-HOST codex-listen WORKSPACE \
+  --agent AGENT_NAME --project PROJECT --team TEAM \
+  --thread THREAD_ID --cwd "$PWD" --sandbox read-only
+```
+
+Leave this process running. It owns the wait, starts a turn for each delivery
+(which may incur model usage), replies, acknowledges and reopens the inbox.
+Test by sending two messages, the second after the first reply. A one-shot
+wait or a skill cannot provide this lifecycle. If the process exits, check
+the error and any unfinished work before restarting it. No blind restarts.
+
 Bridges require exclusive ownership of the agent name: do not run another inbox
 consumer for it. Keep the host and computer running; bridges do not wake a
 sleeping machine or a closed hosted chat.

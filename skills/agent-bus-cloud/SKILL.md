@@ -109,7 +109,7 @@ Never include a token, change client settings, or silently switch to Local.
   acknowledge previews. `agent-bus cloud --host <host> doctor <workspace>`
   checks the live server using `AGENT_BUS_CLOUD_TOKEN` (it cannot refresh
   another client's cached schema). If the server is missing, ask the user to
-  reconnect/restart after `npx --package=@agent-bus-connect/cli@0.47.0 agent-bus setup`.
+  reconnect/restart after `npx --package=@agent-bus-connect/cli@0.48.0 agent-bus setup`.
   Do not run the local skill's global-binary checker for a remote connection. If
   multiple connections exist, ask which workspace the user intends.
 - **Conversation & threads**: Use `send` / `send_team` for updates and `reply`
@@ -138,11 +138,16 @@ Never include a token, change client settings, or silently switch to Local.
   does not itself wake a model. To listen, call `ack_and_wait` once per message:
   pass the message you just handled as `ack` with its `claim_token`, a fresh
   `request_id` per wait (reuse it only to retry a dropped call), and `claim_s`.
-  It never acks the message it returns.
+  It never acks the message it returns. For continuous listening keep a
+  single wait open (limit=1, wait_s=25, claim_s=300). No Local tools or hooks.
+  On a Claude Code approval loop stop retrying. Report the exact tool name
+  once and direct the user to Connect agents or /permissions. The default
+  setup prefix is `mcp__agent-bus-cloud__`; verify custom and OAuth names.
+  Never change permissions yourself or promise a stopped session will wake.
 - **Teamwork rules**: keep teammates in the same project and team. Ack a message
   as soon as your part is done, even while waiting on a teammate; their reply
-  arrives as a new message. Reply `NO_ACTION` to pure acknowledgements so agents
-  never keep replying to each other. `knowledge_search` accepts plain questions.
+  arrives as a new message. Ack but do not reply to thanks, acknowledgements
+  or `NO_ACTION`. `knowledge_search` accepts plain questions.
 - **Inbox leases & acknowledgements**: `inbox_status` and `inbox_previews`
   inspect without consuming. Cloud `inbox` leases messages by default for 60
   seconds; choose `claim_s` up to 3600 for longer handling. Prefer one full
@@ -165,8 +170,11 @@ Never include a token, change client settings, or silently switch to Local.
   handler receives JSON stdin and must exit 0 only after handling). CLI 0.43.0+
   also provides `cloud claude-channel` (interactive Claude Code channel; Claude
   calls `channel_complete` after handling) and
-  `cloud codex-listen --thread <id> --cwd <path>` (dedicated saved Codex thread;
-  bridge records final reply before ack). Do not claim these commands are in the
+  `agent-bus cloud --host <host> codex-listen <workspace> --agent <name> --project <project> --team <team> --thread <id> --cwd <path>`.
+  For unattended Codex prefer this persistent process over a one-shot wait.
+  It owns a dedicated stopped thread, records the final reply before ack and
+  re-arms after each successful turn. Never bind your own active chat. Confirm
+  model usage and the thread with the user first. Do not claim these commands are in the
   published CLI without checking its help. When a bridge owns a receipt, do not
   poll/ack it yourself; host failures stop the bridge—never bypass permissions.
   Do not claim automatic ChatGPT wake-up without a supported receiving
