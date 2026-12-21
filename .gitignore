@@ -1,5 +1,6 @@
 node_modules/
 dist/
+src/ui-assets.generated.ts
 *.log
 .DS_Store
 test/.tmp/

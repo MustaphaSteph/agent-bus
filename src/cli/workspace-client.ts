@@ -7,7 +7,7 @@ const picker=byId('project-picker'), teamPicker=byId('team-picker');
 const frames=new Map(views.filter(v=>v.tagName==='A'&&v.dataset.view!=='plans'&&v.dataset.view!=='jobs')
   .map(v=>[v.dataset.view,v.pathname]));
 let generation=0, fetching=null, frameQuery='', lastScope='';
-const exactView=v=>frames.has(v)||['knowledge','decisions','questions','git','plans','jobs','autonomy'].includes(v);
+const exactView=v=>frames.has(v)||['memory','knowledge','decisions','questions','git','plans','jobs','autonomy'].includes(v);
 const chatKey=()=>JSON.stringify([ui.sel.project,ui.sel.team]);
 function qScope(){
   const q=new URLSearchParams();
@@ -75,6 +75,7 @@ function readHash(){
   ui.sel.team=requestedTeam==='*'?null:requestedTeam||(!p.has('p')?defaultTeam():null);
   if(!location.hash&&!selectedProject()&&(!projects.length||ui.sel.project!=='*'))ui.sel.view='setup';
   if(ui.sel.view==='autonomy'&&!ui.sel.team)ui.sel.team='__null__';
+  if(ui.sel.view==='memory'&&!ui.sel.team)ui.sel.team=defaultTeam()||'__null__';
   ui._deepTask=Number(p.get('task'))||null;
 }
 function writeHash(push=false){
@@ -105,6 +106,8 @@ function afterSel(){
   route();
 }
 function route(){
+  for(const id of ['bus-pulse','task-table','memory-content'])window.BusUI?.clear(byId(id));
+  ui.memoryTarget=null;
   ui.overviewQuestion=null;
   resetComposer();
   closeTeamDesk();
@@ -139,7 +142,9 @@ function route(){
       if(v==='approved'&&hashParams().get('repo_id'))q.set('repo_id',hashParams().get('repo_id'));
       if(frameQuery&&v==='history')q.set('q',frameQuery);
       frame.title=views.find(el=>el.dataset.view===v).querySelector('span').textContent;
-      frame.src=frames.get(v)+'?'+q;
+      const thread=v==='digest'&&frameQuery?.thread_id;
+      if(thread){q.set('thread_id',thread);q.set('area',frameQuery.area||'');}
+      frame.src=frames.get(v)+(thread?'/page':'')+'?'+q;
       frame.onload=()=>{
         frame.contentDocument?.addEventListener('keydown',e=>{
           if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();openPal()}
@@ -202,6 +207,7 @@ async function tick(force=false){
       if(ui.sel.team==='__null__')query.set('unteamed','1');
     }
     if(view==='setup')query.set('setup','1');
+    if(view==='memory')query.set('memory','1');
     if(view==='people')query.set('roster','1');
     const [sc,st,page,metrics]=await Promise.all([api('/api/scopes'),api('/api/state?'+query),
       view==='chat'?api('/api/messages?'+messageQuery()):null,
@@ -211,6 +217,7 @@ async function tick(force=false){
     ui.metrics=metrics;
     ui.scopes=sc;
     ui.state=filterState(st);
+    window.BusUI?.pulse(byId('bus-pulse'),{scope,tasks:ui.state.tasks,onOpen:openTask});
     document.querySelector('dialog.team-desk')?.syncRoster?.(st.roleRosters);
     if(page){
       const chat=ui.chat;
@@ -219,7 +226,9 @@ async function tick(force=false){
       if(!older.length){chat.cursor=page.next_cursor;chat.hasMore=page.has_more;}
     }
     renderSidebar();
-    if(view==='setup'){
+    if(view==='memory'){
+      renderMemoryOverview(st.memory);
+    }else if(view==='setup'){
       syncTeamSetup(false);
       receiverCheckSync();
     }else if(!frames.has(view)&&view!=='plans'&&view!=='autonomy'){
@@ -231,6 +240,11 @@ async function tick(force=false){
       const signature=data&&JSON.stringify(data);
       if(!signature||signature!==ui._lastPaint){
         renderMain();
+        if(ui.memoryTarget){
+          const item=ui.memoryTarget;
+          ui.memoryTarget=null;
+          openMemoryTarget(view,item);
+        }
         if(view==='questions'&&ui.overviewQuestion){
           const q=ui.overviewQuestion;
           ui.overviewQuestion=null;

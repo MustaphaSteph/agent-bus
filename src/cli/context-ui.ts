@@ -35,6 +35,15 @@ function contextScope(params: URLSearchParams) {
   return { project, ...(team ? { team } : {}) };
 }
 
+function recordTime(timestamp: number, label = "") {
+  const iso = date(timestamp);
+  return `<time datetime="${iso}" title="${iso}">${label}${iso.slice(0, 16).replace("T", " ")} UTC</time>`;
+}
+
+function recordState(state: string) {
+  return `<span class="ctx-state" data-state="${e(state)}">${e(state)}</span>`;
+}
+
 export function renderDecisions(rows: bus.Decision[], detail = false): string {
   if (!rows.length) return empty(detail ? "No decisions found for this ID in the selected scope." : "No decisions match. Check the team and area, or include all history.");
   return [...rows].reverse().map(row => {
@@ -42,45 +51,62 @@ export function renderDecisions(rows: bus.Decision[], detail = false): string {
     const verification = { agent_reported: "Agent report", unverified_external_quote: "External quote (unverified)", stored_message: "Stored message", legacy_unattributed: "Legacy record (unattributed)", local_operator_reported: "Local operator (not authenticated identity)" }[source.verification];
     let reference = e(source.reference);
     try { const url = new URL(source.reference ?? ""); if (["https:", "http:"].includes(url.protocol) && !url.username && !url.password) reference = `<a class="ctx-link" href="${e(url.href)}" target="_blank" rel="noopener noreferrer">${e(source.reference)}</a>`; } catch { /* Non-URL references remain text. */ }
-    return `<article class="ctx-entry"><div class="ctx-meta">Decision #${row.id} / ${e(row.status)} / ${row.implemented ? "implementation reported" : "not marked implemented"}</div>
+    return `<article class="ctx-entry ctx-record ctx-decision">
+      <div class="ctx-row ctx-meta"><div class="ctx-facts">${recordState(row.status)}<span>Decision #${row.id}</span>
+        <span>${row.implemented ? "Implementation reported" : "Not marked implemented"}</span></div>${recordTime(row.created_at)}</div>
       <h3>${detail ? e(row.decision) : `<button type="button" class="ctx-link" data-decision-id="${row.id}">${e(row.decision)}</button>`}</h3>
-      ${row.rationale ? `<p class="ctx-summary">${e(row.rationale)}</p>` : ""}
-      ${detail ? "" : `<details><summary>${e(row.by_agent)} / ${e(row.repo_id ?? "Project-level")} / Source and links</summary>`}
+      ${row.rationale ? `<p class="ctx-summary"><strong>Why:</strong> ${e(row.rationale)}</p>` : note("No rationale recorded.")}
+      ${detail ? "" : `<div class="ctx-facts ctx-meta">
+        <span>${icons["user-round"]}${e(row.by_agent)}</span><span>${e(verification)}</span>
+        <span>${e(row.repo_id ?? "Project-level")}</span>
+        ${row.task_id ? `<span>${icons["list-checks"]}Task #${row.task_id}</span>` : ""}
+        ${row.goal_id ? `<span>Goal: ${e(row.goal_id)}</span>` : ""}
+      </div><details><summary>Source and links</summary>`}
       <dl class="ctx-fields">${field("Recorded by", row.by_agent)}${field("Recorded", date(row.created_at))}${field("Source", verification)}${field("Attributed author", source.author)}${field("Source time", source.occurred_at === null ? "Unknown" : date(source.occurred_at))}
       ${field("Project / area / team", [row.project, row.area, row.team].map(v => v ?? "Unscoped").join(" / "))}${field("Repository", row.repo_id ?? "Project-level")}${field("Task / goal", [row.task_id ?? "None", row.goal_id ?? "None"].join(" / "))}</dl>
       ${source.text ? `<h3>Source wording${source.text_truncated ? ` / ${source.text.length} of ${source.text_chars} characters` : ""}</h3><blockquote class="ctx-content">${e(source.text)}</blockquote>` : ""}
       ${reference ? `<p class="ctx-meta">Reference: ${reference}</p>` : ""}
-      ${detail ? "" : "</details>"}
-      <div class="ctx-actions">${row.supersedes_id ? `<button type="button" class="ctx-link" data-decision-id="${row.supersedes_id}">Supersedes #${row.supersedes_id}</button>` : ""}${row.superseded_by ? `<button type="button" class="ctx-link" data-decision-id="${row.superseded_by}">Replaced by #${row.superseded_by}</button>` : ""}</div>
       ${source.overrides_recorder ? note(`Explicit Local operator override of ${source.overrides_recorder}.`) : ""}
-      ${note("Source attribution is not authenticated human approval.")}</article>`;
+      ${note("Source attribution is not authenticated human approval.")}
+      ${detail ? "" : "</details>"}
+      <div class="ctx-actions">${row.supersedes_id ? `<button type="button" class="ctx-link" data-decision-id="${row.supersedes_id}">Supersedes #${row.supersedes_id}</button>` : ""}${row.superseded_by ? `<button type="button" class="ctx-link" data-decision-id="${row.superseded_by}">Replaced by #${row.superseded_by}</button>` : ""}</div></article>`;
   }).join("");
 }
 
-function questionLinks(row: Pick<ReturnType<typeof bus.getQuestion>["question"], "task_id" | "blocking_task_ids" | "goal_id">): string {
-  return field("Informational task", row.task_id == null ? "None" : `#${row.task_id}`) +
-    field("Tasks requiring an answer", row.blocking_task_ids?.map(id => `#${id}`).join(", ") || "None") +
-    field("Goal", row.goal_id ?? "None");
+function questionLinks(row: Pick<ReturnType<typeof bus.getQuestion>["question"], "task_id" | "blocking_task_ids" | "goal_id">, preview = false): string {
+  return (preview && !row.task_id ? "" : field("Informational task", row.task_id == null ? "None" : `#${row.task_id}`)) +
+    (preview && !row.blocking_task_ids?.length ? "" : field("Tasks requiring an answer", row.blocking_task_ids?.map(id => `#${id}`).join(", ") || "None")) +
+    (preview && !row.goal_id ? "" : field("Goal", row.goal_id ?? "None"));
 }
 
 export function renderQuestions(result: ReturnType<typeof bus.listQuestions>): string {
-  return (result.items.length ? result.items.map(row => `<article class="ctx-entry ctx-question"><div class="ctx-meta">Question #${row.id} / <strong>${e(row.state)}</strong>${row.state === "answered" && !row.answer_current ? " / historical answer only" : ""} / v${row.version}</div>
-    <h3><button class="ctx-link" data-question-id="${row.id}">${e(row.question)}${row.question_truncated ? "..." : ""}</button></h3>
-    <dl class="ctx-fields">${field(row.state === "open" ? "Waiting on" : "Decision maker", row.decision_maker)}${field("Requested by", row.requested_by)}${questionLinks(row)}${field("Updated", date(row.updated_at))}</dl></article>`).join("") : empty("No owner questions match this scope and search.") + note("Check the area and repository, or include all history.")) +
+  return (result.items.length ? result.items.map(row => `<article class="ctx-entry ctx-record ctx-question">
+    <div class="ctx-row ctx-meta"><div class="ctx-facts">${recordState(row.state)}<span>Question #${row.id} / v${row.version}</span>
+      ${row.state === "answered" && !row.answer_current ? '<span class="ctx-warning">historical answer only</span>' : ""}
+      ${row.answer_current && row.decision_id ? `<span>Answer: decision #${row.decision_id}</span>` : ""}
+    </div>${recordTime(row.updated_at, "Updated ")}</div>
+    <h3><button type="button" class="ctx-link" data-question-id="${row.id}">${e(row.question)}${row.question_truncated ? "..." : ""}</button></h3>
+    <div class="ctx-row"><div class="ctx-meta ctx-facts">
+      <span>${row.state === "open" ? icons.clock + "Waiting on" : "Decision maker"} <strong>${e(row.decision_maker)}</strong></span>
+      <span>Requested by ${e(row.requested_by)}</span></div>
+      ${row.state === "open" ? `<button type="button" class="ctx-link ctx-answer" data-question-action="answer" data-question-target="${row.id}">Answer${icons["arrow-right"]}</button>` : ""}
+    </div>
+    ${row.task_id || row.goal_id || row.blocking_task_ids?.length ? `<dl class="ctx-task-links">${questionLinks(row, true)}</dl>` : ""}
+    </article>`).join("") : empty("No owner questions match this scope and search.") + note("Check the area and repository, or include all history.")) +
     (result.has_more ? `<button class="ctx-link" data-context-cursor="${result.next_cursor}">Older questions</button>` : "");
 }
 export function renderQuestionDetail(result: ReturnType<typeof bus.getQuestion>, readOnly = false): string {
   const row = result.question;
-  return `<article class="ctx-detail"><div class="ctx-meta">Question #${row.id} / ${e(row.state)} / v${row.version}</div><h2>${e(row.question)}</h2>
-    <dl class="ctx-fields">${field("Waiting on", row.decision_maker)}${field("Requested by", row.requested_by)}${field("Followers", result.follower_count)}${field("Question key", row.key)}${questionLinks(row)}${field("Updated", date(row.updated_at))}</dl>
+  return `<article class="ctx-detail"><div class="ctx-meta ctx-facts">${recordState(row.state)}<span>Question #${row.id} / v${row.version}</span>${recordTime(row.updated_at, "Updated ")}</div><h2>${e(row.question)}</h2>
+    ${row.reason ? `<p class="ctx-summary"><strong>Reason:</strong> ${e(row.reason)}</p>` : ""}
     ${readOnly ? "" : `<div class="ctx-actions">${row.state === "open" ? `<button type="button" data-question-action="answer" data-question-target="${row.id}">Answer question</button>` : `<button type="button" data-question-action="reopen" data-question-target="${row.id}">Reopen question</button>`}
       ${row.state !== "cancelled" ? `<button type="button" data-question-action="cancel" data-question-target="${row.id}">Cancel question</button>` : ""}</div>`}
-    ${row.reason ? `<p class="ctx-warning">${e(row.reason)}</p>` : ""}
     ${result.warnings.map(warning => `<p class="ctx-warning">${e(warning)}</p>`).join("")}
+    <dl class="ctx-fields ctx-question-fields">${field(row.state === "open" ? "Waiting on" : "Decision maker", row.decision_maker)}${field("Requested by", row.requested_by)}${field("Followers", result.follower_count)}${field("Question key", row.key)}${questionLinks(row)}</dl>
     ${row.source.text ? `<h3>Original source wording</h3><blockquote class="ctx-content">${e(row.source.text)}</blockquote>${note(row.source.verification)}` : ""}
     <h3>${result.answer_current ? "Recorded answer" : result.answer ? "Previous answer / not current" : "Answer"}</h3>
     ${result.answer ? renderDecisions([result.answer], true) : empty("No answer recorded.")}
-    <h3>Question history</h3><ol>${result.events.map(event => `<li><strong>${e(event.kind)}</strong> / v${e(event.version)} / ${e(event.by_agent === LOCAL_GOAL_OPERATOR ? "Local operator" : event.by_agent)}${event.operator_override ? " / explicit override" : ""} / ${e(date(Number(event.created_at)))}
+    <h3>Question history</h3><ol class="ctx-history">${result.events.map(event => `<li><strong>${e(event.kind)}</strong> / v${e(event.version)} / ${e(event.by_agent === LOCAL_GOAL_OPERATOR ? "Local operator" : event.by_agent)}${event.operator_override ? " / explicit override" : ""} ${recordTime(Number(event.created_at))}
       ${event.reason ? `<p>${e(event.reason)}</p>` : ""}${event.linked_question ? `<p>${e(event.linked_question)}</p>` : ""}${event.linked_source?.text ? `<blockquote class="ctx-content">${e(event.linked_source.text)}</blockquote>` : ""}</li>`).join("")}</ol>
     ${result.has_more_events ? `<button class="ctx-link" data-question-id="${row.id}" data-question-events="${result.next_event_cursor}">Older events</button>` : ""}
     ${note("Question state and source attribution do not grant release permission.")}</article>`;
@@ -123,17 +149,27 @@ function entryButton(item: Pick<Knowledge, "key" | "repo_id" | "version">, label
   return `<button type="button" class="ctx-link" data-knowledge-key="${e(item.key)}" data-repo="${e(item.repo_id)}" data-version="${e(version)}">${e(label)}</button>`;
 }
 
+function knowledgeMeta(item: KnowledgePreview | Knowledge) {
+  return `<div class="ctx-row ctx-meta"><div class="ctx-facts">
+    ${item.pinned ? `<span class="ctx-pin">${icons.layers}Pinned</span>` : ""}
+    <strong class="ctx-kind">${item.kind === "goal_status" ? "Goal status" : e(item.kind)}</strong>
+    ${recordState(item.status)}<span>v${e(item.version)}</span>
+    </div>${recordTime(item.created_at)}</div>`;
+}
+
 export function renderKnowledgeItems(items: KnowledgePreview[]): string {
   if (!items.length) return empty("No knowledge entries in this scope.");
-  return items.map(item => `<article class="ctx-entry">
-    <div class="ctx-row"><h3>${entryButton(item, item.title)}</h3>
-      <div class="ctx-meta"><strong>${item.pinned ? "Pinned / " : ""}${item.kind === "goal_status" ? "Goal status" : e(item.kind)}</strong> / ${e(item.status)} / v${e(item.version)}</div></div>
+  return items.map(item => `<article class="ctx-entry ctx-record">
+    ${knowledgeMeta(item)}
+    <h3>${entryButton(item, item.title)}</h3>
     <p class="ctx-summary">${e(item.summary)}${item.preview_truncated ? "..." : ""}</p>
-    <div class="ctx-meta ctx-facts"><span>${e(item.repo_id ?? "Project-level")} / ${e(item.kind === "goal_status" ? item.key.slice(GOAL_STATUS_PREFIX.length) : item.key)}</span>
-      <span>${e(item.by_agent)} / <time datetime="${date(item.created_at)}" title="${date(item.created_at)}">${date(item.created_at).slice(0,16).replace("T"," ")} UTC</time></span>
-      ${item.path_count ? `<span>${item.path_count} ${item.path_count === 1 ? "path" : "paths"}</span>` : ""}
-      ${item.evidence_count ? `<span>${item.evidence_count} ${item.evidence_count === 1 ? "reference" : "references"}</span>` : ""}
-      <span>Caller-reported</span></div>
+    <div class="ctx-meta ctx-facts">
+      <span>${icons["user-round"]}${e(item.by_agent)} (caller-reported)</span>
+      <span>${e(item.repo_id ?? "Project-level")} / ${e(item.kind === "goal_status" ? item.key.slice(GOAL_STATUS_PREFIX.length) : item.key)}</span>
+      ${item.task_id ? `<span>${icons["list-checks"]}Task #${item.task_id}</span>` : ""}
+      ${item.path_count ? `<span>${icons["file-text"]}${item.path_count} ${item.path_count === 1 ? "path" : "paths"}</span>` : ""}
+      ${item.evidence_count ? `<span>${icons.link}${item.evidence_count} ${item.evidence_count === 1 ? "reference" : "references"}</span>` : ""}
+    </div>
     ${assessmentSummaryHtml((item as KnowledgePreview & {assessment_summary?:unknown}).assessment_summary,item.version)}
   </article>`).join("");
 }
@@ -158,19 +194,20 @@ export function renderKnowledgeDetail(item: ReturnType<typeof bus.getKnowledge>)
   const compare = new URLSearchParams({project:item.project, key:item.key, version:String(item.version)});
   if (item.team !== null) compare.set("team",item.team);
   if (item.repo_id !== null) compare.set("repo_id",item.repo_id);
-  return `<article class="ctx-detail"><div class="ctx-meta">${e(item.kind)} / ${e(item.status)} / caller-reported</div>
+  return `<article class="ctx-detail">${knowledgeMeta(item)}
     <h2>${e(item.title)}</h2><p class="ctx-summary">${e(item.summary)}</p>
-    <dl class="ctx-fields">${field("Key", item.key)}${field("Revision", item.version)}${field("Project", item.project)}${field("Team", item.team ?? "Unteamed")}${field("Repository", item.repo_id ?? "Project-level")}${field("Author", item.by_agent)}${field("Recorded", date(item.created_at))}${field("Task", item.task_id === null ? "Not linked" : `#${item.task_id}`)}</dl>
-    <div class="ctx-actions">${item.version > 1 ? entryButton(item, "Previous revision", item.version - 1) : ""}${entryButton(item, "Latest revision", 0)}
-      ${item.version > 1 ? `<button type="button" aria-expanded="false" aria-controls="ctxComparison" data-compare="${e(compare)}">Compare with previous</button>` : ""}</div>
-    ${item.version > 1 ? '<section id="ctxComparison" aria-label="Revision comparison" hidden></section>' : ""}
-    ${knowledgeAssessmentPanel(item)}
-    <h3>Content</h3><pre class="ctx-content">${e(item.content)}</pre>
+    <div class="ctx-reference"><section><h3>Content</h3><pre class="ctx-content">${e(item.content)}</pre></section>
+    <section><h3>Source and links</h3>
+    <dl class="ctx-fields">${field("Author", item.by_agent)}${field("Task", item.task_id === null ? "Not linked" : `#${item.task_id}`)}${field("Key", item.key)}${field("Revision", item.version)}${field("Project", item.project)}${field("Team", item.team ?? "Unteamed")}${field("Repository", item.repo_id ?? "Project-level")}${field("Recorded", date(item.created_at))}</dl>
     <h3>Paths</h3>${item.paths.length ? `<ul>${item.paths.map(path => `<li class="mono">${e(path)}</li>`).join("")}</ul>` : empty("No linked paths.")}
     <h3>Evidence references</h3>${item.evidence.length ? `<dl class="ctx-fields">${item.evidence.map(ref => field(ref.source + (ref.label ? ` / ${ref.label}` : ""), ref.ref)).join("")}</dl>` : empty("No evidence references.")}
     ${note(item.publication?.origin === "human_publication" && item.publication.verification === "reported_only"
       ? "Published by the Local operator. Claims are reported, not independently verified."
-      : "Provenance: caller-reported. References are not independent verification.")}</article>`;
+      : "Provenance: caller-reported. References are not independent verification.")}</section></div>
+    <div class="ctx-actions">${item.version > 1 ? entryButton(item, "Previous revision", item.version - 1) : ""}${entryButton(item, "Latest revision", 0)}
+      ${item.version > 1 ? `<button type="button" aria-expanded="false" aria-controls="ctxComparison" data-compare="${e(compare)}">Compare with previous</button>` : ""}</div>
+    ${item.version > 1 ? '<section id="ctxComparison" aria-label="Revision comparison" hidden></section>' : ""}
+    ${knowledgeAssessmentPanel(item)}</article>`;
 }
 
 function renderEvidence(refs: Knowledge["evidence"]): string {
@@ -596,10 +633,38 @@ export function contextCss(): string {
 .ctx-toolbar label{display:grid;gap:4px;font-size:12px;color:var(--muted);min-width:0;overflow-wrap:anywhere}
 .ctx-toolbar input,.ctx-toolbar select{width:100%;min-width:0;background:var(--panel-2);border:1px solid var(--line);border-radius:6px;color:var(--text);font:inherit;font-size:13px;height:34px;padding:5px 8px}
 .ctx-toolbar input::placeholder{color:var(--muted);opacity:1}
-.ctx-brief-search span{display:flex;align-items:center;gap:5px}
-@container (min-width:264px){.ctx-brief-search{grid-column:span 2}}
 .ctx-toolbar [type=submit],.ctx-goal-editor [type=submit]{border-color:var(--accent);color:var(--text);background:color-mix(in srgb,var(--accent) 15%,var(--panel));font-weight:600}
 .ctx-toolbar [type=submit]:hover,.ctx-goal-editor [type=submit]:hover{background:color-mix(in srgb,var(--accent) 24%,var(--panel))}
+.ctx-toolbar.ctx-library{grid-template-columns:minmax(0,1fr);gap:8px;padding:10px 16px}
+.ctx-library .ctx-browse{gap:2px 18px}
+.ctx-search,.ctx-filters{display:flex;gap:8px;align-items:end}
+.ctx-search .ctx-keywords{position:relative;flex:1}
+.ctx-keywords svg{position:absolute;inset-inline-start:10px;top:50%;transform:translateY(-50%);pointer-events:none}
+.ctx-keywords input[type=search]{padding-inline-start:34px;background:var(--panel)}
+.ctx-search button[type=submit]{min-width:72px}
+.ctx-search button[type=button]{display:grid;place-items:center;width:34px;padding:0;color:var(--muted)}
+.ctx-filters{flex-wrap:wrap}
+.ctx-filters label{flex:1 1 136px}
+.ctx-library .advanced summary{width:fit-content;padding:3px 0;min-height:26px}
+.ctx-library .advanced[open] summary{margin-bottom:5px}
+.ctx-command:not([hidden]),.ctx-answer{display:inline-flex;align-items:center;gap:6px}
+#mainFoot #ctxNewGoal{margin-inline-start:auto;border-color:transparent;background:none;color:var(--muted);padding:0 4px;min-height:30px;font:13px system-ui}
+#mainFoot #ctxNewGoal:hover{color:var(--accent);text-decoration:underline}
+#mainHead #ctxNewQuestion{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,var(--panel))}
+@media(max-width:374px){
+  #mainHead #ctxNewQuestion svg{display:none}
+  #mainHead #ctxNewQuestion{padding-inline:6px}
+}
+@container (max-width:580px){
+  .ctx-library .ctx-browse{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px 8px}
+  .ctx-library .ctx-browse button{justify-content:center;font-size:12px;min-height:34px}
+  .ctx-filters label{flex-basis:calc(50% - 4px)}
+  .ctx-library input,.ctx-goal-editor :is(input,textarea,select){font-size:16px}
+  .ctx-library input::placeholder{font-size:13px}
+  .ctx-library :is(input,select),.ctx-search button{min-height:38px}
+  .ctx-search button[type=button]{width:38px}
+  .ctx-search button[type=submit]{min-width:0}
+}
 .ctx-toolbar[hidden],.ctx-toolbar [hidden]{display:none}
 .ctx-toolbar button,.ctx-actions button,.ctx-goal-editor button,.ctx-command{align-self:end;background:var(--panel-2);border:1px solid var(--line);border-radius:6px;color:var(--text);padding:6px 10px;min-height:34px;font:inherit;font-size:13px;cursor:pointer;white-space:normal;overflow-wrap:anywhere;max-width:100%}
 .ctx-toolbar button:hover,.ctx-actions button:hover,.ctx-goal-editor button:hover,.ctx-command:hover{border-color:var(--blue)}
@@ -618,6 +683,46 @@ body.context-view .view-head{flex-wrap:wrap;gap:8px}body.context-view .view-head
 .ctx-entry .ctx-row h3{margin:0}
 .ctx-entry h3 .ctx-link{color:var(--text);min-height:26px}
 .ctx-entry h3 .ctx-link:hover{color:var(--accent)}
+.ctx-record{padding-block:16px}
+.ctx-record h3{margin:3px 0;font-weight:600}
+.ctx-record h3 button.ctx-link{display:block;text-align:start;max-width:100%;white-space:normal}
+.ctx-record .ctx-summary,.ctx-detail>.ctx-summary{max-width:80ch;margin:3px 0 8px}
+.ctx-record .ctx-facts,.ctx-detail .ctx-facts{gap:4px 12px;align-items:center}
+.ctx-facts>span{max-width:100%;min-width:0}
+.ctx-facts svg,.ctx-answer svg{width:14px;height:14px;vertical-align:-2px}
+.ctx-facts svg{margin-inline-end:5px}
+.ctx-facts .ctx-pin{color:var(--accent);font-weight:600}
+.ctx-state,.ctx-kind{text-transform:capitalize}
+.ctx-state{display:inline-flex;align-items:center;gap:6px;font-weight:600}
+.ctx-state::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
+.ctx-state:is([data-state=active],[data-state=answered]){color:var(--green)}
+.ctx-state:is([data-state=open],[data-state=proposed]){color:var(--amber)}
+.ctx-record time,.ctx-history time{font-variant-numeric:tabular-nums;color:var(--muted);font-size:12px}
+.ctx-answer{min-height:32px;font-weight:600}
+.ctx-task-links{display:grid;grid-template-columns:auto 1fr;gap:2px 8px;margin:4px 0 0;font-size:12px}
+.ctx-task-links dt{color:var(--muted)}
+.ctx-task-links dd{margin:0;font-variant-numeric:tabular-nums}
+.ctx-results .ctx-history{list-style:none;padding:0}
+.ctx-history li,.ctx-results>.ctx-decision{position:relative;padding-inline-start:20px}
+.ctx-history li{padding-block-end:14px}
+.ctx-history li::before,.ctx-results>.ctx-decision::before{content:"";position:absolute;inset-inline-start:0;top:6px;border:2px solid var(--muted);width:9px;height:9px;border-radius:50%;box-sizing:border-box}
+.ctx-results>.ctx-decision{padding-block:0 18px;border:0}
+.ctx-history li:not(:last-child)::after,.ctx-results>.ctx-decision:not(:last-of-type)::after{content:"";position:absolute;inset-inline-start:4px;top:16px;bottom:-4px;border-inline-start:1px solid var(--line)}
+.ctx-history time{display:inline-block;margin-inline-start:6px}
+.ctx-history p{margin:3px 0}
+.ctx-reference{display:grid;grid-template-columns:minmax(0,1fr);margin-block-end:16px}
+.ctx-reference .ctx-content{font:13px/1.6 var(--mono)}
+.ctx-reference .ctx-fields{grid-template-columns:minmax(0,25%) minmax(0,1fr)}
+@container (min-width:760px){
+  .ctx-reference{grid-template-columns:minmax(0,1fr) minmax(300px,34%);gap:24px}
+  .ctx-reference section+section{border-inline-start:1px solid var(--line);padding-inline-start:20px}
+  .ctx-question-fields,.ctx-decision .ctx-fields{grid-template-columns:150px minmax(0,1fr) 150px minmax(0,1fr)}
+}
+@container (max-width:420px){
+  .ctx-reference .ctx-fields{grid-template-columns:minmax(0,1fr)}
+  .ctx-task-links{grid-template-columns:fit-content(55%) minmax(0,1fr)}
+  .ctx-record h3 button.ctx-link{min-height:34px}
+}
 .ctx-results>button.ctx-link,.ctx-results :is([data-git-cursor],[data-reservation-cursor]){min-height:36px;margin-top:4px}
 .ctx-results>.ctx-actions{margin-bottom:6px}
 .ctx-entry h3,.ctx-detail h2{font-size:15px;line-height:1.4;margin:5px 0 8px;letter-spacing:0}
@@ -842,25 +947,42 @@ function renderContextView(){
   contextUi.key=key;contextUi.request++;contextUi.busy=false;contextUi.goalDraft=null;contextUi.questionDraft=null;
   contextUi.resultScope=null;contextUi.detailScope=null;
   var git=ui.sel.view==='git';
-  document.getElementById('mainHead').innerHTML='<div class="view-head"><h2 class="vt">'+(git?'Git tracking':ui.sel.view==='decisions'?'Decisions':ui.sel.view==='questions'?'Owner questions':'Knowledge')+'</h2>'+(git?'<span class="vsub">read-only</span>':'<button type="button" class="ctx-command" onclick="contextGoalOpen(false)">New goal</button><button type="button" id="ctxNewQuestion" class="ctx-command" onclick="contextQuestionOpen(\'open\')" hidden>New question</button>')+'</div>';
+  var title={git:'Git tracking',decisions:'Decision log',questions:'Questions for owners',knowledge:'Saved knowledge'}[ui.sel.view];
+  document.getElementById('mainHead').innerHTML='<div class="view-head"><h2 class="vt">'+title+'</h2>'+(git?'<span class="vsub">read-only</span>':
+    '<button type="button" id="ctxNewGoal" class="ctx-command" onclick="contextGoalOpen(false)">${icons["list-checks"]}New goal</button>'+
+    '<button type="button" id="ctxNewQuestion" class="ctx-command" onclick="contextQuestionOpen(\'open\')" hidden>${icons["message-square-text"]}New question</button>')+'</div>';
   document.getElementById('mainFoot').innerHTML='<span class="count" id="ctxStamp">Not loaded</span>';
   var option=function(v,label){return '<option value="'+esc(v)+'">'+esc(label||v)+'</option>';};
   var choice=function(v){return option(v,v.charAt(0).toUpperCase()+v.slice(1).replace(/_/g,' '));};
-  document.getElementById('mainBody').innerHTML='<form id="ctxForm" class="ctx-toolbar">'+
+  var scopeFields=
     '<label>Project<input name="project" required list="ctxProjects" placeholder="Choose a project" autocomplete="off"></label><datalist id="ctxProjects">'+(ui.scopes.projects||[]).filter(function(p){return p.project&&p.project!=='*'&&p.project!=='__null__';}).map(function(p){return option(p.project);}).join('')+'</datalist>'+
-    '<label>Team<input name="team" list="ctxTeams" placeholder="Unteamed only" autocomplete="off"></label><datalist id="ctxTeams"></datalist><label>Repository<input name="repo_id" placeholder="All repositories" autocomplete="off"></label>'+
-    (git?'<label>Git view<select name="mode"><option value="git">Worktrees</option><option value="edit-reservations">Edit reservations</option></select></label><label>Clone<input name="clone_id" autocomplete="off"></label><label>Worktree<input name="worktree_id" autocomplete="off"></label><label hidden>Reservation state<select name="state" disabled><option value="active">Active</option><option value="expired">Expired</option><option value="released">Released</option><option value="all">All states</option></select></label>':
-    '<label>View<select name="mode" aria-label="View"><option value="knowledge">Entries</option><option value="goals">Goal status</option><option value="decisions">Decisions</option><option value="questions">Owner questions</option><option value="brief">Project brief</option><option value="changes">Revisions</option></select></label><label>Search<input name="query" type="search"></label><label>Path<input name="path" autocomplete="off"></label><label>Kind<select name="kind" aria-label="Kind"><option value="">All kinds</option>'+${JSON.stringify(KNOWLEDGE_KINDS)}.map(choice).join('')+'</select></label><label>Status<select name="status" aria-label="Status"><option value="">Current entries</option>'+${JSON.stringify(KNOWLEDGE_STATUSES)}.map(choice).join('')+'</select></label><label hidden>Area<input name="area" disabled></label><label hidden>Decision status<select name="decision_status" aria-label="Decision status" disabled><option value="active">Active</option><option value="superseded">Superseded</option><option value="all">All history</option></select></label><label hidden>Question state<select name="question_state" aria-label="Question state" disabled><option value="open">Open</option><option value="answered">Answered</option><option value="cancelled">Cancelled</option><option value="all">All history</option></select></label>')+
-    (git?'':'<label>Cited commit<input name="commit" pattern="[0-9a-fA-F]{7,64}" title="Exact commit reference: 7 to 64 hexadecimal characters" autocomplete="off" spellcheck="false" autocapitalize="none"></label>')+
-    (git?'':'<label>Search order<select name="order"><option value="recent">Recent</option><option value="relevance">Relevance</option></select></label>')+
-    '<button type="submit">Apply</button></form><p id="ctxScopeNotice" class="ctx-meta" hidden></p><div class="ctx-results" id="ctxResults" aria-live="polite"></div>';
+    '<label>Team<input name="team" list="ctxTeams" placeholder="Unteamed only" autocomplete="off"></label><datalist id="ctxTeams"></datalist><label>Repository<input name="repo_id" placeholder="All repositories" autocomplete="off"></label>';
+  var submit='<button type="submit">Apply</button>';
+  var toolbar=git?scopeFields+'<label>Git view<select name="mode"><option value="git">Worktrees</option><option value="edit-reservations">Edit reservations</option></select></label><label>Clone<input name="clone_id" autocomplete="off"></label><label>Worktree<input name="worktree_id" autocomplete="off"></label><label hidden>Reservation state<select name="state" disabled><option value="active">Active</option><option value="expired">Expired</option><option value="released">Released</option><option value="all">All states</option></select></label>'+submit:
+    '<div class="ctx-search">'+
+      '<label class="ctx-keywords">${icons.search}<input name="query" type="search" aria-label="Search"></label>'+
+      '<label class="ctx-keywords" hidden>${icons.search}<input type="search" name="brief_query" aria-label="Search brief" disabled maxlength="500" autocomplete="off" placeholder="Keywords, path or task ID"></label>'+
+      submit+'<button type="button" id="ctxClear">${icons.x}</button></div>'+
+    '<div class="ctx-filters">'+
+      '<label>View<select name="mode" aria-label="View"><option value="knowledge">Entries</option><option value="goals">Goal status</option><option value="decisions">Decisions</option><option value="questions">Owner questions</option><option value="brief">Project brief</option><option value="changes">Revisions</option><option value="assessment-changes">Assessment changes</option></select></label>'+
+      '<label>Kind<select name="kind" aria-label="Kind"><option value="">All kinds</option>'+${JSON.stringify(KNOWLEDGE_KINDS)}.map(choice).join('')+'</select></label>'+
+      '<label>Status<select name="status" aria-label="Status"><option value="">Current entries</option>'+${JSON.stringify(KNOWLEDGE_STATUSES)}.map(choice).join('')+'</select></label>'+
+      '<label hidden>Decision status<select name="decision_status" aria-label="Decision status" disabled><option value="active">Active</option><option value="superseded">Superseded</option><option value="all">All history</option></select></label>'+
+      '<label hidden>Question state<select name="question_state" aria-label="Question state" disabled><option value="open">Open</option><option value="answered">Answered</option><option value="cancelled">Cancelled</option><option value="all">All history</option></select></label>'+
+      scopeFields+'<label hidden>Area<input name="area" disabled></label></div>'+
+    '<details class="advanced"><summary>More filters</summary><div>'+
+    '<label>Path<input name="path" autocomplete="off"></label>'+
+    '<label>Cited commit<input name="commit" pattern="[0-9a-fA-F]{7,64}" title="Exact commit reference: 7 to 64 hexadecimal characters" autocomplete="off" spellcheck="false" autocapitalize="none"></label>'+
+    '<label>Search order<select name="order"><option value="recent">Recent</option><option value="relevance">Relevance</option></select></label>'+
+    '</div></details>';
+  document.getElementById('mainBody').innerHTML='<form id="ctxForm" aria-label="'+title+'" class="ctx-toolbar'+(git?'':' ctx-library')+'">'+toolbar+
+    '</form><p id="ctxScopeNotice" class="ctx-meta" hidden></p><div class="ctx-results" id="ctxResults" aria-live="polite"></div>';
   var form=document.getElementById('ctxForm');
   if(git){
     form.elements.mode.insertAdjacentHTML('beforeend','<option value="git-attention">Recovery review</option>');
     form.elements.mode.setAttribute('aria-label','Git view');
     form.querySelector('[type=submit]').insertAdjacentHTML('beforebegin','<label hidden>Review section<select name="section" aria-label="Review section" disabled><option value="worktrees">Worktrees</option><option value="expired_reservations">Expired reservations</option><option value="completed_tasks">Tasks recorded completed</option></select></label><label hidden>Target ref<input name="target_ref" maxlength="300" autocomplete="off" disabled></label><label hidden>Stale after (ms)<input name="stale_after_ms" type="number" min="1000" max="604800000" value="300000" disabled></label><label hidden>Page size<input name="limit" type="number" min="1" max="50" value="20" disabled></label><label hidden>Page budget (characters)<input name="budget_chars" type="number" min="512" max="64000" value="12000" disabled></label>');
   }
-  if(!git)form.elements.mode.insertAdjacentHTML('beforeend','<option value="assessment-changes">Assessment changes</option>');
   if(ui.sel.view==='knowledge'){
     form.elements.mode.add(new Option('Pinned entries','pinned'),1);
     var browse=document.createElement('div');
@@ -884,25 +1006,19 @@ function renderContextView(){
   }
   updateTeams();
   form.elements.project.addEventListener('input',updateTeams);
-  var clear=document.createElement('button');
-  clear.type='button';clear.textContent='Clear filters';clear.title='Keep the project, team, repository and area';
-  form.appendChild(clear);
-  if(!git){
-    form.querySelector('[type=submit]').insertAdjacentHTML('beforebegin',
-      '<label hidden class="ctx-brief-search"><span>${icons.search}Search brief</span><input type="search" name="brief_query" disabled maxlength="500" autocomplete="off" placeholder="Keywords, path or task ID"></label>');
-    var more=document.createElement('details');
-    more.className='advanced';
-    more.innerHTML='<summary>More filters</summary><div></div>';
-    var extras=['path','kind','status','commit','order'].map(function(k){return form.elements[k];});
-    extras.forEach(function(field){
-      more.lastElementChild.appendChild(field.closest('label'));
-      field.oninvalid=function(){more.open=true;};
-    });
+  var clear=document.getElementById('ctxClear');
+  if(git){
+    clear=document.createElement('button');
+    clear.type='button';clear.textContent='Clear filters';clear.title='Keep the project, team, repository and area';
+    form.appendChild(clear);
+  }else{
+    var more=form.querySelector('.advanced');
+    var extras=['path','commit','order'].map(function(k){return form.elements[k];});
+    extras.forEach(function(field){field.oninvalid=function(){more.open=true;};});
     var countFilters=function(){
       var count=extras.filter(function(f){return !f.disabled&&(f.tagName==='SELECT'?f.selectedIndex>0:!!f.value);}).length;
       more.firstElementChild.textContent='More filters'+(count?' ('+count+')':'');
     };
-    form.appendChild(more);
     more.addEventListener('input',countFilters);
   }
   clear.onclick=function(){
@@ -946,11 +1062,16 @@ function renderContextView(){
     var active=entries?filters.knowledge:filters[mode]||[];
     if(!entries){form.elements.commit.value='';form.elements.order.value='recent';}
     if(mode!=='brief')form.elements.brief_query.value='';
-    clear.textContent=mode==='brief'?'Clear search':'Clear filters';
+    clear.title=mode==='brief'?'Clear search':'Clear filters';
+    clear.setAttribute('aria-label',clear.title);
     form.elements.query.placeholder=mode==='questions'?'Question or key':mode==='decisions'?'Decision or source':mode==='goals'?'Search goals':'Search entries';
     updateRepositoryHint();
     form.elements.area.placeholder='No area';
-    requireKeywords();document.getElementById('ctxNewQuestion').hidden=mode!=='questions';clear.hidden=!active.length;
+    requireKeywords();
+    var commands=['questions','decisions'].includes(mode)?document.getElementById('mainFoot'):document.querySelector('#mainHead .view-head');
+    commands.appendChild(document.getElementById('ctxNewGoal'));
+    document.getElementById('ctxNewQuestion').hidden=mode!=='questions';
+    clear.hidden=!active.length;
     ['query','brief_query','path','kind','status','commit','order','area','decision_status','question_state'].forEach(function(n){
       var field=form.elements[n];field.disabled=!active.includes(n);field.closest('label').hidden=field.disabled;
     });
@@ -960,7 +1081,13 @@ function renderContextView(){
     form.elements.mode.value=ui.sel.view;
     form.elements.mode.closest('label').hidden=true;
   }
-  if(!git){configureMode();form.elements.mode.onchange=function(){invalidate();configureMode();contextLoad();};}
+  if(!git){
+    configureMode();
+    form.elements.mode.onchange=function(){invalidate();configureMode();contextLoad();};
+    ['kind','status','decision_status','question_state'].forEach(function(k){
+      form.elements[k].onchange=function(){if(form.elements.project.value&&form.checkValidity())contextLoad();};
+    });
+  }
   else form.elements.mode.onchange=function(){
     invalidate();var reservations=form.elements.mode.value==='edit-reservations',recovery=form.elements.mode.value==='git-attention';
     ['clone_id','worktree_id','state'].forEach(function(k){var show=k==='state'?reservations:!reservations&&!recovery;form.elements[k].disabled=!show;form.elements[k].closest('label').hidden=!show;});
@@ -996,9 +1123,13 @@ function renderContextView(){
     else if(button.hasAttribute('data-delivery-open')||button.hasAttribute('data-delivery-more'))contextDelivery(button);
     else if(button.hasAttribute('data-reservation-cursor'))contextGitMore(button.dataset.reservationCursor,true);
     else if(button.hasAttribute('data-context-cursor'))contextLoad(button.dataset.contextCursor);
-    else if(button.hasAttribute('data-context-back'))contextLoad();
+    else if(button.hasAttribute('data-context-back')){
+      contextLoad();
+      var first=form.querySelector('input[type=search]:enabled')||form.elements.mode;
+      first.focus();
+    }
   };
-  if(form.elements.project.value)contextLoad();else results.innerHTML='<p class="ctx-empty">Choose a project to see '+(git?'Git reports':'knowledge')+'. Select a team or leave Team blank for unteamed records only.</p>';
+  if(form.elements.project.value)contextLoad();else results.innerHTML='<p class="ctx-empty">Choose a project to see '+(git?'Git reports':title.toLowerCase())+'. Select a team or leave Team blank for unteamed records only.</p>';
 }
 function contextParams(){
   var form=document.getElementById('ctxForm'),p=new URLSearchParams();
@@ -1067,22 +1198,30 @@ function contextLoad(cursor,submitted){
   contextUi.detailScope=null;
   if(path==='git-attention')recoveryLoad(p);else contextFetch(path,p);
 }
+function contextShowDetail(loaded){
+  if(!loaded)return;
+  document.getElementById('ctxForm').hidden=true;
+  var box=document.getElementById('ctxResults');
+  box.insertAdjacentHTML('afterbegin','<div class="ctx-actions"><button type="button" data-context-back>Back to results</button></div>');
+  box.querySelector('[data-context-back]').focus();
+}
 function contextQuestionDetail(id,cursor,scope){
   var p=new URLSearchParams(scope||contextUi.resultScope||'');p.delete('before_id');p.delete('query');p.delete('before_event_id');p.set('id',id);if(cursor)p.set('before_event_id',cursor);
-  contextFetch('questions',p).then(function(loaded){if(loaded){document.getElementById('ctxForm').hidden=true;document.getElementById('ctxResults').insertAdjacentHTML('afterbegin','<div class="ctx-actions"><button type="button" data-context-back>Back to results</button></div>');}});
+  contextFetch('questions',p).then(contextShowDetail);
 }
 function contextDecisionDetail(id){
   if((contextUi.questionDraft||contextUi.goalDraft)&&!confirm('Discard the current draft to inspect this decision?'))return;
   contextUi.questionDraft=null;contextUi.goalDraft=null;
   var p=new URLSearchParams(contextUi.resultScope||'');p.delete('before_id');p.delete('query');p.set('id',id);
-  contextFetch('decisions',p).then(function(loaded){if(loaded){document.getElementById('ctxForm').hidden=true;document.getElementById('ctxResults').insertAdjacentHTML('afterbegin','<div class="ctx-actions"><button type="button" data-context-back>Back to results</button></div>');}});
+  contextFetch('decisions',p).then(contextShowDetail);
 }
 function contextDetail(data){
   var params=new URLSearchParams(contextUi.detailScope||contextUi.resultScope||'');
   var p=new URLSearchParams();p.set('project',params.get('project')||'');if(params.get('team'))p.set('team',params.get('team'));
   if(data.repo)p.set('repo_id',data.repo);p.set('key',data.knowledgeKey);if(Number(data.version)>0)p.set('version',data.version);
   contextUi.detailScope=p.toString();
-  contextFetch('detail',p).then(function(loaded){if(loaded){document.getElementById('ctxForm').hidden=true;document.getElementById('ctxResults').insertAdjacentHTML('afterbegin','<div class="ctx-actions"><button type="button" data-context-back>Back to results</button></div>');
+  contextFetch('detail',p).then(function(loaded){if(loaded){
+    contextShowDetail(loaded);
     if(data.assessmentId){var panel=document.querySelector('#ctxResults .ctx-assessments');if(panel){var target=new URLSearchParams(panel.dataset.assessmentScope);target.set('assessment_id',data.assessmentId);var button=panel.querySelector('[data-assessment-load]');button.dataset.assessmentPage=target.toString();kaAction(button);delete button.dataset.assessmentPage;}}
   }});
 }

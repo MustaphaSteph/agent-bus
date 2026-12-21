@@ -1,5 +1,5 @@
 import { escapeContext as e } from "./context-ui.js";
-import { searchCss } from "./history-ui.js";
+import { searchCss, timestamp } from "./history-ui.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
 import { SemanticSearchInput, SemanticExpandInput, searchSemanticKnowledge, expandSemanticKnowledge } from "../semantic.js";
@@ -34,13 +34,27 @@ const css = searchCss + `
 #mode[data-state=unavailable],#mode[data-state=partial]{color:var(--warn)}
 .hit-head{display:grid;align-items:center;grid-template-columns:1fr auto;gap:10px}
 .hit-head h3{font-size:15px}
+#suggestions .note-title{display:inline-flex;align-items:center;gap:8px}
+#suggestions .note-title svg{color:var(--accent)}
+#suggestions .note-title button{color:var(--text)}
+#suggestions .note-title button:hover{color:var(--accent)}
+#suggestions .meta{gap:6px 12px}
+#suggestions .excerpt{padding-inline-start:25px}
+#suggestions .actions{padding-inline-start:25px}
+.options summary{white-space:nowrap}
+#results .rank{color:var(--blue)}
+#results .actions{gap:6px 12px}
+#search-form details .fields{margin-bottom:8px}
+#search-form>.fields{grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr))}
+#search-form:not(:has([name=team_mode]:enabled))>.fields{grid-template-columns:repeat(2,minmax(0,1fr))}
+@media(max-width:400px){.options details{flex-basis:100%}}
 .full-source{display:grid;gap:10px;padding-left:14px;border-left:2px solid var(--accent);margin-block:6px}
 .full-source .excerpt{line-height:1.65}
-.rank{color:var(--accent)}
+
 #summary summary{font-weight:400}
 #suggestions article{gap:4px}
 #suggestions .excerpt{font-size:13px}
-#suggestions button{border:0;background:none;padding:0;text-align:left;font-size:14px}
+#suggestions button{border:0;background:none;padding:0;text-align:start;font-size:14px}
 #suggestions button:hover{text-decoration:underline}
 @media(max-width:480px){.hit-head{grid-template-columns:1fr;justify-items:start;gap:6px}}
 `;
@@ -51,15 +65,18 @@ function suggestions(project: string, team: string) {
   const page = searchKnowledge({ project, team: team || undefined, status: "active",
     limit: 30, preview_chars: 200, budget_chars: 24000 });
   const entries = page.items.filter(row => row.project === project && row.team === (team || null)
-    && row.repo_id === null && row.status === "active").slice(0, 4);
+    && row.repo_id === null && row.status === "active").slice(0, 8);
   return `<section id="suggestions"><div class="row result-head">
-    <h2 class="preview-heading">${icons["book-open"]}Recent active knowledge</h2>
+    <h2 class="preview-heading">Recent notes</h2>
     <span class="meta">${e(project)} / ${e(team || "Unteamed")} / Unbound</span></div>
     ${entries.map(row => `<article>
-      <div class="row"><button type="button" data-query="${e(row.title)}" title="Use title as query">${icons.search}${e(row.title)}</button>
-      <span class="meta">${e(row.kind.replaceAll("_"," "))} / v${row.version} / ${e(row.by_agent)}</span></div>
+      <div class="row"><h3 class="note-title">${icons["book-open"]}<button type="button" data-query="${e(row.title)}" title="Use title as query">${e(row.title)}</button></h3>
+      <span class="meta">${timestamp(row.created_at)}</span></div>
       <p class="excerpt">${e(row.summary)}${row.preview_truncated ? "..." : ""}</p>
-    </article>`).join("") || '<p class="empty">No recent project-level entries to preview.</p>'}</section>`;
+      <div class="actions meta"><span>${e(row.by_agent)}</span><span>${e(row.kind.replaceAll("_"," "))}</span>
+      <span>${e(row.key)} &middot; v${row.version}</span>
+      <button type="button" data-query="${e(row.title)}">${icons.search}Use as query</button></div>
+    </article>`).join("") || '<p class="empty">No active, unbound notes in recent records.</p>'}</section>`;
 }
 
 function html(token: string, params: URLSearchParams): string {
@@ -73,25 +90,30 @@ function html(token: string, params: URLSearchParams): string {
   if (team) scope.set("team",team);
   const knowledge = new URLSearchParams({v:"knowledge"});
   if (project) { knowledge.set("p",project); knowledge.set("t",team || "__null__"); }
-  const nav = embed ? "" : `<nav aria-label="Local navigation"><a href="/">Local cockpit</a><a href="/#${e(knowledge)}">Knowledge</a><a href="/history${scope.size ? "?"+e(scope) : ""}">History search</a></nav>`;
+  const nav = embed ? "" : `<nav aria-label="Local navigation"><a href="/">Local cockpit</a><a href="/#${e(knowledge)}">Knowledge</a><a href="/history${scope.size ? "?"+e(scope) : ""}">Message history</a></nav>`;
   const start = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="semantic-token" content="${token}"><title>Knowledge recall | Agent Bus Local</title><link rel="stylesheet" href="/semantic.css"></head>
-<body class="semantic${embed ? " embed" : ""}"><main>${nav}<header class="row"><h1>Knowledge recall</h1><span class="meta">Experimental &middot; Sources are not verified answers.</span></header>`;
-  if (embed && (!project || project === "*" || project === "__null__")) {
+<meta name="semantic-token" content="${token}"><title>Find related notes | Agent Bus Local</title><link rel="stylesheet" href="/semantic.css"><link rel="stylesheet" href="/ui-kit.css"></head>
+<body class="semantic${embed ? " embed" : ""}"><main>${nav}<header class="row"><h1>Find related notes</h1><span class="meta">Sources are not verified answers.</span></header>`;
+  if ((embed && !project) || project === "*" || project === "__null__" || team === "__null__") {
     return start + '<p class="empty">Select a project to search knowledge.</p></main></body></html>';
+  }
+  let recent = "";
+  if (project) {
+    try { recent = suggestions(project,team); }
+    catch { recent = '<p id="suggestions" role="alert">Recent notes unavailable for this scope.</p>'; }
   }
   return start + `<script src="/semantic.js" defer></script>
 <form id="search-form" method="post" autocomplete="off">
-<div class="query-row"><label>Search query<input name="query" type="search" required maxlength="2048" placeholder="Search titles and summaries"></label><button class="primary" id="search-button" type="submit">${icons.search}Search</button></div>
+<div class="query-row"><label>Search query<input name="query" type="search" required maxlength="2048" placeholder="Title or summary"></label><button class="primary" id="search-button" type="submit">${icons.search}Search</button></div>
 <div class="fields">
 <label>Exact project<input name="project" value="${e(project)}" required maxlength="128" ${lock}></label>
 <div class="scope-field"><label ${embed ? "hidden" : ""}>Team scope<select name="team_mode" aria-label="Team scope" ${embed ? "disabled" : ""}><option value="null">Unteamed</option><option value="named" ${team ? "selected" : ""}>Named team</option></select></label>
 <label>Exact team<input name="team" value="${e(team)}" placeholder="Unteamed" maxlength="128" ${lock}></label></div>
-<div class="scope-field"><label>Repository scope<select name="repo_mode" aria-label="Repository scope"><option value="null">Unbound</option><option value="named">Named repository</option></select></label><label>Exact repository<input name="repo_id" maxlength="128" disabled></label></div>
-<div class="scope-field"><label>Key scope<select name="prefix_mode" aria-label="Key scope"><option value="null">All keys in scope</option><option value="named">Key prefix</option></select></label><label>Exact key prefix<input name="key_prefix" maxlength="200" disabled></label></div>
+<div class="scope-field"><label>Repository scope<select name="repo_mode" aria-label="Repository scope"><option value="null">Unbound</option><option value="named">Named repo</option></select></label><label>Exact repository<input name="repo_id" maxlength="128" disabled></label></div>
+<div class="scope-field"><label>Key scope<select name="prefix_mode" aria-label="Key scope"><option value="null">All keys</option><option value="named">Key prefix</option></select></label><label>Exact key prefix<input name="key_prefix" maxlength="200" disabled></label></div>
 </div><div class="options"><details><summary>Filters and limits</summary><div class="fields"><label>Exact source path<input name="path" maxlength="512"></label><label>Result limit<input name="limit" type="number" min="1" max="100" step="1" value="10" required></label><label>Preview characters<input name="preview_chars" type="number" min="0" max="1000" step="1" value="160" required></label><label>Result character budget<input name="budget_chars" type="number" min="512" max="131072" step="1" value="8000" required></label><label>Source character budget<input name="source_budget" type="number" min="512" max="131072" step="1" value="16000" required></label></div></details>
-<label class="check"><input type="checkbox" name="refresh_index">Refresh semantic index</label></div></form>
-${project && project !== "*" && project !== "__null__" && team !== "__null__" ? suggestions(project,team) : ""}
+<label class="check"><input type="checkbox" name="refresh_index">Refresh semantic index</label><a class="meta" href="/semantic?${e(params)}">Reset</a></div></form>
+${recent}
 <div class="result-head row" id="result-head" hidden><h2 id="count">Results</h2><span id="mode" role="status"></span></div>
 <p id="error" class="error" role="alert" hidden></p><div id="summary" class="meta"></div><section id="results" aria-label="Recall results" aria-busy="false"></section>
 </main></body></html>`;
@@ -116,7 +138,8 @@ const js = String.raw`'use strict';
   const sameCitation=(a,b)=>a&&a.scope&&['kind','source_id','version','source_hash','projection_hash'].every(k=>a[k]===b[k])&&['namespace','project','team','area','repo_id'].every(k=>a.scope[k]===b.scope[k]);
   async function request(action,input,signal){const response=await fetch('/api/semantic/'+action,{method:'POST',headers:{'content-type':'application/json','x-agent-bus-ui':token},body:JSON.stringify(input),cache:'no-store',signal});const data=await response.json();if(!response.ok||data.error)throw Error(data.error?.message||'Request failed.');return data;}
   function element(tag,text,className){const node=document.createElement(tag);if(text!==undefined)node.textContent=text;if(className)node.className=className;return node;}
-  function show(data,chosen,ticket,signal,sourceBudget){
+  function show(data,chosen,ticket,signal,sourceBudget,query){
+    const terms=[...new Set(query.trim().toLowerCase().split(/\s+/))];
     const packet=data.result;
     if(!sameScope(data.scope,chosen)||!packet||!['disabled','ready','unavailable','partial'].includes(packet.semantic_status)||!Array.isArray(packet.items))throw Error('Unexpected scoped response.');
     const status={disabled:'Disabled - literal results',ready:'Ready',unavailable:'Unavailable - literal results',partial:'Partial index'};
@@ -135,11 +158,21 @@ const js = String.raw`'use strict';
       const [title,...lines]=hit.excerpt.split('\n');
       const id='Knowledge #'+ref.source_id;
       expand.type='button';
-      head.append(element('strong',title||id));article.append(head);
+      head.append(element('h3',title||id));article.append(head);
       if(lines.length)article.append(element('p',lines.join('\n'),'excerpt'));
-      const methods=[hit.literal_rank!==null?'Literal #'+hit.literal_rank:null,hit.semantic_rank!==null?'Semantic #'+hit.semantic_rank:null].filter(Boolean).join(' / ');
+      const reasons=[],ranks=[];
+      if(hit.literal_rank!==null){
+        const words=terms.filter(t=>hit.excerpt.toLowerCase().includes(t));
+        reasons.push(words.length?'Matched in preview: '+words.slice(0,5).join(', '):'Text match beyond preview');
+        ranks.push('Literal #'+hit.literal_rank);
+      }
+      if(hit.semantic_rank!==null){
+        reasons.push('Similar title or summary');
+        ranks.push('Semantic #'+hit.semantic_rank);
+      }
+      article.append(element('p',reasons.join(' / '),'meta rank'));
       const info=element('div',undefined,'actions meta');
-      info.append(element('span',id+' / v'+ref.version),element('span',methods,'rank'));
+      info.append(element('span',id+' / v'+ref.version),element('span',ranks.join(' / ')));
       const details=element('details');details.append(element('summary','Citation'),element('pre',JSON.stringify(ref,null,2)));
       info.append(details);article.append(info);
       const full=element('section',undefined,'full-source');full.hidden=true;article.append(full);results.append(article);
@@ -167,13 +200,14 @@ const js = String.raw`'use strict';
       });
     }
   }
+  form.addEventListener('invalid',event=>{const details=event.target.closest('details');if(details)details.open=true;},true);
   form.addEventListener('input',()=>{sync();invalidate();});form.addEventListener('change',()=>{sync();invalidate();});
   form.addEventListener('submit',async event=>{
     event.preventDefault();if(!form.reportValidity())return;invalidate();const ticket=generation,chosen=scope();controller=new AbortController();const signal=controller.signal;
     const input={...chosen,query:field('query').value,limit:Number(field('limit').value),preview_chars:Number(field('preview_chars').value),budget_chars:Number(field('budget_chars').value),refresh_index:field('refresh_index').checked};
     if(field('path').value!=='')input.path=field('path').value;const sourceBudget=Number(field('source_budget').value);
     heading.hidden=false;searchButton.disabled=true;results.setAttribute('aria-busy','true');setMode('loading','Searching...');
-    try{const data=await request('search',input,signal);if(generation!==ticket)return;show(data,chosen,ticket,signal,sourceBudget);}
+    try{const data=await request('search',input,signal);if(generation!==ticket)return;show(data,chosen,ticket,signal,sourceBudget,input.query);}
     catch(problem){if(generation!==ticket)return;results.replaceChildren();summary.textContent='';error.textContent=problem.message||'Search unavailable.';error.hidden=false;setMode('unavailable','Unavailable');}
     finally{if(generation===ticket){searchButton.disabled=false;results.setAttribute('aria-busy','false');}}
   });

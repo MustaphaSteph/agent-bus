@@ -106,6 +106,8 @@ practice (e.g. `mcp__agent-bus__send`). They let you:
 14. Wait for expected rosters, reserve tasks for not-yet-registered
     workers, split edit scope from read scope, and record test evidence.
 15. Show activity timelines and coordinator cockpit dashboards.
+    Select the project and team first. Memory overview links recent records to
+    their sources. Task board > Table filters work by owner and state.
 16. See whether an agent is actively listening and which bus version it registered with.
 
 ## Project autonomy (source checkout)

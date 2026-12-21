@@ -1,0 +1,10 @@
+.bus-flyout.mem-display{width:164px;padding:5px}
+.mem-display [role=menuitemradio]{@apply tw:flex tw:items-center tw:justify-between tw:cursor-pointer tw:rounded-md tw:px-3 tw:py-2 tw:text-sm}
+.mem-display [data-highlighted]{background:var(--ui-hover);outline:none}
+.mem-hub [data-compact=true] .mem-row{padding-block:8px}
+.mem-hub .mem-tools button.bus-button{font:inherit;font-weight:550;font-size:13px;padding:6px 10px}
+@media(max-width:540px){
+ .mem-hub .mem-tools{width:100%;gap:4px}
+ .mem-hub .mem-tools button.bus-button{font-size:12px;gap:4px;padding:6px}
+ .mem-hub .mem-tools [data-mem-view] {flex:1 1 0;white-space:normal}
+}

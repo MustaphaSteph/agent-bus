@@ -1,0 +1,19 @@
+/* The scoped library pages share one record hierarchy. */
+.context-view #ctxResults {
+  & :is(.ctx-summary,.ctx-answer) { max-inline-size:78ch; line-height:1.65 }
+  & .ctx-record .ctx-meta { font-variant-numeric:tabular-nums }
+  & .ctx-facts .ctx-state {
+    @apply tw:rounded tw:px-1.5 tw:py-0.5 tw:text-xs;
+    background:color-mix(in srgb,currentColor 9%,transparent);
+  }
+  & .ctx-record h3 .ctx-link:hover { text-decoration:underline; text-underline-offset:3px }
+  & .ctx-record:focus-within { border-color:var(--accent) }
+  & :is(summary,button,a):focus-visible { outline:2px solid var(--accent); outline-offset:2px }
+  & details summary { cursor:pointer; padding-block:6px }
+}
+@media(max-width:640px) {
+  .context-view :is(#ctxForm,#ctxResults) :is(select,input:not([type=checkbox]),button.ctx-link) {
+    min-height:40px;
+  }
+  .context-view #ctxResults .ctx-record h3 { font-size:16px }
+}

@@ -1,18 +1,19 @@
 import { searchHistory } from "../bus.js";
+import type { HistoryHit } from "../core/history-search.js";
 import type { MessageWork } from "../core/message-work.js";
 import { escapeContext as e, renderDecisions } from "./context-ui.js";
 import { historyInput, historySource } from "./history.js";
 import { workspaceIcons as icons } from "./workspace-ui.js";
 
-// Shared by the two search documents. Keep them independent of cockpit layout rules.
+// Shared by the discovery documents. Keep them independent of cockpit layout rules.
 export const searchCss = `
-:root{color-scheme:dark;--bg:#0b1016;--panel:#111820;--line:#24303d;--text:#edf3fa;--muted:#9aabbd;--accent:#2dd4bf;--ink:#062522;--warn:#f3c277;--error:#ffa6a6}
-@media(prefers-color-scheme:light){:root{color-scheme:light;--bg:#f6f8fa;--panel:#fff;--line:#ccd6df;--text:#15212e;--muted:#526478;--accent:#08766b;--ink:white;--warn:#885000;--error:#ae3039}}
+:root{color-scheme:dark;--bg:#0b1016;--panel:#111820;--line:#293340;--text:#edf3fa;--muted:#a3b1c2;--accent:#43ddc3;--ink:#062522;--warn:#f7c776;--error:#ff8b92;--blue:#81b8ff}
+@media(prefers-color-scheme:light){:root{color-scheme:light;--bg:#fff;--panel:#f6f8fa;--line:#d4dde5;--text:#16202b;--muted:#506074;--accent:#007564;--ink:white;--warn:#955700;--error:#ba303f;--blue:#1962af}}
 *{box-sizing:border-box;min-width:0;letter-spacing:0}
 [hidden]{display:none!important}
 body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 system-ui,sans-serif;overflow-wrap:anywhere;accent-color:var(--accent)}
 main{max-width:1080px;margin:auto;padding:22px 24px 48px}
-.embed main{max-width:none;padding:14px 18px 32px}
+.embed main{max-width:none;padding:18px 24px 32px}
 nav,.row,.actions,.ctx-actions{display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap}
 .row{justify-content:space-between}
 nav{margin-bottom:18px;font-size:13px}
@@ -50,9 +51,18 @@ details .fields{margin-top:8px;grid-template-columns:repeat(auto-fit,minmax(min(
 .scope{display:flex;flex-wrap:wrap;gap:4px 14px;color:var(--muted);font-size:12px}
 .scope strong{color:var(--text);font-weight:550;margin-left:4px}
 .result-head{margin:16px 0 8px;font-variant-numeric:tabular-nums}
-article{padding:14px 0;border-bottom:1px solid var(--line);display:grid;gap:7px}
+article{padding:12px 0;border-bottom:1px solid var(--line);display:grid;gap:7px}
 article .row{gap:6px 12px}
 article .action,article button{color:var(--accent);min-height:30px;padding:5px 10px;font-size:12px}
+time{font-variant-numeric:tabular-nums}
+.excerpt,pre.message{max-width:78ch}
+a.with-icon,.with-icon{display:inline-flex;align-items:center;gap:6px}
+.with-icon svg{width:15px;height:15px}
+.query-row label:has([type=search]){color:var(--text)}
+input:is([type=search],:focus){background:var(--bg)}
+input,select{border-color:color-mix(in srgb,var(--muted) 58%,var(--line))}
+mark{color:inherit;background:color-mix(in srgb,var(--accent) 24%,transparent)}
+@media(max-width:600px){input,select{font-size:16px}button,.action,summary{min-height:40px}summary{padding-block:10px}.query-row{gap:8px}}
 pre,blockquote,.excerpt,.ctx-summary{white-space:pre-wrap}
 pre{font:12px/1.6 ui-monospace,monospace;overflow-wrap:anywhere}
 details pre,blockquote,.message-work{padding:12px;background:var(--panel);border:1px solid var(--line);border-radius:8px;margin:6px 0}
@@ -70,22 +80,28 @@ const css = searchCss + `
 .filters details{flex:1}
 .filters details[open]{flex-basis:100%}
 .recent{gap:6px}
-.recent .meta{margin-right:6px}
-.history-preview{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:14px 24px;margin-top:16px}
-.history-preview section>.row{border-bottom:1px solid var(--line);padding-bottom:8px}
-.history-preview .excerpt{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;font-size:13px}
-.recent button{font-size:12px;min-height:30px;padding:5px 10px}
-mark{color:inherit;background:color-mix(in srgb,var(--accent) 26%,transparent)}
+.recent button{font-size:12px;min-height:32px;padding:5px 8px}
+@media(max-width:560px){.recent button{flex:1;padding-inline:4px}.query-row .primary{padding-inline:10px}}
+.day{display:flex;align-items:center;gap:12px;margin-top:18px;color:var(--muted);font-size:13px;font-weight:600}
+.day::after{content:"";height:1px;flex:1;background:var(--line)}
+.entry{grid-template-columns:20px 1fr;column-gap:10px}
+.entry>svg{color:var(--muted);margin-top:2px}
+.entry.decision>svg{color:var(--accent)}
+.entry>*:not(svg){grid-column:2}
+.entry .actions{gap:6px 12px}
+.entry .meta a{padding-block:4px}
+.entry .actor{color:var(--text);font-size:14px}
+.entry:target{background:var(--panel)}
 .pager{margin-top:14px;font-size:13px}
-.message{font:inherit;margin:6px 0 12px}
+pre.message{font:inherit;margin:6px 0 12px}
 @media(max-width:560px){.query-row{grid-template-columns:1fr auto}.query-row label:nth-child(2){grid-row:1;grid-column:1/-1}}
 `;
 
 function shell(p: URLSearchParams, title: string, body: string) {
   const embed = p.get("embed") === "1";
   const recall = scopeParams(p); recall.delete("area");
-  const nav = embed ? "" : `<nav aria-label="Local navigation"><a href="/">Local cockpit</a><a href="/semantic?${e(recall)}">Knowledge recall</a></nav>`;
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer"><title>${e(title)} | Agent Bus Local</title><style>${css}</style></head>
+  const nav = embed ? "" : `<nav aria-label="Local navigation"><a href="/">Local cockpit</a><a href="/semantic?${e(recall)}">Find related notes</a></nav>`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer"><title>${e(title)} | Agent Bus Local</title><style>${css}</style><link rel="stylesheet" href="/ui-kit.css"></head>
     <body class="history${embed ? " embed" : ""}"><main>${nav}<h1>${e(title)}</h1>${body}</main></body></html>`;
 }
 
@@ -106,23 +122,23 @@ function form(p: URLSearchParams, initial = false) {
     `<label>${e(label)}<input name="${name}" value="${e(value)}" ${attrs}></label>`;
   const dateInput = (name: "since" | "until", label: string) => {
     const raw = p.get(name + "_ms"), n = Number(raw);
-    const value = p.get(name + "_utc") || (raw && Number.isFinite(n) && Math.abs(n) <= 8640000000000000 ? new Date(n).toISOString().slice(0,-1) : "");
+    const value = p.get(name + "_utc") || (raw && (n !== 0 || p.get("embed") !== "1") && Number.isFinite(n) && Math.abs(n) <= 8640000000000000 ? new Date(n).toISOString().slice(0,-1) : "");
     return input(name + "_utc", label, 'type="datetime-local" step="0.001"', value);
   };
   const select = (name: string, label: string, values: string[]) => `<label>${label}<select name="${name}" aria-label="${label}">${values.map(v => `<option value="${v}"${p.get(name) === v ? " selected" : ""}>${v}</option>`).join("")}</select></label>`;
-  const advanced = ["thread_id","file_path","commit","goal_id","task_id","since_ms","until_ms","since_utc","until_utc","status","limit"].some(k => p.get(k));
+  const advanced = ["thread_id","file_path","commit","goal_id","task_id","since_ms","until_ms","since_utc","until_utc","status","limit"].some(k => p.get(k) && !(k === "since_ms" && p.get(k) === "0"));
   const embed = p.get("embed") === "1";
   const lock = embed ? "readonly" : "";
   return `<form action="/history/search" method="get" autocomplete="off">
     ${embed ? '<input type="hidden" name="embed" value="1">' : ""}
-    <div class="query-row">${select("kind","Source",["message","decision"])}${input("query","Literal text",'type="search" maxlength="300" placeholder="Search words or a phrase"')}<button class="primary">${icons.search}Search history</button></div>
+    <div class="query-row">${select("kind","Source",["message","decision"])}${input("query","Search",'type="search" maxlength="300" placeholder="Words or a phrase" aria-label="Literal text"')}<button class="primary">${icons.search}Search history</button></div>
     <div class="fields">${input("project","Exact project","required "+lock)}${input("team","Team",'placeholder="Unteamed only" '+lock)}${input("area","Area",'placeholder="No area only"')}${input("agent","Agent",'placeholder="Any agent"')}</div>
     <div class="filters"><details ${advanced ? "open" : ""}><summary>More filters</summary><div class="fields">${input("thread_id","Thread ID")}${select("status","Decision status",["active","superseded","all"])}
     ${input("file_path","Cited file path",'maxlength="1024"')}${input("commit","Cited commit",'maxlength="64"')}
     ${input("task_id","Linked task ID",'type="number" min="1" step="1"')}${input("goal_id","Linked goal ID")}${dateInput("since","From (UTC, inclusive)")}${dateInput("until","Before (UTC, exclusive)")}
     ${input("limit","Page size",'type="number" min="1" max="20" placeholder="8"')}</div></details>
     <a id="clear" href="/history?${e(scopeParams(p))}">Clear filters</a></div>
-    ${initial ? '<div class="actions recent"><span class="meta">Recent history</span><button type="button" data-hours="1">Last hour</button><button type="button" data-hours="24">Last 24 hours</button><button type="button" data-hours="168">Last 7 days</button></div>' : ""}</form>
+    ${initial ? '<div class="actions recent"><button type="button" data-hours="1">Last hour</button><button type="button" data-hours="24">Last 24 hours</button><button type="button" data-hours="168">Last 7 days</button></div>' : ""}</form>
     <script>
     const f=document.querySelector('form');
     function mode(){
@@ -143,6 +159,7 @@ function form(p: URLSearchParams, initial = false) {
       for(const key of ['project','team','area','embed'])if(f.elements[key])url.searchParams.set(key,f.elements[key].value);
       document.getElementById('clear').href=url;
     }
+    f.addEventListener('invalid',event=>{const details=event.target.closest('details');if(details)details.open=true;},true);
     f.addEventListener('input',invalidate);
     f.addEventListener('change',invalidate);</script>`;
 }
@@ -154,38 +171,57 @@ function excerpt(text: string, query: string | null) {
   return e(text.slice(0,i)) + "<mark>" + e(text.slice(i,i+query.length)) + "</mark>" + e(text.slice(i+query.length));
 }
 
-function timestamp(ms: number) {
+export function timestamp(ms: number, short = false) {
   const iso = new Date(ms).toISOString();
-  return `<time datetime="${iso}" title="${iso}">${iso.slice(0,16).replace("T"," ")} UTC</time>`;
+  return `<time datetime="${iso}" title="${iso}">${short ? iso.slice(11,16) : iso.slice(0,16).replace("T"," ")} UTC</time>`;
 }
 
-function threadLink(p: URLSearchParams, id?: string | null) {
-  if (!id) return "";
-  const link = href("search",scopeParams(p),{kind:"message",thread_id:id});
-  return `<a href="${link}">Thread: ${e(id)}</a>`;
+function contextLink(p: URLSearchParams, message: {id:number;thread_id?:string|null}) {
+  const q = scopeParams(p);
+  if (message.thread_id?.trim() && message.thread_id !== "*") {
+    q.set("thread_id",message.thread_id);
+    q.set("after_message_id",String(message.id-1));
+    return `<a class="with-icon" href="/thread-digest/page?${e(q)}#message-${message.id}">View in thread ${icons["arrow-right"]}</a>`;
+  }
+  const url = href("search",q,{kind:"message",since_ms:"0",before_id:String(message.id+1)});
+  return `<a class="with-icon" href="${url}#message-${message.id}">Earlier context ${icons["arrow-right"]}</a>`;
+}
+
+function timeline(p: URLSearchParams, items: HistoryHit[]) {
+  let lastDay = "";
+  return items.map(hit => {
+    const message = hit.kind === "message";
+    const day = new Date(hit.created_at).toLocaleDateString("en-US",{timeZone:"UTC",weekday:"long",month:"short",day:"numeric",year:"numeric"});
+    const divider = day === lastDay ? "" : `<h3 class="day">${e(day)}</h3>`;
+    lastDay = day;
+    const match = p.get("query") || p.get("file_path") || p.get("commit")
+      ? `<span>Matched ${e(hit.matched_field.replaceAll("_"," "))}</span>` : "";
+    return `${divider}<article class="entry ${hit.kind}" id="${hit.kind}-${hit.id}">
+      ${message ? icons["message-square-text"] : icons["circle-check"]}
+      <div class="actions meta"><strong class="actor">${e(hit.actor)}</strong>${timestamp(hit.created_at,true)}
+      ${hit.status ? `<span>${e(hit.status)} decision</span>` : ""}</div>
+      <p class="excerpt">${excerpt(hit.excerpt,p.get("query"))}</p>
+      <div class="actions meta"><a href="${href("source",p,{kind:hit.kind,source_id:String(hit.id)})}">Open ${hit.kind} #${hit.id}</a>
+      ${message ? contextLink(p,hit) : `<span>Source: ${e(p.has("embed") || !p.get("query") ? hit.verification?.replaceAll("_"," ") : hit.verification)}</span>`}${match}</div>
+    </article>`;
+  }).join("");
 }
 
 function recentHistory(p: URLSearchParams) {
-  const since = String(Date.now() - 7 * 86400000);
-  function group(kind: "message" | "decision", title: string, icon: string) {
-    const params = scopeParams(p);
-    params.set("kind", kind);
-    params.set("since_ms", since);
-    const { items, next_before_id } = searchHistory(historyInput({
-      ...Object.fromEntries([...params].filter(([k,v]) => k !== "embed" && v)), limit: "3",
+  const read = (kind: "message" | "decision", limit: number) => {
+    const q = scopeParams(p);
+    q.set("since_ms","0");
+    q.set("kind",kind);
+    const result = searchHistory(historyInput({
+      ...Object.fromEntries([...q].filter(([k,v]) => k !== "embed" && v)),limit:String(limit),
     }));
-    const rows = items.map(hit => `<article>
-      <div class="row"><strong>${e(hit.actor)}</strong><span class="meta">${timestamp(hit.created_at)}</span></div>
-      <p class="excerpt">${e(hit.excerpt)}</p>
-      <div class="row meta"><a href="${href("source",params,{source_id:String(hit.id)})}">Open ${kind} #${hit.id}</a>
-        ${hit.verification ? e(hit.verification.replaceAll("_"," ")) : threadLink(params,hit.thread_id)}</div>
-    </article>`).join("");
-    return `<section><div class="row"><h3 class="preview-heading">${icon}${title}</h3>
-      <a class="meta" href="${href("search",params)}">Browse ${kind}s</a></div>
-      ${rows || `<p class="empty">${next_before_id === null ? "None in the last 7 days." : "No matches in the latest batch."}</p>`}</section>`;
-  }
-  return `<section id="historyResults"><div class="row result-head"><h2>Last 7 days</h2>${scopeLine(p)}</div>
-    <div class="history-preview">${group("message","Messages",icons["message-square-text"]!)}${group("decision","Active decisions",icons["circle-check"]!)}</div></section>`;
+    return { items:result.items, link:`<a href="${href("search",q)}">Browse ${kind}s</a>` };
+  };
+  const messages = read("message",8), decisions = read("decision",3);
+  const items = [...messages.items,...decisions.items].sort((a,b)=>b.created_at-a.created_at);
+  return `<section id="historyResults"><div class="row result-head"><h2>Recent messages &amp; active decisions</h2>${scopeLine(p)}</div>
+    ${timeline(p,items) || '<p class="empty">No messages or active decisions in the latest records for this scope.</p>'}
+    <div class="actions pager">${messages.link}${decisions.link}</div></section>`;
 }
 
 export function historyPage(url: URL, renderWork: (w: MessageWork) => string) {
@@ -193,11 +229,11 @@ export function historyPage(url: URL, renderWork: (w: MessageWork) => string) {
   const home = url.pathname === "/history";
   const source = url.pathname === "/history/source";
   const embed = p.get("embed") === "1";
-  const title = source ? "History source" : "History search";
+  const title = source ? "History source" : "Message history";
   const page = (body: string, status = 200) => ({ status, html: shell(p,title,body) });
   if (new Set(p.keys()).size !== p.size) return page('<p role="alert">Provide each history parameter only once.</p>',400);
   if (p.has("embed") && !embed) return page('<p role="alert">Invalid embed mode.</p>',400);
-  if (embed && (!p.get("project") || ["*", "__null__"].includes(p.get("project")!))) {
+  if (["project","team","area"].some(k=>["*", "__null__"].includes(p.get(k) ?? "")) || (embed && !p.get("project"))) {
     return page('<p class="empty">Select a project to search history.</p>',home ? 200 : 400);
   }
   // The shell uses q for its initial handoff. Keep generated links canonical.
@@ -208,7 +244,9 @@ export function historyPage(url: URL, renderWork: (w: MessageWork) => string) {
     p.delete("q");
     if (p.has("query") && !p.has("kind")) p.set("kind","message");
   }
-  const back = `<div class="row result-head"><a href="${href("search",p)}">Back to results</a>${scopeLine(p)}</div>`;
+  const resultsUrl = [...p.keys()].every(k => ["project","team","area","embed","kind","source_id"].includes(k))
+    ? "/history?" + e(scopeParams(p)) : href("search",p);
+  const back = `<div class="row result-head"><a href="${resultsUrl}">Back to results</a>${scopeLine(p)}</div>`;
   try {
     if (home && !(initial && p.get("query")?.trim())) {
       const scoped = p.get("project") && [...p].every(([k,v]) =>
@@ -219,7 +257,7 @@ export function historyPage(url: URL, renderWork: (w: MessageWork) => string) {
       const row = historySource({ project: p.get("project") || "", team: p.get("team") || undefined, area: p.get("area") || undefined,
         kind: p.get("kind") as "decision" | "message", id: Number(p.get("source_id")) });
       const content = row.kind === "message" ? `<article><div class="row"><h2>Message #${e(row.message.id)}</h2><span class="meta">${timestamp(row.message.created_at)}</span></div>
-        <div class="row"><span>${e(row.message.from_agent)} to ${e(row.message.to_agent)}</span><span class="meta">${threadLink(p,row.message.thread_id)}</span></div>
+        <div class="row"><span>${e(row.message.from_agent)} to ${e(row.message.to_agent)}</span><span class="meta">${contextLink(p,row.message)}</span></div>
         <pre class="message">${e(row.message.content)}</pre>${row.message.work ? renderWork(row.message.work) : ""}</article>`
         : renderDecisions([row.decision],true) + `<script>document.querySelectorAll('[data-decision-id]').forEach(b=>{b.onclick=()=>{const u=new URL(location.href);u.searchParams.set('source_id',b.dataset.decisionId);location.assign(u);};});</script>`;
       return page(back + content);
@@ -228,14 +266,9 @@ export function historyPage(url: URL, renderWork: (w: MessageWork) => string) {
     for (const key of ["since","until"]) if (values[key+"_utc"]) {
       values[key+"_ms"] = String(Date.parse(values[key+"_utc"]+"Z")); delete values[key+"_utc"];
     }
+    if (embed && !["query","agent","thread_id","task_id","goal_id","file_path","commit","since_ms","until_ms"].some(k=>values[k])) values.since_ms = "0";
     const result = searchHistory(historyInput(values));
-    const items = result.items.map(hit => `<article>
-      <div class="row"><div class="actions"><strong>${e(hit.actor)}</strong><span class="meta">${timestamp(hit.created_at)}</span></div>
-        <a class="action" href="${href("source",p,{source_id:String(hit.id)})}">Open ${e(hit.kind)} #${e(hit.id)}</a></div>
-      <p class="excerpt">${excerpt(hit.excerpt,p.get("query"))}</p>
-      <div class="actions meta"><span>Matched ${e(hit.matched_field.replaceAll("_"," "))}</span>${threadLink(p,hit.thread_id)}
-        ${hit.status ? `<strong>${e(hit.status)}</strong>` : ""}${hit.verification ? `<span>Source: ${e(hit.verification)}</span>` : ""}</div>
-      </article>`).join("");
+    const items = timeline(p,result.items);
     const latest = new URLSearchParams(p);
     latest.delete("before_id");
     const more = result.next_before_id !== null;

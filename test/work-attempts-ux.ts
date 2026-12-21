@@ -103,7 +103,19 @@ try {
       return route.continue();
     });
     const timeline=page.locator("#workAttempts"), summary=timeline.locator("summary");
-    const open=async(id:number)=>{await page.evaluate((n:number)=>(window as any).openTask(n),id);await summary.waitFor();};
+    const open=async(id:number)=>{
+      const project=id===moved.id?fresh.project:scope.project;
+      await page.waitForFunction((p:string)=>Array.from(document.querySelectorAll<HTMLOptionElement>("#project-picker option")).some(o=>o.value===p),project);
+      await page.evaluate(({project,id}:{project:string;id:number})=>{
+        const picker=document.querySelector<HTMLSelectElement>("#project-picker")!;
+        if(picker.value!==project){
+          picker.value=project;
+          picker.dispatchEvent(new Event("change",{bubbles:true}));
+        }
+        (window as any).openTask(id);
+      },{project,id});
+      await summary.waitFor();
+    };
     await page.goto(origin);await open(task.id);assert.equal(reads.length,0);
     await summary.click();await timeline.getByText(report,{exact:false}).first().waitFor();
     await timeline.getByText("Plan change awaiting operator reconciliation",{exact:true}).waitFor();

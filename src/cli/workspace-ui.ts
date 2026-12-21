@@ -2,6 +2,7 @@ import { icons } from "../core/live-view.js";
 
 // Same Lucide 0.468.0 subset and license as the live plan surface.
 const glyphs = { ...icons, ...{
+  "table": '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18M3 15h18M9 9v12M15 9v12"/>',
   "layout-dashboard": "<rect width=\"7\" height=\"9\" x=\"3\" y=\"3\" rx=\"1\" /><rect width=\"7\" height=\"5\" x=\"14\" y=\"3\" rx=\"1\" /><rect width=\"7\" height=\"9\" x=\"14\" y=\"12\" rx=\"1\" /><rect width=\"7\" height=\"5\" x=\"3\" y=\"16\" rx=\"1\" />",
   "inbox": "<polyline points=\"22 12 16 12 14 15 10 15 8 12 2 12\" /><path d=\"M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z\" />",
   "columns-3": "<rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\" /><path d=\"M9 3v18\" /><path d=\"M15 3v18\" />",
@@ -47,6 +48,7 @@ export function workspaceHeader() {
       <span id="scopeText" hidden></span>
     </div>
     <button id="cmdkBtn" aria-label="Search project" title="Search project">${icon("search")}<span>Search project</span><kbd>⌘ K</kbd></button>
+    <div id="bus-pulse"></div>
   </header>
   <div class="shell">
     <nav class="sidebar" id="cockpit-sidebar" aria-label="Project navigation">
@@ -65,11 +67,12 @@ export function workspaceHeader() {
         ${nav("setup","Team setup","link")}
         ${nav("autonomy","Autonomy","radio")}
         <div class="s-grp">Project memory</div>
-        ${nav("knowledge","Knowledge","book-open")}
-        ${nav("decisions","Decisions","circle-check")}
-        ${nav("questions","Owner questions","circle-alert")}
-        ${nav("history","Search history","history","/history")}
-        ${nav("semantic","Knowledge recall","brain","/semantic")}
+        ${nav("memory","Memory overview","layers")}
+        ${nav("knowledge","Saved knowledge","book-open")}
+        ${nav("history","Message history","history","/history")}
+        ${nav("semantic","Find related notes","brain","/semantic")}
+        ${nav("decisions","Decision log","circle-check")}
+        ${nav("questions","Questions for owners","circle-alert")}
         ${nav("digest","Thread digest","message-square-text","/thread-digest")}
         ${process.env.AGENT_BUS_MEMORY_MAINTENANCE === "1" ? nav("jobs","Memory proposals","layers","/memory-jobs","memory-jobs-link") : ""}
       </div>

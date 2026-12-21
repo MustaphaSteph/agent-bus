@@ -1,0 +1,8 @@
+{
+  "compilerOptions": {
+    "target":"ES2022", "module":"ESNext", "moduleResolution":"Bundler",
+    "lib":["ES2022","DOM","DOM.Iterable"], "types":["react","react-dom"],
+    "strict":true, "skipLibCheck":true, "jsx":"react-jsx", "noEmit":true
+  },
+  "include":["*.tsx"]
+}

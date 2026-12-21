@@ -11,7 +11,7 @@ const cloudClientPath = /^(?:(?:src|dist)\/cli\/(?:cloud|cloud-listen|cloud-cont
 // Hosted service internals, private repository and deployment markers. Client names such as
 // cloud_workspace, AGENT_BUS_CLOUD_TOKEN and the agent-bus-cloud MCP server name are allowed.
 const forbiddenText = /DurableObject|WORKSPACE_BUS|AUTH_PUBLIC_ORIGIN|OAUTH_KV|AGENT_BUS_CLOUD_DB|AGENT_BUS_CLOUD_AUTH_SECRET|AGENT_BUS_CLOUD_ENV|wrangler\.toml|workers\.dev|apps\/cloud|check:cloud|MustaphaSteph\/agent-bus-cloud/;
-const textFile = /\.(?:ts|js|mjs|json|yaml|yml|toml|md|txt|html|css|sh|map)$/;
+const textFile = /\.(?:tsx?|js|mjs|json|yaml|yml|toml|md|txt|html|css|sh|map)$/;
 const violations = new Set();
 
 function inspect(path, read, packed = false) {
@@ -38,7 +38,7 @@ for (const line of entries) {
 const [archive] = JSON.parse(execFileSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }));
 for (const file of archive.files) inspect(file.path, () => readFileSync(file.path), true);
 const paths = new Set(archive.files.map(file => file.path));
-for (const path of ['dist/cli/index.js', 'dist/mcp/server.js', 'skills/agent-bus/SKILL.md']) assert(paths.has(path), `Missing package entry: ${path}`);
+for (const path of ['dist/cli/index.js', 'dist/mcp/server.js', 'dist/ui-assets.generated.js', 'skills/agent-bus/SKILL.md']) assert(paths.has(path), `Missing package entry: ${path}`);
 assert(forbiddenPath.test('apps/cloud/src/worker.ts'));
 assert(forbiddenText.test('WORKSPACE_BUS') && !forbiddenText.test('AGENT_BUS_CLOUD_TOKEN cloud_workspace agent-bus-cloud'));
 assert(!forbiddenPath.test('src/cli/delivery.ts') && cloudClientPath.test('dist/cli/cloud.js') && !cloudClientPath.test('src/cli/cloud-server.ts'));

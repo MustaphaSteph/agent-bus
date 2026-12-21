@@ -75,6 +75,11 @@ renderOverview=function(){
   const root=byId('mainBody').querySelector('.overview');
   if(!root||root.dataset.credited)return;
   root.dataset.credited='1';
+  const scoreIcons=['inbox','activity','circle-check','users'];
+  root.querySelectorAll('.scores button').forEach((button,index)=>{
+    const icon=glyph[scoreIcons[index]];
+    if(icon)button.insertAdjacentHTML('afterbegin',icon);
+  });
   const tasks=new Map(ui.state.tasks.map(t=>['#'+t.id,t]));
   for(const row of root.querySelectorAll('.work-line')){
     const task=tasks.get(row.querySelector('.num')?.textContent);

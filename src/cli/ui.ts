@@ -52,6 +52,8 @@ import { liveCss, liveScript } from "../core/live-view.js";
 import { readProjectPulse } from "../bus.js";
 import { workspaceHeader, workspaceIcons } from "./workspace-ui.js";
 import { workspaceClient } from "./workspace-client.js";
+import { uiCss, uiJs } from "../ui-assets.generated.js";
+import { memoryOverview, memoryOverviewCss, memoryOverviewClient, memoryLocalClient } from "./memory-overview.js";
 import { teamSetupClient, teamSetupCss } from "./team-setup-ui.js";
 import { overviewClient, overviewCss, overviewSummary } from "./team-overview.js";
 import { autonomyCss, autonomyScript } from "./autonomy-ui.js";
@@ -346,6 +348,12 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse, defaultS
       send(res, 200, html(), "text/html; charset=utf-8");
       return;
     }
+    if (url.pathname === "/ui-kit.js" || url.pathname === "/ui-kit.css") {
+      if (req.method !== "GET") return send(res,405,"Use GET","text/plain");
+      return url.pathname.endsWith(".js")
+        ? send(res,200,uiJs,"application/javascript; charset=utf-8")
+        : send(res,200,uiCss,"text/css; charset=utf-8");
+    }
     if (url.pathname === "/app.css") {
       send(res, 200, css(), "text/css; charset=utf-8");
       return;
@@ -445,6 +453,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse, defaultS
       const setup = url.searchParams.get("setup") === "1";
       sendJson(res, {
         ...state,
+        ...(url.searchParams.get("memory") === "1" ? { memory: memoryOverview(state.scope) } : {}),
         ...(url.searchParams.get("overview") === "1" ? { overview: overviewSummary(state.scope, url.searchParams) } : {}),
         ...(setup ? { occupiedNames: whois().map(agent => agent.name) } : {}),
         ...(setup || url.searchParams.get("roster") === "1"
@@ -661,6 +670,7 @@ function html(): string {
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Agent Bus Local</title>
   <link rel="stylesheet" href="/app.css" />
+  <link rel="stylesheet" href="/ui-kit.css" />
 </head>
 <body>
   ${workspaceHeader()}
@@ -677,6 +687,7 @@ function html(): string {
   <dialog id="workDialog" aria-labelledby="workHeading"><form method="dialog"><h2 id="workHeading">Message</h2><button>Close</button></form><div data-work-body></div></dialog>
   ${taskDialog}
   ${receiverCheckDialog}
+  <script src="/ui-kit.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>`;
@@ -868,7 +879,7 @@ body[data-view=people] .dangerbtn{color:var(--red)}
 .pal-row .pt{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pal-row .ph{font-family:var(--mono);font-size:10px;color:var(--soft)}
 .pal-empty{padding:18px;text-align:center;color:var(--soft);font-size:12px}
-` + contextCss() + receiverCheckCss + workspaceCss + taskStyles + composerCss + teamDeskCss + autonomyCss + teamSetupCss + overviewCss;
+` + contextCss() + receiverCheckCss + workspaceCss + taskStyles + composerCss + teamDeskCss + autonomyCss + teamSetupCss + overviewCss + memoryOverviewCss;
 }
 
 // Task-notification classification — single source of truth shared by the
@@ -928,6 +939,8 @@ const CLIENT_JS = [
   // scope query for state/metrics/messages
   `const glyph=${JSON.stringify(workspaceIcons)};`,
   workspaceClient,
+  memoryOverviewClient,
+  memoryLocalClient,
   overviewClient,
   teamSetupClient,
   autonomyScript,
@@ -1052,8 +1065,15 @@ const CLIENT_JS = [
     const sig=JSON.stringify([chatKey(),mode,ui.onlyReady,Math.floor(Date.now()/60000),tasks.map(t=>[t.id,t.updated_at,t.stale,t.state,t.review_state,t.ready])]);
     if(ui._kanbanSig===sig)return;
     ui._kanbanSig=sig;
-    const switcher=['columns','list'].map(m=>'<button aria-pressed="'+(mode===m)+'" title="'+(m==='list'?'List':'Board')+'" aria-label="'+(m==='list'?'List':'Board')+'" onclick="toggleBoard(this.value)" value="'+m+'">'+glyph[m==='list'?'list-checks':'columns-3']+'</button>').join('');
+    const modes=[['columns','Board','columns-3'],['list','List','list-checks']];
+    if(window.BusUI)modes.push(['table','Table','table']);
+    const switcher=modes.map(([value,label,icon])=>'<button aria-pressed="'+(mode===value)+'" title="'+label+'" aria-label="'+label+'" onclick="toggleBoard(this.value)" value="'+value+'">'+glyph[icon]+'</button>').join('');
     byId('mainHead').innerHTML='<h2>Task board</h2><div class="board-tools"><button class="promptbtn" aria-pressed="'+!!ui.onlyReady+'" onclick="ui.onlyReady=!ui.onlyReady;renderKanban()">Ready</button><button class="primary" onclick="editWork()">New task</button><div class="board-modes">'+switcher+'</div></div>';
+    if(mode==='table'){
+      if(!byId('task-table'))byId('mainBody').innerHTML='<div id="task-table"></div>';
+      BusUI.table(byId('task-table'),{scope:chatKey(),tasks,onOpen:openTask});
+    }else{
+    window.BusUI?.clear(byId('task-table'));
     const miles=[...new Set(tasks.map(t=>t.milestone).filter(Boolean))].sort();
     if(miles.length&&tasks.some(t=>!t.milestone))miles.push('');
     byId('mainBody').innerHTML=!tasks.length?'<p class="empty">'+(ui.onlyReady?'No ready tasks.':'No tasks yet.')+'</p>':!miles.length?kboard(tasks,mode):
@@ -1061,6 +1081,7 @@ const CLIENT_JS = [
         const group=tasks.filter(t=>(t.milestone||'')===m);
         return '<div class="mile-h">'+esc(m||'No milestone')+' <span class="mc">'+group.length+'</span></div>'+kboard(group,mode);
       }).join('')+'</div>';
+    }
     byId('mainFoot').innerHTML='<span class="count">'+tasks.length+(tasks.length===1?' task':' tasks')+'</span><button class="promptbtn" onclick="copyBoardPrompt(this)">Copy coordinator prompt</button>';
   }`,
   // activity

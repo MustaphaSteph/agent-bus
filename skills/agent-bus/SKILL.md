@@ -2,7 +2,7 @@
 name: agent-bus
 description: Coordinate work across Claude/Codex/Cursor sessions on the same machine via a local message bus. Use to delegate to helpers, get a second opinion, ask specialists by capability, or track shared tasks.
 requires:
-  - agent-bus-mcp >= 0.49.0
+  - agent-bus-mcp >= 0.50.0
 ---
 
 # agent-bus
@@ -153,6 +153,11 @@ The user speaks normally. You pick the tool. Common patterns:
 | "Final merge report" | `review_gate()` first, then `final_report()`; render blockers, warnings, implemented work, gaps, risks, tests, and safe-to-commit/push flags |
 
 ## Team setup
+
+When a human asks to see progress, select their project and team in the Local
+dashboard. Open Memory overview for recent decisions, questions and sources,
+or Task board > Table for work by owner and state. Check the original record
+before treating a preview as a decision or an approval.
 
 For a new Local team, open Team setup in the dashboard. Use one join prompt
 per fresh session. Check name availability across the whole bus before registering;

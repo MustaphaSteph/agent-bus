@@ -53,7 +53,7 @@ const root=panel.shadowRoot||panel.attachShadow({mode:"open"});
 const paths=${JSON.stringify(icons)};
 const icon=(name,size=16)=>'<svg aria-hidden="true" width="'+size+'" height="'+size+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">'+paths[name]+'</svg>';
 const action=(id,title,glyph)=>'<button id="'+id+'" title="'+title+'" aria-label="'+title+'">'+icon(glyph,17)+'</button>';
-root.innerHTML='<link rel="stylesheet" href="/plans.css"><header><slot></slot><a id="home">'+icon("list-checks",19)+'Live plans</a><span class="divider">/</span><button id="location" aria-controls="picker" aria-expanded="false"></button><div class="tools"><span id="fresh" role="status"></span>'+action("refresh","Refresh plan","refresh-cw")+action("copy","Copy link","link")+'</div></header>'+
+root.innerHTML='<link rel="stylesheet" href="/plans.css"><link rel="stylesheet" href="/ui-kit.css"><header><slot></slot><a id="home">'+icon("list-checks",19)+'Live plans</a><span class="divider">/</span><button id="location" aria-controls="picker" aria-expanded="false"></button><div class="tools"><span id="fresh" role="status"></span>'+action("refresh","Refresh plan","refresh-cw")+action("copy","Copy link","link")+'</div></header>'+
   '<div id="scroll"><form id="picker" hidden><label>Project<input required name="project" maxlength="128"></label><label>Team<input name="team" placeholder="Unteamed" maxlength="128"></label><label>Repository<input name="repo_id" placeholder="All" maxlength="128"></label><button class="primary">Open</button></form>'+
   '<div id="notice" role="status"></div><div id="body"></div></div>';
 const menu=panel.querySelector("#plan-menu");

@@ -174,7 +174,7 @@ export function approvedPlansWrite(operation: string, raw: unknown, secret: stri
 
 export const approvedPlansHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Approved plans | Agent Bus</title>
-<link rel="stylesheet" href="/approved-plans.css"><script src="/approved-plans.js" defer></script></head>
+<link rel="stylesheet" href="/approved-plans.css"><script src="/approved-plans.js" defer></script><link rel="stylesheet" href="/ui-kit.css"></head>
 <body><main><header hidden><a href="/">Agent Bus</a><h1>Approved plans</h1><span class="meta">Local operator</span></header>
 <form id="scope" class="fields" autocomplete="off">
 <label>Project<input name="project" required maxlength="128"></label>

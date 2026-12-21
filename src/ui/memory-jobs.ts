@@ -6,11 +6,19 @@ type Row = Record<string, unknown>;
 const record = (v: unknown): Row => typeof v === "object" && v !== null && !Array.isArray(v) ? v as Row : {};
 const esc = (v: unknown) => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]!));
 const style = `
-:root{color-scheme:light dark;font:16px/1.55 system-ui,sans-serif}body{margin:0;background:Canvas;color:CanvasText}main{max-width:52rem;margin:auto;padding:1.25rem}
-a{color:LinkText}h1{font-size:1.75rem;margin:.7em 0}h2{font-size:1.2rem}form{display:flex;align-items:end;flex-wrap:wrap;gap:.65rem;padding-bottom:1rem;border-bottom:1px solid GrayText}
-label{display:grid;gap:.2rem;flex:1 1 8rem}label,input,button,select{min-width:0}input,select,button{font:inherit;padding:.3rem .45rem}button{cursor:pointer}
-ul{list-style:none;padding:0}li,article{border-top:1px solid GrayText;padding:.75rem 0}li div,dt{font-size:.9rem}dd{margin:0 0 .8rem}main *{overflow-wrap:anywhere}
-@media(max-width:480px){main{padding:.85rem}label{flex-basis:40%}}`;
+:root{color-scheme:light dark;font:15px/1.55 system-ui,sans-serif;--bg:#f7f9fb;--text:#18212a;--muted:#596774;--panel:#fff;--line:#d6dfe6;--accent:#007885}
+@media(prefers-color-scheme:dark){:root{--bg:#090d12;--text:#ecf1f5;--muted:#a3afbd;--panel:#111820;--line:#293541;--accent:#3edccb}}
+*{box-sizing:border-box;overflow-wrap:anywhere}body{margin:0;background:var(--bg);color:var(--text)}main{max-width:62rem;margin:auto;padding:1.5rem}
+a{color:var(--accent);text-underline-offset:3px}nav{border-bottom:1px solid var(--line);padding-block:.6rem 1rem}
+h1{font-size:1.65rem;margin:1rem 0 .3rem}h2{font-size:1.15rem}h1+p,li div,dt,label{color:var(--muted)}
+form{display:flex;align-items:end;flex-wrap:wrap;gap:.75rem;padding-block:1rem;border-bottom:1px solid var(--line)}
+label{display:grid;gap:.3rem;flex:1 1 9rem;font-size:.85rem;font-weight:550}
+label,input,button,select{min-width:0}input,select,button{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:6px;font:inherit;min-height:40px;padding:.45rem .65rem}
+button{cursor:pointer;font-weight:600;color:var(--bg);background:var(--accent);border-color:var(--accent)}
+button[value=dismiss]{color:var(--text);background:transparent;border-color:var(--line)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+ul{list-style:none;padding:0}li,article{border-bottom:1px solid var(--line);padding:1rem 0}li a{font-weight:600}li div,dt{font-size:.9rem}dd{margin:0 0 .8rem;max-width:78ch}
+@media(max-width:480px){main{padding:1rem}label{flex-basis:45%}button{min-height:44px}}`;
 const page = (body:string,back:string,scopeName:string,status=200) => ({status,html:'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Memory proposals | Agent Bus</title><style>'+style+'</style></head><body><main><nav><a href="'+esc(back)+'">Back to workspace</a></nav><h1>Memory proposals</h1>'+ (scopeName?'<p>'+esc(scopeName)+'</p>':'')+body+'</main></body></html>'});
 const labels = {project:"Project",team:"Team",area:"Area"} as const;
 const states=["pending","claimed","proposed"];

@@ -148,7 +148,7 @@ curl -fsSL \
 Then run `agent-bus ui` to open the cockpit. Verify anytime:
 
 ```bash
-agent-bus --version                # 0.49.0
+agent-bus --version                # 0.50.0
 claude mcp list | grep agent-bus   # Claude Code
 codex mcp list | grep agent-bus    # Codex
 kimi mcp test agent-bus            # Kimi Code
@@ -188,6 +188,12 @@ Run `agent-bus ui` to open your project overview. See blockers, task owners
 and recent conversations together. Choose a project and team once in the
 header, then move between chat, plans, Git tracking and knowledge. Use
 **Search project** to jump to a task, agent, message or view.
+
+Open **Memory overview** for the selected project's open questions, notes,
+decisions and recent conversations. Select a row to inspect its source.
+On **Task board**, choose **Table** to sort work or filter by title, owner
+and state. **Task status** in the header opens blocked, working and unassigned
+tasks without leaving the current page.
 
 ![Agent Bus cockpit Kanban view](docs/assets/cockpit-kanban.png)
 
