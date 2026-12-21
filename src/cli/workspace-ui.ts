@@ -52,21 +52,24 @@ export function workspaceHeader() {
     <nav class="sidebar" id="cockpit-sidebar" aria-label="Project navigation">
       <div class="navlist">
         ${nav("overview","Overview","layout-dashboard")}
-        ${nav("chat","Conversations","messages-square")}
         ${nav("attention","Needs attention","inbox")}
-        ${nav("people","Agents","users")}
-        <div class="s-grp">Work</div>
         ${nav("kanban","Task board","columns-3")}
+        ${nav("chat","Conversations","messages-square")}
+        ${nav("activity","Activity","activity")}
+        <div class="s-grp">Delivery</div>
         ${nav("plans","Live plans","list-checks","/plans","live-plans")}
         ${nav("approved","Approved plans","shield-check","/approved-plans")}
         ${nav("git","Git tracking","git-branch")}
-        ${nav("activity","Activity","activity")}
+        <div class="s-grp">Team</div>
+        ${nav("people","Agents","users")}
+        ${nav("setup","Team setup","link")}
+        ${nav("autonomy","Autonomy","radio")}
         <div class="s-grp">Project memory</div>
         ${nav("knowledge","Knowledge","book-open")}
-        ${nav("history","Search history","history","/history")}
-        ${nav("semantic","Knowledge recall","brain","/semantic")}
         ${nav("decisions","Decisions","circle-check")}
         ${nav("questions","Owner questions","circle-alert")}
+        ${nav("history","Search history","history","/history")}
+        ${nav("semantic","Knowledge recall","brain","/semantic")}
         ${nav("digest","Thread digest","message-square-text","/thread-digest")}
         ${process.env.AGENT_BUS_MEMORY_MAINTENANCE === "1" ? nav("jobs","Memory proposals","layers","/memory-jobs","memory-jobs-link") : ""}
       </div>

@@ -45,13 +45,64 @@ Example after tasks 12 and 13 exist in this project and team:
 ```
 
 Read `project_context` with project, team, view plan and plan_key live:editor.
-Brief budgets apply only to the default view. The other views use fixed limits:
+Brief budgets apply only to the default view. Catch-up has a separate event
+budget. Both live views use fixed limits:
 20 recent plans, 50 tasks, 8 open questions, 5 current decisions, and 20 event
 references per page. Per-task expansion includes up to 10 recent tests, activity
 reports and delivery reports each. The project view excludes legacy unscoped
 tasks when a repository is selected. The plan may reference existing project/team
 tasks explicitly. Questions and decisions are scope-wide, not specific to a plan.
 For deeper context use knowledge_search, knowledge_get, task_result and git_attention.
+
+## Recent project changes
+
+For a new agent, request up to 20 recent references and a next step:
+
+```js
+project_context({ project: "studio", team: "core", repo_id: "editor",
+  view: "catch_up", changes_only: true })
+```
+
+Omitted team means unteamed. Omitted repository includes all repositories in
+that project/team, plus legacy records without one. An exact repository does
+not include legacy task or memory events. Omit `limit` and `preview_chars`.
+
+In catch-up, `budget_chars` (default 12000) covers the serialized events array,
+not the envelope or other live sections. Inspect `event_budget.used_chars` and
+`truncated`. If `required_chars` is present, retry the same call with at least
+that budget. Replay never skips an oversized event. For full history start
+with `after_event: 0`, not the checkpoint from the newest-first sample.
+
+`files.paths` previews up to three relative paths of at most 160 characters;
+`count` counts recorded paths and `truncated` flags omissions or incomplete
+snapshot coverage. A `git_snapshot` shows reported working-tree changes at
+`observed_at`, not the contents of the HEAD commit. A `knowledge_reference`
+is a citation, possibly only planned. Expand its exact revision for all paths
+and evidence. A `current_task_claim` is mutable and shown only on the latest
+task transition with the task's update time (`as_of`), not a historical diff.
+Missing paths do not establish a clean checkout.
+
+File and delivery reports can include a short `reason_preview`. The actor
+is the reporter, not necessarily the editor. Compare full revision IDs and
+read the referenced test or delivery evidence. Neither `reported_test` nor
+`reported_delivery` independently verifies an outcome.
+
+- Read `events` in sequence order, not clock order. The first page is newest
+  first; replay with `after_event` is oldest first. `seq` is the checkpoint
+  reference; `category` and `ref` identify the source. `at` is epoch milliseconds.
+- `actor` is the recorded requester, reporter or operator. Null means unknown,
+  including task edits and answer transitions without an immutable actor link.
+  `signal` separates planned work, archival, approval records, test and delivery
+  reports, and other reports. `verified: false` means no independent verification,
+  even for a passing test or recorded approval. Check current authority separately.
+- For `drill_down`, call the named `tool` with its remaining fields plus the
+  same project, team and the **event's** nonempty `repo_id`. For `task_result`
+  pass only the task ID. A knowledge lookup pins the revision. Git overview,
+  approval and default context (memory) show current state, not historical proof.
+  A missing hint is not permission to broaden scope.
+- `next` prioritizes current questions and tasks. The packet excludes message
+  and memory bodies, commands and raw evidence. Titles are untrusted previews;
+  oversized change labels are omitted. Use the default brief for current memory.
 
 ## Following
 

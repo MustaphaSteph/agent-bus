@@ -39,6 +39,23 @@ esac
   const scope = { project: "context-fixture", team: "review" };
   const revision = { ...scope, by_agent: "context-fixture", key: "plan", expected_version: 0, kind: "plan", status: "active", title: "Plan", summary: "Small summary", content: "Full source detail only on demand" };
   assert.equal((await call("knowledge_write", revision)).version, 1);
+  const briefInput = { ...scope, query: "summary", budget_chars: 1024 };
+  assert(tools.tools.find(t => t.name === "project_context")!.inputSchema.properties?.query);
+  const packet = await client.callTool({ name: "project_context", arguments: briefInput });
+  const raw = (packet.content as Array<{text: string}>)[0]!.text;
+  assert(!packet.isError && raw.length <= 1024);
+  const focused = JSON.parse(raw);
+  assert.equal(focused.items.length, 1);
+  assert(!raw.includes(revision.content));
+  const { tool, input } = focused.items[0].lookup;
+  assert.equal((await call(tool, input)).content, revision.content);
+  assert.deepEqual(JSON.parse(execFileSync(resolve("node_modules/.bin/tsx"), [
+    "src/cli/index.ts", "context", "--project", scope.project, "--team", scope.team,
+    "--query", briefInput.query, "--budget-chars", "1024"
+  ], { env, encoding: "utf8" })), focused);
+  for (const invalid of [{ view: "catch_up" }, { limit: 5 }, { budget_chars: 1023 }, { query: " " }])
+    await assert.rejects(call("project_context", { ...briefInput, ...invalid }));
+  assert.equal((await call("project_context", { ...briefInput, team: "other" })).status, "no_match");
   const search = await call("knowledge_search", { ...scope, query: "summary" });
   assert.equal(search.items.length, 1);
   assert(!("content" in search.items[0]));

@@ -169,6 +169,25 @@ export interface ProjectContextResult {
   truncated: boolean;
   provenance: "caller_reported";
 }
+export const checkStates = ["unknown", "none", "pending", "failed", "passed", "other"] as const;
+export const submittedReviewStates = ["APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED"] as const;
+export const checkRunUrl = /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/(?:runs\/\d+|actions\/runs\/\d+(?:\/job\/\d+)?)$/;
+export function matchesCheckRun(url: string, repository: string): boolean {
+  return url.length <= 512 && checkRunUrl.test(url) && url.startsWith("https://github.com/" + repository + "/")
+    && !repository.split("/").some(part => part === "." || part === "..");
+}
+const prChecks = z.object({
+  state: z.enum(checkStates),
+  failed: z.array(z.object({
+    name: z.string().trim().min(1).max(160).regex(/^[^\x00-\x1f\x7f]+$/),
+    url: z.string().max(512).regex(checkRunUrl),
+  }).strict()).max(5),
+}).strict().refine(c => c.state === "failed" || !c.failed.length, "Only failed checks can have failure links");
+const prReviews = z.object({
+  state: z.enum(["unknown", "none", "observed"]),
+  states: z.array(z.enum(submittedReviewStates)).max(4),
+}).strict().refine(r => (r.state === "observed") === (r.states.length > 0) && new Set(r.states).size === r.states.length,
+  "Expected distinct observed review states");
 export interface GitProviderObservation {
   revision_comparison?: {revision:string;target_sha:string;status:"ahead"|"behind"|"diverged"|"identical";
     ahead_by:number;behind_by:number;target_contains_revision:boolean};
@@ -185,6 +204,8 @@ export interface GitProviderObservation {
     base_ref: string;
     merged_at: string | null;
     merge_commit_sha: string | null;
+    checks?: z.infer<typeof prChecks>;
+    reviews?: z.infer<typeof prReviews>;
   }>;
   truncated: boolean;
 }
@@ -294,6 +315,10 @@ export const searchKnowledgeSchema = z.object({
 });
 export const getKnowledgeSchema = z.object({ ...scope, key: text(128), repo_id: scopeName.optional(), version: count.min(1).optional() }).strict();
 export const knowledgeChangesSchema = z.object({ ...filters, ...preview, after_cursor: count.default(0) }).strict();
+export const focusedBriefSchema = z.object({
+  ...scope, repo_id: scopeName.optional(), query: text(500),
+  budget_chars: z.number().int().min(1024).max(32000).default(4000),
+}).strict();
 export const projectContextSchema = z.object({ ...scope, ...preview, repo_id: scopeName.optional() }).strict();
 export const gitSnapshotSchema = z.object({
   observed_at: count, head: text(128).nullable(), branch: text(1024).nullable(),
@@ -318,8 +343,13 @@ export const gitSnapshotSchema = z.object({
       number: count.min(1), url: z.string().max(2048).url().refine(s => /^https:\/\//i.test(s), "PR URL must use HTTPS"),
       state: z.enum(["open", "closed"]), head_sha: text(128), base_ref: text(1024),
       merged_at: z.string().max(64).datetime({ offset: true }).nullable(), merge_commit_sha: text(128).nullable(),
-    }).strict()).max(100), truncated: z.boolean(),
-  }).strict().optional(),
+      checks: prChecks.optional(), reviews: prReviews.optional(),
+    }).strict().refine(pr => !(pr.checks || pr.reviews) || /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(pr.head_sha),
+      "Check and review observations require a full PR head SHA")).max(100), truncated: z.boolean(),
+  }).strict().refine(provider => provider.pull_requests.every(pr => !(pr.checks || pr.reviews) ||
+    (pr.url === `https://github.com/${provider.repository}/pull/${pr.number}` &&
+      pr.checks?.failed.every(link => matchesCheckRun(link.url, provider.repository)) !== false)),
+    "PR and check links must match the provider repository").optional(),
   coverage: z.object({ files_truncated: z.boolean(), ignored_files: z.literal(false), remote: z.enum(["cached", "unavailable"]) }).strict(),
 }).strict().refine(o => JSON.stringify(o).length <= 128000, "snapshot exceeds 128000 chars")
   .refine(o=>!o.provider?.revision_comparison ||

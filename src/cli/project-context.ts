@@ -114,6 +114,7 @@ export function registerProjectContextCommands(program: Command): void {
     .option("--path <path>", "exact file").option("--kind <kind>", "knowledge kind")
     .action(opts => run("knowledge_changes", input(opts)));
   preview(scope(program.command("context").description("Bounded project brief with evidence references; fetch details only as needed")))
+    .option("--query <text>", "Find recent project evidence; omit --limit and --preview-chars")
     .action(opts => run("project_context", input(opts)));
   scope(program.command("git-overview").description("Reported worktrees, freshness and overlapping files; never a deployment claim"))
     .option("--clone <id>", "clone ID").option("--worktree <id>", "worktree ID")

@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import kleur from "kleur";
 import {
   activityTimeline,
@@ -27,6 +27,7 @@ import {
   taskResult,
   readyTaskIds,
   timeseries,
+  whois,
   writeLocalGoalStatus,
   writeLocalQuestion,
   type MessagePreview,
@@ -51,9 +52,13 @@ import { liveCss, liveScript } from "../core/live-view.js";
 import { readProjectPulse } from "../bus.js";
 import { workspaceHeader, workspaceIcons } from "./workspace-ui.js";
 import { workspaceClient } from "./workspace-client.js";
+import { teamSetupClient, teamSetupCss } from "./team-setup-ui.js";
+import { overviewClient, overviewCss, overviewSummary } from "./team-overview.js";
+import { autonomyCss, autonomyScript } from "./autonomy-ui.js";
 import { workspaceCss } from "./workspace-style.js";
 import { handleHumanApi } from "./human-api.js";
 import { handleCoordination } from "../core/coordination.js";
+import { autonomy } from "../bus.js";
 import { composerClient, composerCss } from "./conversation-composer.js";
 import { teamDeskCss, teamDeskScript } from "../core/team-desk.js";
 import { taskClient, taskDialog, taskStyles } from "./dashboard-tasks.js";
@@ -104,8 +109,10 @@ export async function startUi(opts: UiOptions = {}): Promise<void> {
       resolveStart();
     });
   });
-  const url = `http://${host}:${port}`;
-  console.log(kleur.green("agent-bus ui"));
+  const address = server.address();
+  const boundPort = address && typeof address !== "string" ? address.port : port;
+  const url = `http://${host.includes(":") ? "[" + host + "]" : host}:${boundPort}`;
+  console.log(kleur.green("agent-bus ui · Local workspace"));
   console.log(`url: ${url}`);
   console.log(`default scope: project=${scope.project ?? "-"} area=${scope.area ?? "-"} team=${scope.team ?? "-"}`);
   console.log(kleur.gray("(switch projects/teams live in the browser — no restart needed)"));
@@ -205,16 +212,54 @@ function sendProposalError(res: ServerResponse, error: unknown, url: URL, isPost
   plain(500, "Proposal unavailable.");
 }
 
+// Stable across heartbeats, but not a re-registration or a change of scope.
+// Bind the dialog to exactly the identities shown, without sending session IDs in headers.
+function roleRosters(agents: ReturnType<typeof whois>): Map<string, string> {
+  const groups = new Map<string, string[]>();
+  for (const a of agents) {
+    const key = JSON.stringify([a.project, a.team, a.area]);
+    const rows = groups.get(key) ?? [];
+    rows.push(JSON.stringify([a.name, a.registered_at, a.session_id, a.paused, a.role, a.capabilities]));
+    groups.set(key, rows);
+  }
+  const versions = new Map<string, string>();
+  for (const [key, rows] of groups) {
+    versions.set(key, createHash("sha256").update(JSON.stringify([key, rows.sort()])).digest("hex"));
+  }
+  return versions;
+}
+
 async function handleRequest(req: IncomingMessage, res: ServerResponse, defaultScope: ScopeOptions, writeToken: string): Promise<void> {
   const url = new URL(req.url ?? "/", "http://agent-bus.local");
   try {
+    if (url.pathname === "/api/autonomy") {
+      res.setHeader("cache-control","no-store");
+      const write = req.method === "POST";
+      if (!write && req.method !== "GET") return sendJson(res,{error:{message:"Unsupported method."}},405);
+      if (!localGoalRequestAllowed(req,writeToken,write))
+        return sendJson(res,{error:{message:"Use the local dashboard."}},403);
+      try {
+        const input = write ? await readJsonBody(req) : {action:"overview", project:url.searchParams.get("project"),
+          team:url.searchParams.get("team") || undefined};
+        return sendJson(res,{...autonomy(input,"operator"),write_token:writeToken});
+      } catch (error) {
+        return sendJson(res,{error:{message:error instanceof BusError ? error.message : "Invalid autonomy request."}},400);
+      }
+    }
     if (url.pathname.startsWith("/api/human/") || url.pathname === "/api/coordination") {
       res.setHeader("cache-control", "no-store");
       if (!localGoalRequestAllowed(req, writeToken, req.method !== "GET")) {
         return sendJson(res, { error: { code: "FORBIDDEN", message: "Use the local dashboard." } }, 403);
       }
-      const handler = url.pathname === "/api/coordination" ? handleCoordination : handleHumanApi;
-      return await handler(req, res, url, writeToken);
+      const roster = req.headers["x-agent-bus-roster"];
+      if (url.pathname === "/api/coordination") {
+        const q = url.searchParams;
+        const project = q.get("project") ?? "";
+        const key = JSON.stringify([project, q.get("team") || null, q.get("area") || null]);
+        return await handleCoordination(req, res, url, writeToken,
+          () => roster === undefined || roster === roleRosters(whois({ project })).get(key));
+      }
+      return await handleHumanApi(req, res, url, writeToken);
     }
     if (await handleSemanticUi(req, res, url, writeToken, {
       navigationAllowed: () => localProposalRequestAllowed(req, false),
@@ -395,7 +440,16 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse, defaultS
       return;
     }
     if (url.pathname === "/api/state") {
-      sendJson(res, buildState(scopeFromQuery(url, defaultScope)));
+      const state = buildState(scopeFromQuery(url, defaultScope));
+      // Scope filters do not isolate names. Do not send other teams' session details.
+      const setup = url.searchParams.get("setup") === "1";
+      sendJson(res, {
+        ...state,
+        ...(url.searchParams.get("overview") === "1" ? { overview: overviewSummary(state.scope, url.searchParams) } : {}),
+        ...(setup ? { occupiedNames: whois().map(agent => agent.name) } : {}),
+        ...(setup || url.searchParams.get("roster") === "1"
+          ? { roleRosters: Object.fromEntries(roleRosters(state.agents)) } : {}),
+      });
       return;
     }
     if (url.pathname === "/api/metrics") {
@@ -605,7 +659,7 @@ function html(): string {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Agent Bus Cockpit</title>
+  <title>Agent Bus Local</title>
   <link rel="stylesheet" href="/app.css" />
 </head>
 <body>
@@ -725,7 +779,25 @@ h1,h2,h3,h4,p{margin:0}.mono{font-family:var(--mono)}
 .tlitem .tts{font-family:var(--mono);font-size:10px;color:var(--soft);margin-top:3px}
 .people{padding:8px 18px}
 .pgroup{margin-bottom:18px}
-.pgroup h4{font-size:11px;text-transform:uppercase;letter-spacing:.09em;color:var(--soft);margin:0 0 8px;display:flex;gap:8px;align-items:center}
+.people h3{font-size:14px;color:var(--text);margin:0 0 4px;display:flex;gap:8px;align-items:center}
+.people h3 span{font-weight:500;color:var(--muted)}
+.roster-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+body[data-view=people] :is(.roster-actions,.pacts) button{min-height:36px;min-width:36px;font-size:13px;max-width:100%;white-space:normal}
+body[data-view=people] .pacts{flex-wrap:wrap}
+.people .person .ps{font-size:12px}
+.people .person .ps.muted{color:var(--muted);opacity:1}
+body[data-view=people] .dangerbtn{color:var(--red)}
+.activity-feed{list-style:none;margin:0;padding-inline-start:var(--gutter)}
+.activity-feed .tlitem{grid-template-columns:18px minmax(0,1fr)}
+.activity-feed .tlitem :is(.tts,.tx .src){color:var(--muted)}
+.activity-feed .tts{display:block}
+.activity-feed summary{color:var(--accent);cursor:pointer;padding:6px 0;width:fit-content;max-width:100%}
+.activity-feed details p{white-space:pre-wrap;margin:0}
+@media(max-width:700px),(pointer:coarse){
+ body[data-view=people] :is(.roster-actions,.pacts) button,.activity-feed :is(button,summary){min-height:44px;min-width:44px}
+ .activity-feed summary{padding-block:12px}
+}
+@media(prefers-reduced-motion:reduce){.people .ps.listening i{animation:none}}
 .person{display:grid;grid-template-columns:34px 1fr auto;gap:11px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line-soft)}
 .person .pava2{width:34px;height:34px;border-radius:11px;display:grid;place-items:center;font-size:12px;font-weight:800;color:#04130f;position:relative}
 .person .pava2.online:after{content:"";position:absolute;right:-2px;bottom:-2px;width:10px;height:10px;border-radius:50%;background:var(--green);border:2px solid var(--panel)}
@@ -796,7 +868,7 @@ h1,h2,h3,h4,p{margin:0}.mono{font-family:var(--mono)}
 .pal-row .pt{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pal-row .ph{font-family:var(--mono);font-size:10px;color:var(--soft)}
 .pal-empty{padding:18px;text-align:center;color:var(--soft);font-size:12px}
-` + contextCss() + receiverCheckCss + workspaceCss + taskStyles + composerCss + teamDeskCss;
+` + contextCss() + receiverCheckCss + workspaceCss + taskStyles + composerCss + teamDeskCss + autonomyCss + teamSetupCss + overviewCss;
 }
 
 // Task-notification classification — single source of truth shared by the
@@ -822,7 +894,7 @@ function js(): string {
 // Client script served at /app.js. Plain ES5-ish JS using string concatenation
 // (no template literals) so it lives safely inside this module's template.
 const CLIENT_JS = [
-  "var ui={scopes:null,state:null,metrics:null,sel:{project:'*',team:null,view:'overview'},inited:false,",
+  "var ui={scopes:null,state:null,metrics:null,sel:{project:'*',team:null,view:'overview'},inited:false,hideTaskMsgs:true,",
   "  chat:{msgs:[],cursor:null,hasMore:false,loading:false,scope:'',expanded:{},full:{},atBottom:true}};",
   // task-notification regexes injected from the server's single source of truth (classifyTaskMessage)
   `var TASK_VERB_RE=new RegExp(${JSON.stringify(TASK_VERB_RE.source)},"i"),TASK_STATE_RE=new RegExp(${JSON.stringify(TASK_STATE_RE.source)},"i");`,
@@ -856,14 +928,23 @@ const CLIENT_JS = [
   // scope query for state/metrics/messages
   `const glyph=${JSON.stringify(workspaceIcons)};`,
   workspaceClient,
+  overviewClient,
+  teamSetupClient,
+  autonomyScript,
   taskClient,
   composerClient,
   teamDeskScript,
   `let planKey,closePlan;
   const planPanel=document.getElementById("plan-panel"),planMenu=document.getElementById("plan-menu");
+  const mobileRail=matchMedia("(max-width:820px)");
+  mobileRail.addEventListener("change",()=>planNav(false));
   function planNav(open){
+    const rail=document.getElementById("cockpit-sidebar");
     document.body.classList.toggle("menu-open",open);
     planMenu.setAttribute("aria-expanded",String(open));
+    for(const panel of document.querySelectorAll(".shell > main"))panel.inert=open;
+    if(open)rail.querySelector(".active")?.focus();
+    else if(mobileRail.matches&&rail.contains(document.activeElement))planMenu.focus();
   }
   planMenu.onclick=()=>planNav(!document.body.classList.contains("menu-open"));
   document.addEventListener("keydown",e=>{if(e.key==="Escape")planNav(false)});
@@ -899,6 +980,9 @@ const CLIENT_JS = [
   // main view dispatch
   "function renderMain(){var v=ui.sel.view;var context=['knowledge','decisions','questions','git'].includes(v);document.body.classList.toggle('context-view',context);if(context)return renderContextView();contextUi.request++;contextUi.key=null;if(v==='overview')return renderOverview();if(v==='chat')return renderChat();var BODY=document.getElementById('mainBody');var top=BODY.scrollTop;var lefts=[];BODY.querySelectorAll('.board').forEach(function(b){lefts.push(b.scrollLeft);});var cols=[];BODY.querySelectorAll('.bcol .bbody').forEach(function(b){cols.push(b.scrollTop);});if(v==='kanban')renderKanban();else if(v==='activity')renderActivity();else if(v==='people'){renderPeople();mountPeerControls()}else renderAttention();BODY.scrollTop=top;BODY.querySelectorAll('.board').forEach(function(b,i){if(lefts[i]!=null)b.scrollLeft=lefts[i];});BODY.querySelectorAll('.bcol .bbody').forEach(function(b,i){if(cols[i]!=null)b.scrollTop=cols[i];});}",
   // chat (bubbles)
+  String.raw`function visibleConversation(m){
+    return !ui.hideTaskMsgs||m.assignment_notice!==true;
+  }`,
   "function dayLabel(ms){var d=new Date(ms),t=new Date();return d.toDateString()===t.toDateString()?'Today':d.toLocaleDateString([], {month:'short',day:'numeric'});}",
   "function renderChat(mode){var HEAD=document.getElementById('mainHead'),BODY=document.getElementById('mainBody'),FOOT=document.getElementById('mainFoot');",
   // Team management lives in the Agents view, away from the message stream.
@@ -906,9 +990,8 @@ const CLIENT_JS = [
   "  var answered={};for(var a=0;a<msgs.length;a++){if(msgs[a].reply_to!=null)answered[msgs[a].reply_to]=1;}",
   "  var byId={};for(var b=0;b<msgs.length;b++){byId[msgs[b].id]=msgs[b];}",
   "  var taskByThread={};(ui.state&&ui.state.tasks||[]).forEach(function(t){if(t.thread_id)taskByThread[t.thread_id]=t.id;});",
-  "  var isNotif=function(m){if(m.work_preview||m.kind==='ask'||m.kind==='reply')return false;var c=m.content_preview||'';var n=TASK_VERB_RE.test(c)||TASK_STATE_RE.test(c);var idm=/task #(\\d+)/i.exec(c);return n&&(idm!=null||taskByThread[m.thread_id]!=null);};",
-  "  var shown=ui.hideTaskMsgs?msgs.filter(function(m){return !isNotif(m);}):msgs;var hiddenCount=msgs.length-shown.length;",
-  "  var toggle='<button class=\"chip-toggle '+(ui.hideTaskMsgs?'on':'')+'\" onclick=\"toggleTaskMsgs()\">'+(ui.hideTaskMsgs?'Task updates hidden ('+hiddenCount+')':'Hide task updates')+'</button>';",
+  "  var shown=msgs.filter(visibleConversation);var hiddenCount=msgs.length-shown.length;",
+  "  var toggle='<button class=\"chip-toggle '+(ui.hideTaskMsgs?'on':'')+'\" aria-pressed=\"'+ui.hideTaskMsgs+'\" aria-label=\"Hide task updates\" onclick=\"toggleTaskMsgs()\">'+(ui.hideTaskMsgs?'Task updates hidden ('+hiddenCount+')':'Hide task updates')+'</button>';",
   `  HEAD.innerHTML='<div class="ttl">Conversations</div><div class="meta">'+toggle+'</div>';`,
   "  var html='';if(ui.chat.hasMore)html+='<div class=\"loadmore\"><button onclick=\"loadEarlier()\">↑ Load earlier</button></div>';",
   "  if(!shown.length)html+='<div class=\"empty\">'+(hiddenCount?'Only task notifications here ('+hiddenCount+' hidden).':'No messages in this scope yet.')+'</div>';",
@@ -981,11 +1064,68 @@ const CLIENT_JS = [
     byId('mainFoot').innerHTML='<span class="count">'+tasks.length+(tasks.length===1?' task':' tasks')+'</span><button class="promptbtn" onclick="copyBoardPrompt(this)">Copy coordinator prompt</button>';
   }`,
   // activity
-  "function renderActivity(){var HEAD=document.getElementById('mainHead'),BODY=document.getElementById('mainBody'),FOOT=document.getElementById('mainFoot');var items=(ui.state.activity||[]).slice().reverse();HEAD.innerHTML='<div class=\"view-head\"><div class=\"vt\">Activity</div><div class=\"vsub\">recent first</div></div>';BODY.innerHTML='<div class=\"tlfeed\">'+(items.length?items.map(function(it){return '<div class=\"tlitem\"><div class=\"td '+esc(it.source)+'\"></div><div><div class=\"tx\"><span class=\"src\">'+esc(it.source.replace('_',' '))+'</span>'+esc(it.summary)+'</div>'+workPreviewHtml(it.message)+'<div class=\"tts\">'+fmtTime(it.at)+' · '+ago(it.at)+' ago</div></div></div>';}).join(''):'<div class=\"empty\">No activity yet.</div>')+'</div>';FOOT.innerHTML='<span class=\"count\">'+items.length+' events</span><span class=\"readonly\">read-only</span>';}",
+  `function renderActivity(){
+    const head=byId('mainHead'),body=byId('mainBody'),items=(ui.state.activity||[]).slice().reverse();
+    const expanded=new Set([...body.querySelectorAll('.activity-feed details[open]')].map(d=>d.closest('li').id));
+    const active=document.activeElement, event=active.closest('.activity-feed li');
+    head.innerHTML='<div class="view-head"><h2>Activity</h2><span class="vsub">Newest first</span></div>';
+    body.innerHTML=items.length?'<ol class="tlfeed activity-feed" aria-label="Recent events">'+items.map(it=>{
+      const id='event-'+it.source+'-'+it.id, date=new Date(it.at);
+      const record=it.message||it.event||it.test_result||it.decision||it.memory;
+      const scope=[ui.sel.project==='*'&&(record?.project||'Unscoped'),!ui.sel.team&&(record?.team||'No team')].filter(Boolean);
+      const label=it.source.replaceAll('_',' '), summary=it.summary;
+      const content=summary.length>360?esc(summary.slice(0,240))+'…<details '+(expanded.has(id)?'open':'')+
+        '><summary>Full '+esc(label)+' #'+it.id+'</summary><p>'+esc(summary)+'</p></details>':esc(summary);
+      return '<li class="tlitem" id="'+esc(id)+'"><span aria-hidden="true" class="td '+esc(it.source)+'"></span><div>'+
+        '<div class="tx"><span class="src">'+esc(label)+'</span>'+content+'</div>'+workPreviewHtml(it.message)+
+        '<div class="tts"><time datetime="'+date.toISOString()+'">'+date.toLocaleDateString()+' · '+fmtTime(it.at)+'</time>'+
+        (scope.length?' · '+esc(scope.join(' / ')):'')+'</div></div></li>';
+    }).join('')+'</ol>':'<p class="empty">No activity yet.</p>';
+    byId('mainFoot').innerHTML='<span class="count">'+items.length+(items.length===1?' event':' events')+'</span><span class="readonly">Read-only</span>';
+    if(event)byId(event.id)?.querySelector(active.localName)?.focus({preventScroll:true});
+  }`,
   // people
   "var PORDER=['Blocked','Waiting review','Working','Idle','Stale / away','Sleeping'];",
   "function pbucket(a){if(a.presence==='paused')return 'Sleeping';if(a.presence==='stale')return a.status==='sleeping'?'Sleeping':'Stale / away';if(a.status==='blocked')return 'Blocked';if(a.status==='waiting_review')return 'Waiting review';if(a.status==='sleeping')return 'Sleeping';if(a.status==='working')return 'Working';return 'Idle';}",
-  "function renderPeople(){var HEAD=document.getElementById('mainHead'),BODY=document.getElementById('mainBody'),FOOT=document.getElementById('mainFoot');var agents=ui.state.agents||[];var teamAction=(ui.sel.project!=='*'&&ui.sel.project!=='__null__'&&ui.sel.team&&ui.sel.team!=='__null__')?'<button class=\"dangerbtn\" onclick=\"deleteCurrentTeam()\">Delete team</button>':'';HEAD.innerHTML='<div class=\"view-head\"><div class=\"vt\">Agents <span class=\"vsub\">· '+agents.length+' agents · '+ui.state.stats.online+' online</span></div><div>'+teamAction+'</div></div>';if(!agents.length){BODY.innerHTML='<div class=\"empty\">No agents have joined this team yet.</div>';FOOT.innerHTML='';return;}var groups={};agents.forEach(function(a){var b=pbucket(a);(groups[b]=groups[b]||[]).push(a);});BODY.innerHTML='<div class=\"people\">'+PORDER.filter(function(g){return groups[g];}).map(function(g){return '<div class=\"pgroup\"><h4>'+g+' <span style=\"color:var(--soft);font-family:var(--mono)\">'+groups[g].length+'</span></h4>'+groups[g].map(function(a){var caps=capGroups(a.capabilities||[]);var ring=a.presence==='online'?'online':a.presence==='stale'?'stale':'';var seen=a.age_s<60?a.age_s+'s':a.age_s<3600?Math.round(a.age_s/60)+'m':Math.round(a.age_s/3600)+'h';var stale=(a.presence==='stale'||a.presence==='paused');var bus=a.bus_version||'pre-0.30';var vstale=ui.state.version&&a.bus_version!==ui.state.version;var busHtml='bus '+esc(bus)+(vstale?' <span class=\"vwarn\" title=\"running an older agent-bus than this cockpit ('+esc(ui.state.version)+'); restart the session to update\">⟳ restart to update</span>':'');var listenPill=a.listening?'<span class=\"ps listening\" title=\"in a blocking inbox wait right now — messages will be picked up promptly\"><i></i>listening</span>':'';return '<div class=\"person\">'+agentBadge(a.name)+'<div><div class=\"pn\">'+esc(a.name)+'</div><div class=\"pm\">'+esc(a.role||'agent')+(caps?' · '+esc(caps):'')+' · #'+esc(a.team||'none')+' · '+busHtml+' · seen '+seen+(a.active_task_id?' · task #'+a.active_task_id:'')+'</div></div><div class=\"pacts\">'+listenPill+'<span class=\"ps '+(stale?'muted':esc(a.status))+'\" title=\"last reported: '+esc(a.status)+'\">'+esc(a.status)+(stale?' · stale':'')+'</span><button class=\"dangerbtn\" onclick=\"deleteMember(\\''+esc(a.name)+'\\')\">Remove</button></div></div>';}).join('')+'</div>';}).join('')+'</div>';FOOT.innerHTML='<span class=\"count\">'+agents.length+' agents</span><span class=\"readonly\"></span>';}",
+  `function renderPeople(){
+    const head=byId('mainHead'),body=byId('mainBody'),agents=ui.state.agents||[];
+    const active=document.activeElement;
+    // Mention, team and receiver controls are appended synchronously after this render.
+    if(active.matches('.roster-actions button,.people .pacts button')){
+      const name=active.closest('.person')?.dataset.agent;
+      queueMicrotask(()=>{
+        if(document.activeElement!==document.body||ui.sel.view!=='people')return;
+        const buttons=document.querySelectorAll('.roster-actions button,.people .pacts button');
+        const next=[...buttons].find(b=>b.closest('.person')?.dataset.agent===name&&b.textContent===active.textContent);
+        (next||head.querySelector('h2'))?.focus();
+      });
+    }
+    const {project,team}=ui.sel;
+    const exact=value=>value&&value!=='*'&&value!=='__null__';
+    const teamAction=exact(project)&&exact(team)?'<button class="dangerbtn" onclick="deleteCurrentTeam()" aria-label="Delete team '+esc(team)+'">Delete team</button>':'';
+    const online=agents.filter(a=>a.presence==='online').length;
+    head.innerHTML='<div class="view-head"><h2 tabindex="-1">Agents <span class="vsub">'+online+' online</span></h2><div class="roster-actions">'+teamAction+'</div></div>';
+    const groups=Map.groupBy(agents,pbucket);
+    body.innerHTML=agents.length?'<div class="people">'+PORDER.filter(g=>groups.has(g)).map(g=>{
+      const members=groups.get(g);
+      return '<section class="pgroup"><h3>'+g+' <span>'+members.length+'</span></h3>'+members.map(a=>{
+        const stale=a.presence==='stale'||a.presence==='paused';
+        const seen=a.age_s<60?a.age_s+'s':a.age_s<3600?Math.round(a.age_s/60)+'m':Math.round(a.age_s/3600)+'h';
+        const meta=[project==='*'&&(a.project||'Unscoped'),a.team?'#'+a.team:'No team',a.role,capGroups(a.capabilities||[]),
+          a.bus_version&&'Bus '+a.bus_version,'Seen '+seen+' ago',a.active_task_id&&'Task #'+a.active_task_id].filter(Boolean);
+        const version=a.bus_version&&ui.state.version&&a.bus_version!==ui.state.version?
+          ' · <span class="vwarn">Version differs from dashboard ('+esc(ui.state.version)+')</span>':'';
+        const listening=a.listening?'<span class="ps listening"><i></i>Listening</span>':'';
+        return '<div class="person" role="group" aria-label="'+esc(a.name)+'" data-agent="'+esc(a.name)+'">'+
+          '<span aria-hidden="true">'+agentBadge(a.name)+'</span><div><div class="pn">'+esc(a.name)+'</div>'+
+          '<div class="pm">'+esc(meta.join(' · '))+version+'</div></div><div class="pacts">'+listening+
+          '<span class="ps '+(stale?'muted':esc(a.status))+'">'+esc(a.status.replaceAll('_',' '))+(stale?' · '+esc(a.presence):'')+'</span>'+
+          '<button class="dangerbtn" aria-label="Remove '+esc(a.name)+'">Remove</button></div></div>';
+      }).join('')+'</section>';
+    }).join('')+'</div>':'<p class="empty">No agents in this scope.</p>';
+    body.querySelectorAll('.person .dangerbtn').forEach(b=>b.onclick=()=>deleteMember(b.closest('.person').dataset.agent));
+    byId('mainFoot').innerHTML='<span class="count">'+agents.length+(agents.length===1?' agent':' agents')+'</span>';
+  }`,
   // attention
   "function attnRows(b){var rows=[];b.blocked_tasks.forEach(function(t){rows.push({sev:'blocked',label:'BLOCKED',id:t.id,title:t.title,note:t.blocked_reason||'no reason recorded',at:t.updated_at});});(b.overdue_tasks||[]).forEach(function(t){rows.push({sev:'blocked',label:'OVERDUE',id:t.id,title:t.title,note:'deadline passed',at:t.deadline_at||t.updated_at});});(b.checkin_due_tasks||[]).forEach(function(t){rows.push({sev:'ack',label:'CHECK-IN',id:t.id,title:t.title,note:'check-in due from '+(t.claimed_by||t.pending_assignee||'?'),at:t.checkin_at||t.updated_at});});b.stale_tasks.forEach(function(t){rows.push({sev:'stale',label:'STALE',id:t.id,title:t.title,note:'holder '+(t.claimed_by||'?')+' went quiet',at:t.updated_at});});b.waiting_review.forEach(function(t){rows.push({sev:'review',label:'REVIEW',id:t.id,title:t.title,note:'needs a verifier to approve',at:t.updated_at});});b.waiting_acknowledgement.forEach(function(t){rows.push({sev:'ack',label:'ACK',id:t.id,title:t.title,note:'assigned to '+(t.pending_assignee||t.claimed_by||'?')+', not acknowledged',at:t.updated_at});});b.scope_conflicts.forEach(function(c){rows.push({sev:'conflict',label:'CONFLICT',id:c.task_id,title:c.title,note:'edit scope overlaps '+c.conflicts.map(function(x){return '#'+x.task_id;}).join(', '),at:0});});return rows;}",
   // view item clicks + boot

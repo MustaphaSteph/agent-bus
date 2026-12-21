@@ -225,9 +225,10 @@ export function registerCloudContextCommands(cloud: Command, host: () => string,
     .description("Read a bounded project brief without loading every memory")
     .requiredOption("--project <name>", "exact project").option("--team <name>", "exact team")
     .option("--repo <id>", "logical repository ID").option("--budget-chars <n>", "character budget, not tokens", Number)
+    .option("--query <text>", "Find recent project evidence with source references")
     .action(async (workspace, opts) => {
       const token = await connect(workspace);
-      console.log(JSON.stringify(await call(host(), workspace, token, "project_context", { project: opts.project, team: opts.team, repo_id: opts.repo, budget_chars: opts.budgetChars }), null, 2));
+      console.log(JSON.stringify(await call(host(), workspace, token, "project_context", { project: opts.project, team: opts.team, repo_id: opts.repo, budget_chars: opts.budgetChars, query: opts.query }), null, 2));
     });
   cloud.command("knowledge <workspace>")
     .description("Call a scoped knowledge operation using JSON input")

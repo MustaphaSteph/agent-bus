@@ -1,10 +1,11 @@
 import * as bus from "../bus.js";
+import { workspaceIcons as icons } from "./workspace-ui.js";
 import { compareKnowledgeRevisions } from "../core/knowledge-compare.js";
 import { ReadEditReservations } from "../core/edit-reservations.js";
 import {
   KNOWLEDGE_KINDS, KNOWLEDGE_STATUSES, getKnowledgeSchema, gitOverviewSchema,
   knowledgeChangesSchema, parseProjectInput, projectContextSchema, searchKnowledgeSchema,
-  type GitOverviewResult, type GitSnapshot, type Knowledge, type KnowledgePreview,
+  matchesCheckRun, type GitProviderObservation, type GitOverviewResult, type GitSnapshot, type Knowledge, type KnowledgePreview,
   type KnowledgeSearchResult, type ProjectContextResult,
 } from "../core/project-context.js";
 import { BusError } from "../util/errors.js";
@@ -127,10 +128,12 @@ export function renderKnowledgeItems(items: KnowledgePreview[]): string {
   return items.map(item => `<article class="ctx-entry">
     <div class="ctx-row"><h3>${entryButton(item, item.title)}</h3>
       <div class="ctx-meta"><strong>${item.pinned ? "Pinned / " : ""}${item.kind === "goal_status" ? "Goal status" : e(item.kind)}</strong> / ${e(item.status)} / v${e(item.version)}</div></div>
-    <p class="ctx-summary">${e(item.summary)}${item.preview_truncated ? " (summary truncated)" : ""}</p>
+    <p class="ctx-summary">${e(item.summary)}${item.preview_truncated ? "..." : ""}</p>
     <div class="ctx-meta ctx-facts"><span>${e(item.repo_id ?? "Project-level")} / ${e(item.kind === "goal_status" ? item.key.slice(GOAL_STATUS_PREFIX.length) : item.key)}</span>
       <span>${e(item.by_agent)} / <time datetime="${date(item.created_at)}" title="${date(item.created_at)}">${date(item.created_at).slice(0,16).replace("T"," ")} UTC</time></span>
-      <span>${e(item.path_count)} ${item.path_count === 1 ? "path" : "paths"} / ${e(item.evidence_count)} ${item.evidence_count === 1 ? "reference" : "references"} / caller-reported</span></div>
+      ${item.path_count ? `<span>${item.path_count} ${item.path_count === 1 ? "path" : "paths"}</span>` : ""}
+      ${item.evidence_count ? `<span>${item.evidence_count} ${item.evidence_count === 1 ? "reference" : "references"}</span>` : ""}
+      <span>Caller-reported</span></div>
     ${assessmentSummaryHtml((item as KnowledgePreview & {assessment_summary?:unknown}).assessment_summary,item.version)}
   </article>`).join("");
 }
@@ -277,6 +280,28 @@ function renderLocalGoalForm(goal: GoalStatusResult | null, destination: string)
     <template id="ctxRefTemplate">${evidence()}</template><template id="ctxCheckTemplate">${check()}</template><template id="ctxThreadTemplate">${cursor("thread")}</template><template id="ctxTaskTemplate">${cursor("task")}</template></form>`;
 }
 
+function renderFocusedBrief(result: ReturnType<typeof bus.focusedProjectBrief>): string {
+  const { items, scope } = result;
+  const status = result.status === "no_match" ? "No matches in recent evidence."
+    : result.status === "budget_exhausted" ? "Matches exceed the brief budget. Narrow your search."
+    : `${items.length} ${items.length === 1 ? "match" : "matches"}${result.truncated ? " shown. More matches omitted." : ""}`;
+  return `<div class="ctx-row"><strong>${e(status)}</strong>
+    <span class="ctx-meta">${e(scope.project)} / ${e(scope.team ?? "Unteamed")} / ${e(scope.repo_id ?? "Project-level")}</span></div>
+    ${note(result.caution)}` + items.map(item => {
+    const iso = date(item.at);
+    const lookup = Object.keys(item.lookup).length
+      ? `<pre class="ctx-content">${e(JSON.stringify(item.lookup, null, 2))}</pre>`
+      : note("No lookup available in this scope.");
+    return `<article class="ctx-entry">
+      <div class="ctx-meta ctx-facts"><span><strong>${e(item.kind)}</strong> / <code>${e(item.id)}</code></span>
+        <time datetime="${e(iso)}" title="${e(iso)}">${e(iso.slice(0, 19).replace("T", " "))} UTC</time>
+        ${item.flags?.length ? `<strong>${e(item.flags.join(" / "))}</strong>` : ""}</div>
+      <h3>${e(item.title)}</h3><p class="ctx-summary">${e(item.text)}</p>
+      <details><summary aria-label="Source lookup: ${e(item.kind)} ${e(item.id)}">Source lookup</summary>${lookup}</details>
+    </article>`;
+  }).join("");
+}
+
 export function renderProjectContext(result: ProjectContextResult): string {
   return `<h3 class="ctx-section">Active knowledge</h3>${result.truncated && !result.knowledge.length ? empty("No entries included in this partial brief.") : renderKnowledgeItems(result.knowledge)}
     <h3 class="ctx-section">Tasks</h3>${result.tasks.length ? result.tasks.map(task => `<article class="ctx-entry"><h3>#${e(task.id)} ${e(task.title)}</h3><p class="ctx-meta">${e(task.state)} / owner: ${e(task.claimed_by ?? "Unassigned")}</p></article>`).join("") : empty(result.repo_id ? "Tasks are only included without a repository filter." : result.truncated ? "No tasks included in this partial brief." : "No active tasks for this team.")}
@@ -302,12 +327,27 @@ function renderProviderComparison(snapshot: GitSnapshot): string {
     ${field("Target ahead / behind", `${comparison.ahead_by} / ${comparison.behind_by}`)}
     ${field("Selected target SHA contains revision", comparison.target_contains_revision ? "Yes" : "No")}</dl></section>`;
 }
+function renderPullRequest(pr: GitProviderObservation["pull_requests"][number], repository: string): string {
+  const { checks, reviews } = pr;
+  const checkLabels = { passed: "Passed", pending: "Pending", failed: "Failed", unknown: "Unknown",
+    none: "None reported", other: "Other conclusions" };
+  const reviewLabels = { APPROVED: "Approved", CHANGES_REQUESTED: "Changes requested", COMMENTED: "Commented", DISMISSED: "Dismissed" };
+  const links = checks?.state === "failed" ? checks.failed.filter(link => matchesCheckRun(link.url, repository))
+    .map(link => `<a class="ctx-link ctx-check-run" href="${e(link.url)}" target="_blank" rel="noopener noreferrer">${icons.link}<span>${e(link.name)}</span></a>`).join("") : "";
+  return `<dl class="ctx-fields">${field("PR", `#${pr.number}`)}${field("URL", pr.url)}${field("State", pr.state)}
+    ${field("Head SHA", pr.head_sha)}
+    ${checks ? field("Head check runs", checkLabels[checks.state]) : ""}
+    ${links ? `<dt>Failed runs</dt><dd>${links}</dd>` : ""}
+    ${reviews ? field("Head review events", reviews.state === "observed" ? reviews.states.map(s => reviewLabels[s]).join(" / ") :
+      reviews.state === "none" ? "None reported" : "Unknown") : ""}
+    ${field("Base ref", pr.base_ref)}${field("Provider merge time", pr.merged_at ?? "Not reported")}${field("Merge commit SHA", pr.merge_commit_sha)}</dl>`;
+}
 export function renderGitOverview(result: GitOverviewResult, owners: Map<number, ContextTaskOwner> = new Map(), continuation = false): string {
   const observations = result.observations.map(row => {
     const snap = row.observation;
     const owner = row.task_id === null ? undefined : owners.get(row.task_id);
     const provider = snap.provider;
-    const providerHtml = provider ? `<details><summary>Provider PR evidence (${e(provider.pull_requests.length)})</summary><dl class="ctx-fields">${field("Source", provider.source)}${field("Repository", provider.repository)}${field("Observed", date(provider.observed_at))}${field("Target branch", provider.target_branch)}${field("Target SHA", provider.target_sha)}</dl>${renderProviderComparison(snap)}${provider.pull_requests.map(pr => `<dl class="ctx-fields">${field("PR", `#${pr.number}`)}${field("URL", pr.url)}${field("State", pr.state)}${field("Head SHA", pr.head_sha)}${field("Base ref", pr.base_ref)}${field("Provider merge time", pr.merged_at ?? "Not reported")}${field("Merge commit SHA", pr.merge_commit_sha)}</dl>`).join("")}${provider.truncated ? note("Provider results truncated.") : ""}${note("Historical provider observations; merge method, reversal and deployment are not inferred.")}</details>` : "";
+    const providerHtml = provider ? `<details><summary>Provider PR evidence (${e(provider.pull_requests.length)})</summary><dl class="ctx-fields">${field("Source", provider.source)}${field("Repository", provider.repository)}${field("Observed", date(provider.observed_at))}${field("Target branch", provider.target_branch)}${field("Target SHA", provider.target_sha)}</dl>${renderProviderComparison(snap)}${provider.pull_requests.map(pr => renderPullRequest(pr, provider.repository)).join("")}${provider.truncated ? note("Provider results truncated.") : ""}${note("Historical provider observations; merge method, reversal and deployment are not inferred.")}</details>` : "";
     const status = row.stale ? "Stale / current state unknown" : row.status === "unknown" ? "Unknown" : `Observed ${row.status}`;
     const comparison = snap.target_ancestor === null ? "Unknown" : snap.target_ancestor ? "HEAD is an ancestor of target" : "HEAD is not an ancestor of target";
     return `<article class="ctx-entry ctx-git"><div class="ctx-row"><h3>${e(row.repo_id)}</h3><p class="ctx-status ${row.stale || row.status !== "clean" ? "ctx-warning" : ""}" data-git-age="${e(row.age_ms)}" data-git-threshold="${e(result.stale_after_ms)}" data-git-status="${e(row.status)}" data-git-stale="${e(row.stale)}">${e(status)}</p></div>
@@ -457,11 +497,14 @@ export function contextResponse(url: URL, method = "GET"): { html: string } {
     }
     case "/api/context/knowledge": {
       if (params.getAll("commit").length > 1) throw new BusError("INVALID_INPUT", "Specify a single cited commit");
+      if (params.has("pinned") && (params.getAll("pinned").length !== 1 || params.get("pinned") !== "true"))
+        throw new BusError("INVALID_INPUT", "Expected a single pinned=true filter");
       for (const k of ["order","rank_cursor","before_cursor"]) {
         if (params.getAll(k).length > 1) throw new BusError("INVALID_INPUT", "Duplicate search order or cursor");
       }
       const input = parseProjectInput(searchKnowledgeSchema, {
         ...scope, ...repo, ...limits, query: params.get("query") ?? "",
+        ...(params.has("pinned") ? { pinned: true } : {}),
         ...(params.has("commit") ? { commit: params.get("commit") } : {}),
         ...(params.has("order") ? { order: params.get("order") } : {}),
         ...(params.has("rank_cursor") ? { rank_cursor: params.get("rank_cursor") } : {}),
@@ -470,7 +513,11 @@ export function contextResponse(url: URL, method = "GET"): { html: string } {
         ...(params.get("status") ? { status: params.get("status") } : {}),
         ...(params.get("path") ? { path: params.get("path") } : {}),
       });
-      return { html: renderKnowledgeSearch(bus.searchKnowledge(input), params.has("rank_cursor") || params.has("before_cursor")) };
+      const result = bus.searchKnowledge(input);
+      const continuation = params.has("rank_cursor") || params.has("before_cursor");
+      if (input.pinned && !result.items.length && !result.required_chars && !continuation)
+        return { html: empty("No pinned entries match these filters.") };
+      return { html: renderKnowledgeSearch(result, continuation) };
     }
     case "/api/context/detail": {
       const input = parseProjectInput(getKnowledgeSchema, {
@@ -497,6 +544,11 @@ export function contextResponse(url: URL, method = "GET"): { html: string } {
         <div><dt>After (v${version})</dt><dd><pre class="ctx-content">${e(change.after)}</pre></dd></div></dl></section>`).join("") : empty("No field changes."))};
     }
     case "/api/context/brief":
+      if (params.has("query")) {
+        if (params.getAll("query").length !== 1) throw new BusError("INVALID_INPUT", "Specify a single brief query.");
+        const query = params.get("query")!.trim();
+        return { html: renderFocusedBrief(bus.focusedProjectBrief({ ...scope, ...repo, query })) };
+      }
       return { html: renderProjectContext(bus.projectContext(parseProjectInput(projectContextSchema, { ...scope, ...repo, ...limits }))) };
     case "/api/context/changes": {
       const input = parseProjectInput(knowledgeChangesSchema, { ...scope, ...repo, ...limits, after_cursor: Number(params.get("after_cursor") ?? 0) });
@@ -530,6 +582,10 @@ export function contextCss(): string {
 .ctx-toolbar,.ctx-results,.ctx-command,#ctxScopeNotice{font-family:system-ui,-apple-system,sans-serif;letter-spacing:0}
 .ctx-toolbar{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,max(128px,16%)),1fr));align-items:end;gap:10px 8px;padding:12px 14px;border-bottom:1px solid var(--line);container-type:inline-size}
 .ctx-toolbar button{text-align:center}
+.ctx-toolbar .ctx-browse{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:4px 12px}
+.ctx-toolbar .ctx-browse button{display:inline-flex;align-items:center;gap:6px;border:0;border-radius:0;background:none;padding:4px 0;min-height:30px;color:var(--muted)}
+.ctx-toolbar .ctx-browse button:hover,.ctx-toolbar .ctx-browse button[aria-pressed=true]{color:var(--accent)}
+.ctx-toolbar .ctx-browse button[aria-pressed=true]{box-shadow:inset 0 -2px var(--accent)}
 .ctx-toolbar .advanced{grid-column:1/-1;color:var(--muted);font-size:13px}
 .advanced summary{cursor:pointer;padding:6px 0}
 .advanced summary:hover{color:var(--accent)}
@@ -540,6 +596,8 @@ export function contextCss(): string {
 .ctx-toolbar label{display:grid;gap:4px;font-size:12px;color:var(--muted);min-width:0;overflow-wrap:anywhere}
 .ctx-toolbar input,.ctx-toolbar select{width:100%;min-width:0;background:var(--panel-2);border:1px solid var(--line);border-radius:6px;color:var(--text);font:inherit;font-size:13px;height:34px;padding:5px 8px}
 .ctx-toolbar input::placeholder{color:var(--muted);opacity:1}
+.ctx-brief-search span{display:flex;align-items:center;gap:5px}
+@container (min-width:264px){.ctx-brief-search{grid-column:span 2}}
 .ctx-toolbar [type=submit],.ctx-goal-editor [type=submit]{border-color:var(--accent);color:var(--text);background:color-mix(in srgb,var(--accent) 15%,var(--panel));font-weight:600}
 .ctx-toolbar [type=submit]:hover,.ctx-goal-editor [type=submit]:hover{background:color-mix(in srgb,var(--accent) 24%,var(--panel))}
 .ctx-toolbar[hidden],.ctx-toolbar [hidden]{display:none}
@@ -578,6 +636,7 @@ body.context-view .view-head{flex-wrap:wrap;gap:8px}body.context-view .view-head
 @container (min-width:740px){.ctx-question>.ctx-fields,.ctx-goal>.ctx-fields,.ctx-reservation>.ctx-fields{grid-template-columns:150px minmax(0,1fr) 150px minmax(0,1fr)}}
 @container (max-width:420px){.ctx-fields{grid-template-columns:minmax(0,1fr);gap:1px}.ctx-fields dt{margin-top:4px;font-size:12px}}
 .ctx-fields dt{color:var(--muted)}.ctx-fields dd{margin:0;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.ctx-check-run{display:flex;align-items:center;gap:6px;min-height:26px;width:fit-content;max-width:100%}.ctx-check-run svg{flex:none}
 .ctx-detail{padding:12px 0;overflow-wrap:anywhere}.ctx-detail h2{font-size:19px}.ctx-detail h3{font-size:14px;margin:16px 0 5px}
 .ctx-next{margin:12px 0;padding:4px 12px;border-inline-start:3px solid var(--accent);background:var(--panel-2)}
 .ctx-next h3{margin:4px 0}.ctx-next p{font-size:14px}
@@ -802,6 +861,21 @@ function renderContextView(){
     form.querySelector('[type=submit]').insertAdjacentHTML('beforebegin','<label hidden>Review section<select name="section" aria-label="Review section" disabled><option value="worktrees">Worktrees</option><option value="expired_reservations">Expired reservations</option><option value="completed_tasks">Tasks recorded completed</option></select></label><label hidden>Target ref<input name="target_ref" maxlength="300" autocomplete="off" disabled></label><label hidden>Stale after (ms)<input name="stale_after_ms" type="number" min="1000" max="604800000" value="300000" disabled></label><label hidden>Page size<input name="limit" type="number" min="1" max="50" value="20" disabled></label><label hidden>Page budget (characters)<input name="budget_chars" type="number" min="512" max="64000" value="12000" disabled></label>');
   }
   if(!git)form.elements.mode.insertAdjacentHTML('beforeend','<option value="assessment-changes">Assessment changes</option>');
+  if(ui.sel.view==='knowledge'){
+    form.elements.mode.add(new Option('Pinned entries','pinned'),1);
+    var browse=document.createElement('div');
+    browse.className='ctx-browse';browse.setAttribute('role','group');browse.setAttribute('aria-label','Browse memory');
+    browse.innerHTML='<button type="button" data-browse="knowledge">${icons["book-open"]}Entries</button>'+
+      '<button type="button" data-browse="pinned">${icons.layers}Pinned</button>'+
+      '<button type="button" data-browse="brief">${icons["list-checks"]}Project brief</button>'+
+      '<button type="button" data-browse="changes">${icons.history}Revisions</button>';
+    browse.onclick=function(ev){
+      var button=ev.target.closest('button');if(!button)return;
+      form.elements.mode.value=button.dataset.browse;
+      form.elements.mode.dispatchEvent(new Event('change'));
+    };
+    form.prepend(browse);
+  }
   form.elements.project.value=ui.sel.project&&ui.sel.project!=='*'&&ui.sel.project!=='__null__'?ui.sel.project:'';
   form.elements.team.value=ui.sel.team&&ui.sel.team!=='__null__'&&ui.sel.team!=='*'?ui.sel.team:'';
   function updateTeams(){
@@ -814,6 +888,8 @@ function renderContextView(){
   clear.type='button';clear.textContent='Clear filters';clear.title='Keep the project, team, repository and area';
   form.appendChild(clear);
   if(!git){
+    form.querySelector('[type=submit]').insertAdjacentHTML('beforebegin',
+      '<label hidden class="ctx-brief-search"><span>${icons.search}Search brief</span><input type="search" name="brief_query" disabled maxlength="500" autocomplete="off" placeholder="Keywords, path or task ID"></label>');
     var more=document.createElement('details');
     more.className='advanced';
     more.innerHTML='<summary>More filters</summary><div></div>';
@@ -830,32 +906,52 @@ function renderContextView(){
     more.addEventListener('input',countFilters);
   }
   clear.onclick=function(){
-    ['query','order','commit','decision_status','question_state','path','kind','status','clone_id','worktree_id','state','section','stale_after_ms','limit','budget_chars'].forEach(function(k){
+    ['query','brief_query','order','commit','decision_status','question_state','path','kind','status','clone_id','worktree_id','state','section','stale_after_ms','limit','budget_chars'].forEach(function(k){
       var field=form.elements[k];if(!field||field.disabled)return;
       if(field.tagName==='SELECT')field.selectedIndex=0;else field.value=field.defaultValue;
     });
-    if(!git){requireKeywords();countFilters();}
+    if(!git){requireKeywords();countFilters();updateRepositoryHint();}
     invalidate();contextLoad();
   };
   form.onsubmit=function(ev){ev.preventDefault();contextLoad(null,true);};
-  function requireKeywords(){var ranked=form.elements.mode.value==='knowledge'&&form.elements.order.value==='relevance';var q=form.elements.query;q.required=ranked;q.setCustomValidity(ranked&&!q.value.trim()?'Enter keywords for relevance order.':'');}
+  function updateRepositoryHint(){
+    var mode=form.elements.mode.value;
+    var exact=mode==='questions'||(mode==='brief'&&form.elements.brief_query.value.trim());
+    form.elements.repo_id.placeholder=exact?'Project-level only':'All repositories';
+  }
+  function requireKeywords(){var ranked=['knowledge','pinned'].includes(form.elements.mode.value)&&form.elements.order.value==='relevance';var q=form.elements.query;q.required=ranked;q.setCustomValidity(ranked&&!q.value.trim()?'Enter keywords for relevance order.':'');}
   function invalidate(){
     contextUi.request++;contextUi.busy=false;contextUi.goalDraft=null;contextUi.questionDraft=null;contextUi.resultScope=null;contextUi.detailScope=null;
     document.getElementById('ctxStamp').textContent='Not loaded';document.getElementById('ctxScopeNotice').hidden=true;
-    document.getElementById('ctxResults').textContent='Apply the selected scope.';
+    var box=document.getElementById('ctxResults');
+    var message=form.elements.mode.value==='brief'?'':'Apply the selected scope.';
+    if(box.textContent!==message)box.textContent=message;
   }
-  ['project','team','repo_id','area','query','order','commit','decision_status','question_state','path','kind','status','clone_id','worktree_id','state','section','target_ref','stale_after_ms','limit','budget_chars'].forEach(function(k){if(form.elements[k])form.elements[k].addEventListener('input',function(){if(k==='query'||k==='order')requireKeywords();invalidate();});});
+  ['project','team','repo_id','area','query','brief_query','order','commit','decision_status','question_state','path','kind','status','clone_id','worktree_id','state','section','target_ref','stale_after_ms','limit','budget_chars'].forEach(function(k){
+    if(form.elements[k])form.elements[k].addEventListener('input',function(){
+      if(k==='query'||k==='order')requireKeywords();
+      if(form.elements.mode.value==='brief'){
+        if(['project','team','repo_id'].includes(k))form.elements.brief_query.value='';
+        updateRepositoryHint();
+      }
+      invalidate();
+    });
+  });
   function configureMode(){
     var mode=form.elements.mode.value;
-    var filters={knowledge:['query','path','kind','status','commit','order'],goals:['query','status'],
+    var filters={knowledge:['query','path','kind','status','commit','order'],goals:['query','status'],brief:['brief_query'],
       decisions:['query','area','decision_status'],questions:['query','area','question_state']};
-    var active=filters[mode]||[];
-    if(mode!=='knowledge'){form.elements.commit.value='';form.elements.order.value='recent';}
+    form.querySelectorAll('[data-browse]').forEach(function(b){b.setAttribute('aria-pressed',String(b.dataset.browse===mode));});
+    var entries=mode==='knowledge'||mode==='pinned';
+    var active=entries?filters.knowledge:filters[mode]||[];
+    if(!entries){form.elements.commit.value='';form.elements.order.value='recent';}
+    if(mode!=='brief')form.elements.brief_query.value='';
+    clear.textContent=mode==='brief'?'Clear search':'Clear filters';
     form.elements.query.placeholder=mode==='questions'?'Question or key':mode==='decisions'?'Decision or source':mode==='goals'?'Search goals':'Search entries';
-    form.elements.repo_id.placeholder=mode==='questions'?'Project-level only':'All repositories';
+    updateRepositoryHint();
     form.elements.area.placeholder='No area';
     requireKeywords();document.getElementById('ctxNewQuestion').hidden=mode!=='questions';clear.hidden=!active.length;
-    ['query','path','kind','status','commit','order','area','decision_status','question_state'].forEach(function(n){
+    ['query','brief_query','path','kind','status','commit','order','area','decision_status','question_state'].forEach(function(n){
       var field=form.elements[n];field.disabled=!active.includes(n);field.closest('label').hidden=field.disabled;
     });
     countFilters();
@@ -906,7 +1002,9 @@ function renderContextView(){
 }
 function contextParams(){
   var form=document.getElementById('ctxForm'),p=new URLSearchParams();
+  if(form.elements.mode.value==='pinned')p.set('pinned','true');
   new FormData(form).forEach(function(value,key){
+    if(key==='brief_query'){key='query';value=value.trim();}
     if(value&&key!=='mode'&&!(key==='order'&&value==='recent'))p.set(key,String(value));
   });
   return p;
@@ -958,6 +1056,7 @@ function contextLoad(cursor,submitted){
   contextUi.goalDraft=null;
   contextUi.questionDraft=null;
   var p=contextParams();var path=form.elements.mode.value;
+  if(path==='pinned')path='knowledge';
   contextApplyScope(p,submitted);
   if(cursor){
     var applied=new URLSearchParams(contextUi.resultScope);

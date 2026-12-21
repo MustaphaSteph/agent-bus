@@ -1,9 +1,12 @@
 import { livePlanInstructions,planPath } from "../core/project-pulse.js";
-import { writeKnowledge, searchKnowledge, getKnowledge, knowledgeChanges, projectContext, recordGitObservation, gitOverview, writeGoalStatus, getGoalStatus, getApprovedPlan } from "../bus.js";
+import { autonomy } from "../bus.js";
+import { autonomyTool } from "../core/autonomy-input.js";
+import { writeKnowledge, searchKnowledge, getKnowledge, knowledgeChanges, projectContext, focusedProjectBrief, recordGitObservation, gitOverview, writeGoalStatus, getGoalStatus, getApprovedPlan } from "../bus.js";
 import { goalStatusTools, writeGoalStatusSchema, getGoalStatusSchema } from "../core/goal-status.js";
 import { writeKnowledgeSchema, searchKnowledgeSchema, getKnowledgeSchema, knowledgeChangesSchema, projectContextSchema, recordGitObservationSchema, gitOverviewSchema, parseProjectInput } from "../core/project-context.js";
 import { collectGit, collectGitHistory, assertGitHubRepository } from "../git/collect.js";
 import { collectGitHub } from "../git/github.js";
+import { checkRunUrl, checkStates, submittedReviewStates } from "../core/project-context.js";
 import { z } from "zod";
 import { readThreadDigest } from "../bus.js";
 import { threadDigestJsonSchema, threadDigestSchema } from "../core/thread-digest.js";
@@ -54,11 +57,24 @@ const snapshot = object({
     revision_comparison: object({revision:string,target_sha:string,status:{enum:["ahead","behind","diverged","identical"]},
       ahead_by:integer,behind_by:integer,target_contains_revision:{type:"boolean"}},
       ["revision","target_sha","status","ahead_by","behind_by","target_contains_revision"]),
-    pull_requests: { type: "array", maxItems: 100, items: object({ number: integer, url: string, state: { enum: ["open", "closed"] }, head_sha: string, base_ref: string, merged_at: nullable, merge_commit_sha: nullable }, ["number", "url", "state", "head_sha", "base_ref", "merged_at", "merge_commit_sha"]) },
+    pull_requests: { type: "array", maxItems: 100, items: object({
+      number: integer, url: string, state: { enum: ["open", "closed"] }, head_sha: string, base_ref: string, merged_at: nullable, merge_commit_sha: nullable,
+      checks: object({
+        state: { enum: checkStates },
+        failed: { type: "array", maxItems: 5, items: object({
+          name: { ...string, minLength: 1, maxLength: 160 }, url: { ...string, maxLength: 512, pattern: checkRunUrl.source },
+        }, ["name", "url"]) },
+      }, ["state", "failed"]),
+      reviews: object({
+        state: { enum: ["unknown", "none", "observed"] },
+        states: { type: "array", uniqueItems: true, maxItems: 4, items: { enum: submittedReviewStates } },
+      }, ["state", "states"]),
+    }, ["number", "url", "state", "head_sha", "base_ref", "merged_at", "merge_commit_sha"]) },
   }, ["source", "repository", "observed_at", "target_branch", "target_sha", "pull_requests", "truncated"]),
 }, ["observed_at", "head", "branch", "target_ref", "target_sha", "upstream", "upstream_sha", "dirty", "changed_paths", "ahead", "behind", "target_ancestor", "consistent", "errors", "coverage"]);
 
 export const projectContextTools = [
+  autonomyTool,
   { name: "knowledge_recall", description: "Optional hybrid summary recall in a bounded exact Local partition. Disabled unless the operator configured a local embedding service and approved this exact scope. No models or services start automatically. Read-only sources; refresh_index updates only an ephemeral vector cache.", inputSchema: object({
     project: string, team: nullable, repo_id: nullable, key_prefix: string, query: { ...string, maxLength: 2048 }, path: string,
     limit: { ...integer, minimum: 1, maximum: 100 }, preview_chars: { ...integer, maximum: 1000 },
@@ -122,7 +138,7 @@ export const projectContextTools = [
     before_cursor: integer, status: { enum: ["proposed", "active", "archived"] }, pinned: { type: "boolean" } }, ["project"]) },
   { name: "knowledge_get", description: "Read one exact knowledge key, optionally its historical version, after inspecting search/brief previews.", inputSchema: object({ ...scope, key: string, version: integer }, ["project", "key"]) },
   { name: "knowledge_changes", description: "Read bounded revision previews after a handled cursor, including archival. Save next_cursor only after handling the returned items. Preserve the same filters when resuming.", inputSchema: object({ ...filters, ...preview, after_cursor: integer }, ["project"]) },
-  { name: "project_context", description: "Start here: bounded project knowledge, active work and legacy memory/decision previews. Character-budgeted; fetch full evidence only as needed. For changes use view catch_up or plan with plan_key live:<slug>, then after_event=next_cursor in the same scope, detail_task_id for evidence. Omit brief limits in these views.", inputSchema: object({ ...scope, ...preview, view: {enum:["catch_up","plan"]}, plan_key:string, changes_only:{type:"boolean",description:"Only changed references and checkpoint; omit detail_task_id."}, after_event:integer, detail_task_id:integer }, ["project"]) },
+  { name: "project_context", description: "Start here: bounded project knowledge, active work and legacy memory/decision previews. For focused evidence use query without view, limit or preview_chars (1024-32000 chars; default 4000). Verify cited sources before acting; no match is not proof of absence. For file references and reported evidence use view catch_up (budget_chars covers events only), or plan with plan_key live:<slug>. Resume after_event=next_cursor in the same scope; retry event_budget.required_chars before advancing. Omit limit and preview_chars in these views.", inputSchema: object({ ...scope, ...preview, query: { ...string, minLength: 1, maxLength: 500 }, view: {enum:["catch_up","plan"]}, plan_key:string, changes_only:{type:"boolean",description:"Only changed references and checkpoint; omit detail_task_id."}, after_event:integer, detail_task_id:integer }, ["project"]) },
   { name: "git_observe", description: "Append a reported read-only Git snapshot. Stores no source files. It does not grant edit/merge rights and does not prove deployment or current remote state.", inputSchema: object({ ...scope, by_agent: string, clone_id: string, worktree_id: string, task_id: integer, observation: snapshot }, ["project", "repo_id", "by_agent", "clone_id", "worktree_id", "observation"]) },
   { name: "git_overview", description: "Inspect latest reported worktree state, freshness and overlapping paths. Resume with before_cursor=next_cursor and unchanged filters while has_more. Live observed_at/id ordering, not a frozen snapshot; refresh for new reports. Stale or inconsistent snapshots are unknown. Ancestry is not proof a change remains effective or deployed.", inputSchema: object({ ...scope, clone_id: string, worktree_id: string, limit: { ...integer, minimum: 1, maximum: 100 }, stale_after_ms: integer, before_cursor: { ...string, maxLength: 40, pattern: "^(0|[1-9][0-9]*):([1-9][0-9]*)$", description: "Opaque next_cursor from the previous page" } }, ["project"]) },
   { name: "git_collect", description: "Explicitly collect read-only Git metadata. Optional github reads provider metadata after checking origin; github_target and github_revision require github. github_revision adds an exact HEAD-to-target-SHA comparison. Never fetch, mutate Git or infer deployment.", inputSchema: object({ ...scope, by_agent: string, cwd: string, target_ref: string, all_worktrees: { type: "boolean" }, task_id: integer, github: string, github_target: string, github_revision: { ...string, pattern: fullRevision.source } }, ["project", "repo_id", "by_agent", "cwd"]) },
@@ -138,6 +154,7 @@ export const parseGitCollectInput = (raw: unknown) => parseProjectInput(collectS
 import { readProjectPulse } from "../bus.js";
 import { pulseInput,pulseResponse } from "../core/project-pulse.js";
 export function dispatchProjectContext(name: string, raw: unknown): unknown {
+  if (name === "project_context" && raw && typeof raw === "object" && "query" in raw) return focusedProjectBrief(raw);
   if (name === "project_context" && raw && typeof raw==="object" && "view" in raw) return pulseResponse(pulseInput.parse(raw),readProjectPulse(raw));
   if (name === "knowledge_recall") return searchSemanticKnowledge(raw);
   if (name === "knowledge_recall_expand") return expandSemanticKnowledge(raw);
@@ -146,6 +163,7 @@ export function dispatchProjectContext(name: string, raw: unknown): unknown {
     return getApprovedPlan({ project: input.project, team: input.team ?? null, repo_id: input.repo_id ?? null });
   }
   switch (name) {
+    case "autonomy": return autonomy(raw);
     case "receiver_check_start": return receiverCheckStart(parseProjectInput(ReceiverCheckStart, raw));
     case "receiver_check_get": return receiverCheckGet(parseProjectInput(ReceiverCheckGet, raw));
     case "git_attention": return gitAttention(parseProjectInput(GitAttentionInput, raw));

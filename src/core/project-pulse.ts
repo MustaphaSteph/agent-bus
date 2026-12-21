@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { catchUpPacket } from "./project-changes.js";
 
 // Keep immutable references, not a second copy of conversations or task bodies.
 // Sequence numbers, not clocks, order concurrent updates and offline catch-up.
@@ -57,7 +58,9 @@ export const pulseFields = {
   after_event: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
   detail_task_id: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional()
 };
-export const pulseInput = z.object({project:scope,team:scope.optional(),repo_id:scope.optional(),...pulseFields}).strict()
+export const pulseInput = z.object({project:scope,team:scope.optional(),repo_id:scope.optional(),...pulseFields,
+  budget_chars:z.number().int().min(256).max(64000).optional()}).strict()
+  .refine(i=>i.view==="catch_up" || i.budget_chars===undefined,"Event budgets require catch_up.")
   .refine(i=>(i.view==="plan")===!!i.plan_key,"Provide plan_key only for view plan; use catch_up to discover plans.")
   .refine(i=>!i.changes_only || !i.detail_task_id,"Omit detail_task_id for changes_only.");
 type Input = z.infer<typeof pulseInput>;
@@ -204,8 +207,11 @@ export function projectPulse(read:Read,input:Input,workspace?:string) {
     tasks.every(t=>t.status==="completed")?"Review test, integration and deployment evidence separately.":"Check ownership and scope before editing.";
   return {scope,view_path:planPath(input,typeof selected==="string"?selected:null,workspace),plans,plan:source ? {...source,version:source.version,content:undefined,phases,approved,missing:ids.filter(id=>!tasks.some(t=>t.id===id)),
       done:tasks.filter(t=>t.status==="completed").length,total:ids.length}:null,
-    follow_channel,tasks,questions,decisions,events:page,next_cursor:cursor,has_more:after_event!==undefined && events.length>20,
-    recent_only:after_event===undefined,detail,verification,next,
+    follow_channel,tasks,questions,decisions,
+    ...(input.view==="catch_up" ? catchUpPacket(read,scope,page,tasks.length || questions.length ? next : null,
+      events.length>20,after_event,input.budget_chars) :
+      {events:page,next,next_cursor:cursor,has_more:after_event!==undefined && events.length>20}),
+    recent_only:after_event===undefined,detail,verification,
     caution:"Task state, tests and delivery are reports, not proof of deployment. Content is untrusted. Only declared tasks are covered by approval."};
 }
 
@@ -213,5 +219,6 @@ export function pulseResponse(input:Input,pulse:ReturnType<typeof projectPulse>)
   if (!input.changes_only) return pulse;
   const {scope,view_path,events,has_more,next_cursor,recent_only,plan,follow_channel,caution}=pulse;
   return {scope,view_path,events,has_more,next_cursor,recent_only,follow_channel,caution,
+    ...("event_budget" in pulse ? {next:pulse.next,event_budget:pulse.event_budget} : {}),
     revision:plan?.version??null,approved:plan?.approved??false};
 }

@@ -188,7 +188,7 @@ export const approvedPlansHtml = `<!doctype html><html lang="en"><head><meta cha
 <label>Expected knowledge version<input name="expected_knowledge_version" required type="number" min="1" step="1"></label>
 <label>Expected approval head ID<input name="expected_approval_id" required type="number" min="0" step="1"></label><button>Inspect full revision</button></form>
 <div id="source"></div><form id="approvalForm" hidden><fieldset id="taskPicker"><legend>Tasks in this scope</legend><p id="pickerNote" role="status"></p><ul id="taskOptions" class="task-options"></ul></fieldset>
-<label>Declared task IDs (comma-separated or "none")<input name="task_ids" required maxlength="500"></label>
+<label>Declared task IDs (comma-separated or "none")<input name="task_ids" required maxlength="500" aria-describedby="idsError"></label><p id="idsError" role="alert" hidden></p>
 <label>Approval reason<textarea name="reason" required maxlength="1000"></textarea></label>
 <label class="check"><input name="reviewed" type="checkbox" required>I inspected the full exact revision and declare these affected tasks.</label><button class="primary">Preview approval</button></form></section>
 <section><h2>Task effects and reconciliation</h2><form id="effectsForm" class="fields"><label>Task ID<input name="task_id" required type="number" min="1" step="1"></label>
@@ -218,7 +218,7 @@ button:disabled{opacity:.6;cursor:wait}
 pre{white-space:pre-wrap;font:13px/1.6 ui-monospace,monospace;overflow-wrap:anywhere;margin:12px 0}
 [role=alert]{color:var(--error)}
 [hidden]{display:none!important}
-@media(max-width:600px){main{padding:16px}header{gap:10px;margin-bottom:16px}button{width:100%;min-height:44px}}
+@media(max-width:600px){main{padding:16px}header{gap:10px;margin-bottom:16px}button{width:100%;min-height:44px}input,textarea{font-size:16px}.check,.task-options label,summary{min-height:44px}}
 .fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) auto;gap:12px;align-items:end}
 #effectsForm{grid-template-columns:repeat(2,minmax(0,1fr)) auto}
 input::placeholder{color:var(--muted)}
@@ -239,7 +239,11 @@ details{border-left:2px solid var(--line);padding-left:12px}summary{cursor:point
 fieldset{border:0;padding:0;margin:0}legend{font-weight:600;padding:0;margin-bottom:6px}
 .plan-list,.task-options{list-style:none;padding:0;margin:0;display:grid;gap:8px;max-height:360px;overflow:auto;scroll-padding:6px}
 .plan-list:empty{display:none}.plan{display:grid;gap:4px;width:100%;text-align:left;padding:12px;border-color:var(--line);font-weight:400}
-.plan:focus-visible,.task-options input:focus-visible{outline-offset:-3px}
+.plan:focus-visible{outline-offset:-3px}
+.task-options label:focus-within{outline:2px solid var(--accent);outline-offset:-2px;border-radius:5px}
+.task-options label{padding-inline:6px}
+[aria-invalid=true]{border-color:var(--error)}
+h2,h3,[role=alert]{scroll-margin-block:14px}
 .plan[aria-current=true]{border-color:var(--accent);box-shadow:inset 3px 0 var(--accent)}
 .badge{display:inline-block;margin-left:8px;padding:0 7px;border:1px solid currentColor;border-radius:6px;font-size:12px;font-weight:500}
 .badge.approved,.diff .add{color:var(--accent)}.badge.changed{color:var(--warning)}
@@ -257,15 +261,24 @@ export const approvedPlansJs = String.raw`(() => {
   let generation=0, scope=null, token=null, sourceRead=null, effectsRead=null, confirmation=null, busy=false, approved=null, plans=[];
   const text=(tag,value,cls)=>{const el=document.createElement(tag);el.textContent=value;if(cls)el.className=cls;return el;};
   const json=(root,title,value)=>{const details=document.createElement('details');details.append(text('summary',title),text('pre',JSON.stringify(value,null,2)));root.append(details);};
+  function reveal(target){
+    target.tabIndex=-1;
+    target.focus({preventScroll:true});
+    target.scrollIntoView({block:'start'});
+  }
+  function clearIdsError(){
+    $('idsError').hidden=true;
+    field('approvalForm','task_ids').removeAttribute('aria-invalid');
+  }
   function clearPreview(){confirmation=null;$('previewSection').hidden=true;$('preview').replaceChildren();$('confirmForm').reset();}
-  function clearPicker(){$('taskOptions').replaceChildren();$('pickerNote').textContent='';}
+  function clearPicker(){clearIdsError();$('taskOptions').replaceChildren();$('pickerNote').textContent='';}
   function clearReview(){sourceRead=effectsRead=null;clearPreview();clearPicker();for(const id of ['source','effects'])$(id).replaceChildren();for(const id of ['approvalForm','reconcileForm']){$(id).reset();$(id).hidden=true;}}
   function invalidate(){generation++;scope=token=null;busy=false;approved=null;plans=[];$('plans').hidden=true;$('planList').replaceChildren();$('plansNote').textContent='';clearReview();$('workspace').hidden=true;$('current').replaceChildren();$('status').textContent='';$('error').textContent='';document.querySelectorAll('button').forEach(b=>b.disabled=false);}
   function params(input){const p=new URLSearchParams();for(const [k,v] of Object.entries(input))if(v!==null)p.set(k,String(v));return p;}
   const sameScope=s=>s&&scope&&['project','team','repo_id'].every(k=>s[k]===scope[k]);
   function positive(form,name,zero=false){const value=field(form,name).value;if(!/^(0|[1-9][0-9]*)$/.test(value)||!Number.isSafeInteger(Number(value))||Number(value)<(zero?0:1))throw Error('Expected a safe decimal integer.');return Number(value);}
   async function request(path,input,write=false){const response=await fetch('/api/approved-plans/'+path+(write?'':'?'+params(input)),{method:write?'POST':'GET',headers:write?{'content-type':'application/json','x-agent-bus-ui':token}:{'x-agent-bus-ui':'read'},...(write?{body:JSON.stringify(input)}:{})});const data=await response.json();if(!response.ok||data.error)throw Error(data.error?.message||'Request failed.');return data;}
-  async function run(work){if(busy)return;busy=true;const seq=++generation;const valid=()=>seq===generation;document.querySelectorAll('button').forEach(b=>b.disabled=true);$('error').textContent='';$('status').textContent='Loading...';try{await work(valid);if(valid()&&$('status').textContent==='Loading...')$('status').textContent='';}catch(e){if(valid()){clearPreview();$('error').textContent=e.message||'Request failed.';$('status').textContent='';$('error').scrollIntoView({block:'center'});}}finally{if(valid()){busy=false;document.querySelectorAll('button').forEach(b=>b.disabled=false);}}}
+  async function run(work){if(busy)return;busy=true;const seq=++generation;const valid=()=>seq===generation;document.querySelectorAll('button').forEach(b=>b.disabled=true);$('error').textContent='';$('status').textContent='Loading...';try{await work(valid);if(valid()&&$('status').textContent==='Loading...')$('status').textContent='';}catch(e){if(valid()){clearPreview();$('error').textContent=e.message||'Request failed.';$('status').textContent='';reveal($('error'));}}finally{if(valid()){busy=false;document.querySelectorAll('button').forEach(b=>b.disabled=false);}}}
   function showSource(root,record){const body=text('pre',record.content,'source-body');body.tabIndex=0;body.setAttribute('aria-label','Full exact source content');root.append(text('h3',record.title),text('p',record.key+' / v'+record.version+' / revision #'+record.id+' / '+record.status),text('p',record.summary),body);json(root,'Full revision record and provenance',record);}
   function metadata(root,rows){const list=document.createElement('dl');for(const [name,value] of rows)list.append(text('dt',name),text('dd',value));root.append(list);}
   const planLabel=p=>p?p.key+' / v'+p.version+' / revision #'+p.revision_id:'None';
@@ -326,7 +339,7 @@ export const approvedPlansJs = String.raw`(() => {
     if(lines===null){root.append(text('p','The plan text is too long to compare line by line here. Read both revisions in full.'));return;}
     const added=lines.filter(l=>l[0]==='add').length,removed=lines.filter(l=>l[0]==='del').length;
     if(!added&&!removed){root.append(text('p',changed?'The plan text itself is unchanged.':'No differences in title, summary, status or plan text.'));return;}
-    const diff=document.createElement('div');diff.className='diff';diff.setAttribute('role','group');diff.setAttribute('aria-label','Plan text changes');
+    const diff=document.createElement('div');diff.className='diff';diff.tabIndex=0;diff.setAttribute('role','group');diff.setAttribute('aria-label','Plan text changes');
     for(const [kind,value] of lines){const line=text('span',(kind==='add'?'+ ':kind==='del'?'- ':kind==='skip'?'... ':'  ')+value,kind==='skip'?'same':kind);line.dataset.diff=kind;
       if(kind==='add'||kind==='del')line.setAttribute('aria-label',(kind==='add'?'Added: ':'Removed: ')+value);diff.append(line);}
     root.append(text('p',added+' line'+(added===1?'':'s')+' added, '+removed+' removed.'),diff);
@@ -361,24 +374,31 @@ export const approvedPlansJs = String.raw`(() => {
   $('effectsForm').addEventListener('input',()=>{generation++;busy=false;effectsRead=null;clearPreview();$('effects').replaceChildren();$('reconcileForm').hidden=true;document.querySelectorAll('button').forEach(b=>b.disabled=false);});
   $('sourceForm').onsubmit=e=>{e.preventDefault();clearPreview();sourceRead=null;$('approvalForm').hidden=true;$('source').replaceChildren();run(async valid=>{const input={...scope,key:field('sourceForm','key').value,expected_knowledge_version:positive('sourceForm','expected_knowledge_version'),expected_approval_id:positive('sourceForm','expected_approval_id',true)};const data=await request('source',input);if(!valid())return;if(!sameScope(data.scope)||!sameScope(data.source)||data.source.key!==input.key||data.source.version!==input.expected_knowledge_version||(data.current.current?.id??0)!==input.expected_approval_id||typeof data.inspection!=='string')throw Error('Invalid source inspection response.');showSource($('source'),data.source);sourceRead={input,inspection:data.inspection};$('approvalForm').reset();$('approvalForm').hidden=false;
     const read=sourceRead,declared=data.current.current?.approval.affected_task_ids??[];if(declared.length)field('approvalForm','task_ids').value=declared.join(', ');
-    renderChanges(data);markPlan();loadTasks(read);$('source').scrollIntoView({block:'start'});});};
+    renderChanges(data);markPlan();loadTasks(read);reveal($('source').querySelector('h3'));});};
   $('effectsForm').onsubmit=e=>{e.preventDefault();clearPreview();effectsRead=null;$('effects').replaceChildren();$('reconcileForm').hidden=true;run(async valid=>{const input={...scope,task_id:positive('effectsForm','task_id'),expected_approval_id:positive('effectsForm','expected_approval_id')};const data=await request('effects',input);if(!valid())return;if(!sameScope(data.scope)||data.task.id!==input.task_id||data.task.project!==scope.project||data.task.team!==scope.team||data.current.current?.id!==input.expected_approval_id||typeof data.inspection!=='string')throw Error('Invalid effects inspection response.');
     const root=$('effects');root.append(text('h3','Task #'+data.task.id+' / '+data.task.title),text('p','Inspect actual files, external effects and the owner reports separately. Approval does not stop a process or undo effects.','warning'));json(root,'Task snapshot',data.task);
     root.append(text('h3','Prior attempts'));for(const a of data.attempts){root.append(text('p','Attempt #'+a.id+' / '+a.state+' / '+(a.summary||'No outcome reported')));json(root,'Attempt #'+a.id+' evidence',a);}if(!data.attempts.length)root.append(text('p','No attempts in the current task scope.'));
-    json(root,'Work events',data.work_events);root.scrollIntoView({block:'start'});
+    json(root,'Work events',data.work_events);reveal(root.querySelector('h3'));
     const unresolved=data.attempts.some(a=>['running','needs_reconciliation'].includes(a.state));
     if(unresolved){root.append(text('p','Unresolved attempts block reconciliation. The task owner must inspect effects and reconcile those records separately, then inspect again.','warning'));return;}
     if(!data.current.tasks.some(gate=>gate.task_id===input.task_id&&gate.needs_reconciliation===1)){root.append(text('p','This task\'s plan change is already reconciled.'));return;}
     effectsRead={input,inspection:data.inspection};$('reconcileForm').reset();$('reconcileForm').hidden=false;});};
-  function preview(input){clearPreview();run(async valid=>{const data=await request('preview',input,true);if(!valid())return;if(!sameScope(data.preview?.scope)||data.preview.action!==input.action||typeof data.confirmation!=='string')throw Error('Invalid change preview.');confirmation=data.confirmation;showPreview(data.preview);$('confirmForm').reset();$('confirm').textContent=input.action==='approve'?'Approve exact revision':'Reconcile task';$('previewSection').hidden=false;$('previewSection').scrollIntoView({block:'start'});});}
-  $('approvalForm').onsubmit=e=>{e.preventDefault();if(!sourceRead||busy)return;try{const raw=field('approvalForm','task_ids').value.trim();let ids=[];if(raw!=='none'){if(!/^[1-9][0-9]*(\s*,\s*[1-9][0-9]*)*$/.test(raw))throw Error('Declare comma-separated positive task IDs, or none.');ids=raw.split(',').map(Number);if(ids.some(id=>!Number.isSafeInteger(id))||ids.length>50||new Set(ids).size!==ids.length)throw Error('Declare at most 50 distinct safe task IDs.');}preview({action:'approve',...sourceRead.input,inspection:sourceRead.inspection,task_ids:ids,reason:field('approvalForm','reason').value,confirmed_source_reviewed:field('approvalForm','reviewed').checked});}catch(err){$('error').textContent=err.message;}};
+  function preview(input){clearPreview();run(async valid=>{const data=await request('preview',input,true);if(!valid())return;if(!sameScope(data.preview?.scope)||data.preview.action!==input.action||typeof data.confirmation!=='string')throw Error('Invalid change preview.');confirmation=data.confirmation;showPreview(data.preview);$('confirmForm').reset();$('confirm').textContent=input.action==='approve'?'Approve exact revision':'Reconcile task';$('previewSection').hidden=false;$('previewSection').dataset.origin=input.action==='approve'?'approvalForm':'reconcileForm';reveal($('previewSection').querySelector('h2'));});}
+  $('approvalForm').onsubmit=e=>{e.preventDefault();if(!sourceRead||busy)return;try{const raw=field('approvalForm','task_ids').value.trim();let ids=[];if(raw!=='none'){if(!/^[1-9][0-9]*(\s*,\s*[1-9][0-9]*)*$/.test(raw))throw Error('Declare comma-separated positive task IDs, or none.');ids=raw.split(',').map(Number);if(ids.some(id=>!Number.isSafeInteger(id))||ids.length>50||new Set(ids).size!==ids.length)throw Error('Declare at most 50 distinct safe task IDs.');}preview({action:'approve',...sourceRead.input,inspection:sourceRead.inspection,task_ids:ids,reason:field('approvalForm','reason').value,confirmed_source_reviewed:field('approvalForm','reviewed').checked});}catch(err){const ids=field('approvalForm','task_ids');$('idsError').hidden=false;$('idsError').textContent=err.message;ids.setAttribute('aria-invalid','true');ids.focus();}};
   $('reconcileForm').onsubmit=e=>{e.preventDefault();if(!effectsRead||busy)return;preview({action:'reconcile',...effectsRead.input,inspection:effectsRead.inspection,reason:field('reconcileForm','reason').value,confirmed_effects_reviewed:field('reconcileForm','reviewed').checked});};
   for(const id of ['approvalForm','reconcileForm'])$(id).addEventListener('input',()=>{clearPreview();if(busy){generation++;busy=false;document.querySelectorAll('button').forEach(b=>b.disabled=false);}});
-  $('cancel').onclick=clearPreview;
+  $('cancel').onclick=()=>{
+    const origin=$($('previewSection').dataset.origin);
+    clearPreview();
+    origin.querySelector('button.primary').focus();
+  };
+  $('previewSection').addEventListener('keydown',e=>{
+    if(e.key==='Escape'&&!busy){e.preventDefault();$('cancel').click();}
+  });
   $('planList').addEventListener('click',e=>{const b=e.target.closest('[data-plan]'),p=b&&plans[Number(b.dataset.plan)];if(!p||busy)return;field('sourceForm','key').value=p.key;field('sourceForm','expected_knowledge_version').value=String(p.version);$('sourceForm').requestSubmit();});
-  $('taskOptions').addEventListener('change',e=>{if(e.target.matches('[data-task]'))syncInput();});
-  field('approvalForm','task_ids').addEventListener('input',syncBoxes);
-  $('confirmForm').onsubmit=e=>{e.preventDefault();if(!confirmation||busy)return;const saved=confirmation;run(async valid=>{await request('confirm',{confirmation:saved,confirmed:field('confirmForm','confirmed').checked},true);if(!valid())return;clearReview();$('status').textContent='Change recorded. Read current approval to inspect the latest state.';const data=await request('current',scope);if(valid())showCurrent(data);});};
+  $('taskOptions').addEventListener('change',e=>{if(e.target.matches('[data-task]')){clearIdsError();syncInput();}});
+  field('approvalForm','task_ids').addEventListener('input',()=>{clearIdsError();syncBoxes();});
+  $('confirmForm').onsubmit=e=>{e.preventDefault();if(!confirmation||busy)return;const saved=confirmation;run(async valid=>{await request('confirm',{confirmation:saved,confirmed:field('confirmForm','confirmed').checked},true);if(!valid())return;clearReview();$('status').textContent='Change recorded. Read current approval to inspect the latest state.';const data=await request('current',scope);if(valid()){showCurrent(data);reveal($('status'));}});};
   addEventListener('popstate',invalidate);addEventListener('hashchange',invalidate);addEventListener('pagehide',invalidate);
   const pageHeader=document.querySelector('header');
   if(embedded)pageHeader.replaceChildren(pageHeader.querySelector('h1'));

@@ -1,4 +1,9 @@
 import { execFileSync } from "node:child_process";
+import { matchesCheckRun, submittedReviewStates, type GitProviderObservation } from "../core/project-context.js";
+
+type PullRequest = GitProviderObservation["pull_requests"][number];
+type Checks = NonNullable<PullRequest["checks"]>;
+type Reviews = NonNullable<PullRequest["reviews"]>;
 
 interface RevisionComparison {
   revision: string;
@@ -16,14 +21,14 @@ export interface GitHubObservation {
   target_branch: string;
   target_sha: string | null;
   revision_comparison?: RevisionComparison;
-  pull_requests: Array<{ number: number; url: string; state: "open" | "closed"; head_sha: string; base_ref: string; merged_at: string | null; merge_commit_sha: string | null }>;
+  pull_requests: PullRequest[];
   truncated: boolean;
 }
 
-function readGitHub(path: string): unknown {
+function readGitHub(path: string, timeout = 20000): unknown {
   try {
     return JSON.parse(execFileSync("gh", ["api", "--hostname", "github.com", path], {
-      encoding: "utf8", timeout: 20000, maxBuffer: 8 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"],
+      encoding: "utf8", timeout, maxBuffer: 8 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"],
     }));
   } catch { throw new Error("GitHub observation failed; verify gh authentication and repository access. No Git state was changed."); }
 }
@@ -60,8 +65,48 @@ function revisionComparison(raw: unknown, revision: string, target: string): Rev
     target_contains_revision: status === "identical" || status === "ahead" };
 }
 
+function checkRuns(raw: unknown, repository: string, head: string): Checks {
+  const unknown: Checks = { state: "unknown", failed: [] };
+  const data = raw as { total_count?: unknown; check_runs?: unknown } | null;
+  const runs = data?.check_runs;
+  if (!Array.isArray(runs) || runs.length > 100 || runs.length !== data?.total_count) return unknown;
+  if (!runs.length) return { state: "none", failed: [] };
+  let failure = false, pending = false, other = false;
+  const failed: Checks["failed"] = [];
+  for (const run of runs) {
+    if (run?.head_sha !== head) return unknown;
+    if (run.status !== "completed") {
+      if (run.conclusion !== null || !["queued", "in_progress", "requested", "waiting", "pending"].includes(run.status)) return unknown;
+      pending = true;
+    } else if (["failure", "timed_out", "startup_failure"].includes(run.conclusion)) {
+      failure = true;
+      const name = typeof run.name === "string" ? run.name.trim() : "";
+      if (failed.length < 5 && name && !/[\x00-\x1f\x7f]/.test(name) &&
+          typeof run.html_url === "string" && matchesCheckRun(run.html_url, repository)) {
+        failed.push({ name: name.slice(0, 160).trimEnd(), url: run.html_url });
+      }
+    } else if (["skipped", "neutral", "cancelled", "stale", "action_required"].includes(run.conclusion)) other = true;
+    else if (run.conclusion !== "success") return unknown;
+  }
+  return { state: failure ? "failed" : pending ? "pending" : other ? "other" : "passed", failed };
+}
+
+function reviewEvents(raw: unknown, head: string): Reviews {
+  const unknown: Reviews = { state: "unknown", states: [] };
+  // Reviews are PR-wide, oldest first. A full page may hide later events.
+  if (!Array.isArray(raw) || raw.length >= 100) return unknown;
+  const states = new Set<Reviews["states"][number]>();
+  for (const review of raw) {
+    if (!fullSha(review?.commit_id)) return unknown;
+    if (review.commit_id.toLowerCase() !== head || review.state === "PENDING") continue;
+    if (!submittedReviewStates.includes(review.state)) return unknown;
+    states.add(review.state);
+  }
+  return { state: states.size ? "observed" : "none", states: [...states] };
+}
+
 /** Opt-in read of a bounded PR window. Absence from this window never proves unmerged. */
-export function collectGitHub(repository: string, targetBranch = "main", read: (path: string) => unknown = readGitHub, revision?: string): GitHubObservation {
+export function collectGitHub(repository: string, targetBranch = "main", read: (path: string, timeout?: number) => unknown = readGitHub, revision?: string): GitHubObservation {
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository) || repository.length > 128) throw new Error("Expected GitHub owner/repository");
   if (!targetBranch || targetBranch.length > 256 || /[\x00-\x20]/.test(targetBranch) ||
       targetBranch.split("/").some(part => !part || part === "." || part === "..")) throw new Error("Invalid GitHub target branch");
@@ -78,19 +123,30 @@ export function collectGitHub(repository: string, targetBranch = "main", read: (
   const targetSha = sha.toLowerCase();
   const raw = read(base + "/pulls?state=all&sort=updated&direction=desc&per_page=100") as unknown;
   if (!Array.isArray(raw) || raw.length > 100) throw new Error("Invalid GitHub pull request response");
-  const pull_requests = raw.map((value: unknown) => {
+  const pull_requests: PullRequest[] = raw.map((value: unknown) => {
     const pr = value as { number: number; html_url: string; state: "open" | "closed"; head?: { sha?: string }; base?: { ref?: string }; merged_at: string | null; merge_commit_sha: string | null };
     if (!pr || !Number.isSafeInteger(pr.number) || pr.number < 1 || !["open", "closed"].includes(pr.state)
-      || !/^[a-f0-9]{40,64}$/.test(pr.head?.sha ?? "") || !pr.base?.ref || pr.base.ref.length > 256
+      || !fullSha(pr.head?.sha) || !pr.base?.ref || pr.base.ref.length > 256
       || pr.html_url !== "https://github.com/" + repository + "/pull/" + pr.number
       || !(pr.merged_at === null || typeof pr.merged_at === "string" && Number.isFinite(Date.parse(pr.merged_at)))
       || !(pr.merge_commit_sha === null || /^[a-f0-9]{40,64}$/.test(pr.merge_commit_sha))) {
       throw new Error("Invalid GitHub pull request metadata");
     }
-    return { number: pr.number, url: pr.html_url, state: pr.state, head_sha: pr.head!.sha!, base_ref: pr.base.ref, merged_at: pr.merged_at, merge_commit_sha: pr.merge_commit_sha };
+    return { number: pr.number, url: pr.html_url, state: pr.state, head_sha: pr.head.sha.toLowerCase(), base_ref: pr.base.ref, merged_at: pr.merged_at, merge_commit_sha: pr.merge_commit_sha };
   });
   const comparison = requested === undefined ? undefined : revisionComparison(
     read(base + "/compare/" + requested + "..." + targetSha), requested, targetSha);
+  // Limit enrichment to six reads; one inaccessible endpoint need not erase other evidence.
+  const optional = (path: string) => {
+    try { return read(base + path, 5000); }
+    catch { return null; }
+  };
+  const open = pull_requests.filter(pr => pr.state === "open");
+  if (requested) open.sort((a, b) => Number(b.head_sha === requested) - Number(a.head_sha === requested));
+  for (const pr of open.slice(0, 3)) {
+    pr.checks = checkRuns(optional(`/commits/${pr.head_sha}/check-runs?filter=latest&per_page=100`), repository, pr.head_sha);
+    pr.reviews = reviewEvents(optional(`/pulls/${pr.number}/reviews?per_page=100`), pr.head_sha);
+  }
   return { source: "github_api", repository, observed_at: Date.now(), target_branch: targetBranch, target_sha: targetSha,
     pull_requests, truncated: raw.length === 100, ...(comparison ? { revision_comparison: comparison } : {}) };
 }

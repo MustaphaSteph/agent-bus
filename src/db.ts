@@ -267,8 +267,10 @@ function migrate(db: Database.Database): void {
   `);
 
   const messageCols = tableColumns(db, "messages");
-  if (!messageCols.has("work_json")) db.transaction(() => {
-    if (!tableColumns(db, "messages").has("work_json")) db.exec("ALTER TABLE messages ADD COLUMN work_json TEXT");
+  if (!messageCols.has("work_json") || !messageCols.has("assignment_notice")) db.transaction(() => {
+    const current = tableColumns(db, "messages");
+    if (!current.has("work_json")) db.exec("ALTER TABLE messages ADD COLUMN work_json TEXT");
+    if (!current.has("assignment_notice")) db.exec("ALTER TABLE messages ADD COLUMN assignment_notice INTEGER");
   }).immediate();
   if (!messageCols.has("thread_id")) {
     db.exec(`ALTER TABLE messages ADD COLUMN thread_id TEXT`);
@@ -754,6 +756,27 @@ function migrate(db: Database.Database): void {
   `);
   migrateProjectContext(db);
   db.exec(coordinationSchema);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS autonomy_policy(
+      project TEXT NOT NULL,team TEXT NOT NULL,level INTEGER NOT NULL CHECK(level BETWEEN 0 AND 5),
+      coordinator TEXT,PRIMARY KEY(project,team));
+    CREATE TABLE IF NOT EXISTS autonomy_groups(
+      id INTEGER PRIMARY KEY,project TEXT NOT NULL,team TEXT NOT NULL,normalized TEXT NOT NULL,
+      title TEXT NOT NULL,task_id INTEGER REFERENCES tasks(id),UNIQUE(project,team,normalized));
+    CREATE TABLE IF NOT EXISTS autonomy_signals(
+      id INTEGER PRIMARY KEY,project TEXT NOT NULL,team TEXT NOT NULL,source TEXT NOT NULL,
+      external_id TEXT NOT NULL,url TEXT,group_id INTEGER NOT NULL REFERENCES autonomy_groups(id),
+      UNIQUE(project,team,source,external_id));
+    CREATE INDEX IF NOT EXISTS autonomy_group_reports ON autonomy_signals(group_id,id);
+    CREATE TABLE IF NOT EXISTS autonomy_receipts(
+      id INTEGER PRIMARY KEY,project TEXT NOT NULL,team TEXT NOT NULL,task_id INTEGER NOT NULL REFERENCES tasks(id),
+      revision TEXT NOT NULL,recipe TEXT NOT NULL,digest TEXT NOT NULL,passed INTEGER NOT NULL,
+      duration_ms INTEGER NOT NULL,summary TEXT NOT NULL,created_at INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS autonomy_recent ON autonomy_receipts(project,team,id);
+    CREATE TABLE IF NOT EXISTS autonomy_lessons(
+      id INTEGER PRIMARY KEY,project TEXT NOT NULL,team TEXT NOT NULL,recipe TEXT NOT NULL,title TEXT NOT NULL,
+      count INTEGER NOT NULL,status TEXT NOT NULL DEFAULT 'pending',UNIQUE(project,team,recipe));
+  `);
   migrateKnowledgeAssessments(db);
   // Attempt triggers reference columns added by older task/session migrations.
   db.transaction(() => {

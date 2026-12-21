@@ -130,6 +130,21 @@ function requireCookie(host: string): string {
   return cookie;
 }
 
+// Workspace actions require the operator's saved session, never an agent credential.
+export async function cloudAutonomy(host: string, workspace: string, input: Record<string,unknown>) {
+  const url = new URL(host);
+  if(url.origin!==host.replace(/\/$/,"") || url.protocol!=="https:" || !/^[a-zA-Z0-9_-]+$/.test(workspace))
+    throw new Error("Use a bare HTTPS host and workspace slug.");
+  const res = await fetch(url.origin+"/api/workspaces/"+workspace+"/autonomy",{
+    method:"POST", redirect:"error",signal:AbortSignal.timeout(20000),
+    headers:{"content-type":"application/json",cookie:requireCookie(url.origin),origin:url.origin},
+    body:JSON.stringify(input)
+  });
+  const data = await parseResponse(res) as {ok?:boolean; result?:unknown};
+  if(!res.ok || !data?.ok)throw new Error(errorMessage(data,"Cloud autonomy request failed."));
+  return data.result;
+}
+
 function printJson(value: unknown): void {
   console.log(JSON.stringify(value, null, 2));
 }

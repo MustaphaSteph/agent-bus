@@ -14,7 +14,8 @@ const scope = { project: "app", team: "dev", area: "ui" };
 const query = new URLSearchParams(scope).toString();
 const first = { expected_version: 0, coordinator: "a.one", roles: { "a.one": ["lead", "review"], b: ["tests"] } };
 
-async function request(body?: unknown, status = 200, params = query, method = body === undefined ? "GET" : "POST") {
+async function request(body?: unknown, status = 200, params = query, method = body === undefined ? "GET" : "POST",
+  rosterCurrent?: () => boolean) {
   const raw = typeof body === "string" ? body : JSON.stringify(body);
   const req = Object.assign(Readable.from(raw ? [raw] : []), { method }) as IncomingMessage;
   let output = "";
@@ -24,7 +25,7 @@ async function request(body?: unknown, status = 200, params = query, method = bo
     setHeader: (name: string, value: string) => headers.set(name.toLowerCase(), value),
     end: (s: string) => { output = s; },
   } as unknown as ServerResponse;
-  await handleCoordination(req, res, new URL("http://localhost/api/coordination?" + params), "test-token");
+  await handleCoordination(req, res, new URL("http://localhost/api/coordination?" + params), "test-token", rosterCurrent);
   assert.equal(res.statusCode, status, output);
   assert.equal(headers.get("cache-control"), "no-store");
   const result = JSON.parse(output);
@@ -42,6 +43,11 @@ try {
     ('other','app','dev','api',1,1,NULL), ('root','app',NULL,NULL,1,1,NULL),
     ('gone','app','dev','ui',1,1,NULL);
     UPDATE agents SET removed_at=2 WHERE name='gone';`);
+  assert.deepEqual((await request()).history, []);
+  await request(first, 409, query, "POST", () => {
+    assert.equal(db.inTransaction, true);
+    return false;
+  });
   assert.deepEqual((await request()).history, []);
   for (const params of ["", "project=*", "project=app&area=*", "project=a&project=b", "project=app&teams=dev"])
     await request(undefined, 400, params);

@@ -1873,8 +1873,9 @@ server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
   const { name, arguments: args } = req.params;
   try {
     const result = await dispatch(name, args ?? {}, extra.signal);
+    const focused = name === "project_context" && args?.query !== undefined;
     return {
-      content: [{ type: "text", text: JSON.stringify(result, null, 2) }, ...resultGuidance(name, args, result)],
+      content: [{ type: "text", text: JSON.stringify(result, null, focused ? 0 : 2) }, ...resultGuidance(name, args, result)],
     };
   } catch (err) {
     const isBusError = err instanceof BusError;

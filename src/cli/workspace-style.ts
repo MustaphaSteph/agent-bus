@@ -6,7 +6,7 @@ export const workspaceCss = `
  --accent:#43ddc3;--blue:#81b8ff;--purple:#bea4fb;--amber:#f7c776;--red:#ff8b92;--green:#75dfa4;
  --tint:color-mix(in srgb,var(--accent) 11%,transparent);
  --mono:ui-monospace,SFMono-Regular,Menlo,monospace;
- --rail:234px;--bar:62px;--gutter:28px;
+ --rail:224px;--bar:56px;--gutter:24px;
  font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
 }
 @media(prefers-color-scheme:light){
@@ -40,23 +40,23 @@ svg{flex:none}
 kbd{margin-left:auto;font:12px system-ui;color:var(--soft);border:1px solid var(--line);padding:0 5px;border-radius:4px}
 .shell{display:grid;grid-template-columns:var(--rail) minmax(0,1fr);height:calc(100dvh - var(--bar));grid-template-rows:minmax(0,1fr)}
 .sidebar{display:flex;flex-direction:column;min-height:0;background:var(--panel);border-right:1px solid var(--line)}
-.navlist{padding:16px 12px;overflow:auto;flex:1}
-.viewitem{color:var(--muted);width:100%;text-decoration:none;border-radius:6px;gap:11px;font-size:13.5px;font-weight:500;padding:8px 11px;min-height:37px;margin-bottom:2px}
+.navlist{padding:12px 10px;overflow:auto;overscroll-behavior:contain;flex:1;scroll-padding-block:10px}
+.viewitem{color:var(--muted);width:100%;text-decoration:none;border-radius:6px;gap:10px;font-size:13.5px;font-weight:500;padding:6px 11px;min-height:34px;margin-bottom:1px}
 .viewitem svg{color:var(--soft)}
 .viewitem:hover{color:var(--text);background:var(--panel-2)}
-.viewitem.active{font-weight:620;background:var(--tint);color:var(--accent)}
+.viewitem.active{font-weight:620;background:var(--tint);color:var(--accent);box-shadow:inset 3px 0 var(--accent)}
 .viewitem:is(.active,:hover) svg{color:inherit}
 .viewitem .c{margin-left:auto;font-size:12px;font-variant-numeric:tabular-nums}
 #vc-attention:not(:empty){color:var(--amber);background:color-mix(in srgb,var(--amber) 12%,transparent);border-radius:5px;padding:1px 6px}
-.s-grp{font-size:12px;color:var(--soft);font-weight:600;margin:19px 0 7px;padding:13px 10px 0;border-top:1px solid var(--line)}
-.sync{color:var(--soft);border-top:1px solid var(--line);padding:8px 14px 8px 23px;gap:9px;font-size:12px}
+.s-grp{font-size:12px;color:var(--soft);font-weight:600;margin:12px 0 4px;padding:9px 10px 0;border-top:1px solid var(--line)}
+.sync{color:var(--soft);border-top:1px solid var(--line);padding:5px 12px 5px 21px;gap:9px;font-size:12px;font-variant-numeric:tabular-nums}
 .sync i{width:7px;height:7px;border-radius:50%;background:var(--green)}.sync.failed i{background:var(--red)}
 .sync button{margin-left:auto;width:34px;height:34px;justify-content:center;border-radius:6px}
 #plan-menu{display:none}
 #embedded iframe,#embedded,#plan-panel,.center,.chat-card{width:100%;height:100%;border:none;min-height:0;min-width:0}
 #embedded iframe{display:block}
 .chat-card{display:flex;flex-direction:column}
-.chat-head{padding:16px var(--gutter);min-height:68px;gap:10px}
+.chat-head{padding:12px var(--gutter);min-height:60px;gap:10px;flex-wrap:wrap}
 .chat-head :is(h2,.vt,.ttl){font-size:19px;line-height:1.35;font-weight:670;overflow-wrap:anywhere}
 .chat-head .vsub,.view-head .vsub{font-size:13px;font-weight:450;color:var(--muted)}
 .view-head,.chat-head .meta,.chat-head .ttl{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
@@ -65,9 +65,10 @@ kbd{margin-left:auto;font:12px system-ui;color:var(--soft);border:1px solid var(
 .primary{font-size:13px;color:var(--accent);border:1px solid color-mix(in srgb,var(--accent) 35%,transparent);background:var(--tint);border-radius:6px;gap:8px;padding:7px 12px;font-weight:600;white-space:nowrap}
 .primary:hover{border-color:var(--accent)}
 .scroller{min-height:0;overflow:auto;scrollbar-gutter:stable}
-body[data-view=overview] .scroller{padding:0}
+body[data-view=overview] .scroller{padding:0;scrollbar-gutter:auto}
+body[data-view=overview] .chat-head{width:100%;max-width:1510px;margin-inline:auto}
 .overview{padding:0 var(--gutter) 28px;max-width:1510px;margin:auto}
-.scores{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding:22px 0;border-bottom:1px solid var(--line)}
+.scores{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding:16px 0;border-bottom:1px solid var(--line)}
 .scores button{padding:0 0 0 24px;border-left:1px solid var(--line);color:var(--muted);font-size:13px}
 .scores button:hover{color:var(--accent)}
 .scores button:first-child{border:0;padding:0}
@@ -80,7 +81,7 @@ body[data-view=overview] .scroller{padding:0}
 .summary-group{padding-top:25px}
 .summary-group header{justify-content:space-between;margin-bottom:9px;gap:8px}
 .summary-group h3{font-size:15px;font-weight:650}
-.summary-group header button{font-size:12px;color:var(--muted);gap:3px;min-height:30px}
+.summary-group header button{font-size:12px;color:var(--muted);gap:3px;min-height:30px;text-align:right}
 .summary-group header button:hover{color:var(--accent)}
 .summary-group header svg{width:14px}
 .issue,.work-line,.recent,.roster{width:100%;display:grid;align-items:center;gap:11px;border-bottom:1px solid var(--line-soft);padding:13px 5px;font-size:13.5px}
@@ -110,6 +111,7 @@ body[data-view=overview] .scroller{padding:0}
 .shortcut{padding:9px 6px;gap:9px;color:var(--muted);font-size:13px;width:100%;border-radius:5px}
 .shortcut svg:last-child{margin-left:auto}
 .attention-list{padding:0 var(--gutter);overflow-wrap:anywhere}
+.attention-list .reason{width:76px;text-align:center}
 .trends{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;border-bottom:1px solid var(--line);padding:16px var(--gutter)}
 .trends div{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:4px 16px}
 .trends span{grid-column:1/-1;color:var(--muted);font-size:12px}
@@ -163,6 +165,11 @@ body[data-view=overview] .scroller{padding:0}
 .tcard .owner{min-width:0;overflow-wrap:anywhere}
 .pal-row .pk{letter-spacing:0;font-size:11px;border-radius:5px;text-transform:none}
 .dk-head{padding-top:25px}.dk-title{margin-top:15px}
+@media(min-width:821px) and (max-height:850px){
+ .navlist{padding-block:8px}
+ .viewitem{padding-block:4px;min-height:30px}
+ .s-grp{padding-top:6px;margin-block:7px 3px}
+}
 @media(max-width:1080px){
  :root{--rail:207px;--gutter:20px}
  .brand{padding-left:12px}.navlist{padding-inline:8px}
@@ -183,14 +190,14 @@ body[data-view=overview] .scroller{padding:0}
  #plan-menu,#cmdkBtn{width:40px;height:40px;border:none;background:none;justify-content:center;flex:none;padding:0;display:flex}
  .scope-bar{gap:2px}.picker.project select{padding-left:6px}.picker.team select{padding-left:21px}
  .picker.team svg:first-child{left:3px}
- .picker select{font-size:14px;width:100%;padding-right:22px}
+ .picker select{font-size:14px;width:100%;max-width:none;padding-right:22px;min-height:40px}
  .picker.project{flex:1.2}.picker.team{flex:1;border-left:1px solid var(--line);border-radius:0}
  body .shell,body:has(.people) .shell,body.context-view .shell{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr)}
  body .sidebar,body:has(.people) .sidebar{display:none;position:fixed;inset:var(--bar) auto 0 0;max-height:none;width:min(290px,85%);z-index:30;box-shadow:0 8px 24px #0003}
  body.menu-open .sidebar{display:flex}
  body.menu-open .shell::before{content:"";position:fixed;inset:var(--bar) 0 0;background:#03070e66;z-index:29}
  .viewitem{min-height:42px;padding-inline:15px;font-size:14px;gap:12px}
- .chat-head,.view-head{flex-wrap:wrap}
+ .sync button{height:40px;width:40px}
  .chat-head :is(.vt,.ttl,h2){font-size:17px}
  .scores button{font-size:12px;padding-left:12px}
  .person{grid-template-columns:34px minmax(0,1fr)}
@@ -198,6 +205,10 @@ body[data-view=overview] .scroller{padding:0}
  .chat-head .members{max-width:130px;overflow:hidden;padding-left:6px}
 }
 @media(max-width:530px){
+ .attention-list .issue{grid-template-columns:minmax(0,1fr) auto;gap:6px}
+ .attention-list .reason{width:auto;justify-self:start}
+ .attention-list .issue svg{grid-column:2;grid-row:1/3}
+ .attention-list .issue>span:nth-child(2){grid-column:1}
  .trends{gap:10px}.trends div{display:flex;align-items:start;flex-direction:column;justify-content:space-between}.trends span{min-height:36px}
  .board.list .tcard{grid-template-columns:36px minmax(0,1fr)}
  .board.list .tcard .trow{grid-column:2}

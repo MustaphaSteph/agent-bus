@@ -93,3 +93,55 @@ for (const err of [new Error("404: revision unreachable"), new Error("no common 
   assert.throws(()=>collect(target,err), e=>e===err);
 }
 console.log("PASS mocked GitHub PR collection and exact revision ancestry: immutable endpoints, all four statuses, invalid responses and unreachable revisions.");
+
+const run = { head_sha: sha, name: "Build / macOS", status: "completed", conclusion: "failure",
+  html_url: "https://github.com/fixture/repo/actions/runs/12/job/34" };
+const runs = (...check_runs: unknown[]) => ({ total_count: check_runs.length, check_runs });
+const review = { state: "COMMENTED", commit_id: sha };
+const open = { ...pr, state: "open", merged_at: null, merge_commit_sha: null };
+function observe(checks: unknown, reviews: unknown) {
+  const paths: string[] = [];
+  const result = collectGitHub("fixture/repo", "main", path => {
+    paths.push(path);
+    if (paths.length === 1) return branchRef("main", target);
+    if (paths.length === 2) return [open];
+    const data = paths.length === 3 ? checks : reviews;
+    if (data instanceof Error) throw data;
+    return data;
+  });
+  assert.deepEqual(paths.slice(2), [`repos/fixture/repo/commits/${sha}/check-runs?filter=latest&per_page=100`,
+    "repos/fixture/repo/pulls/42/reviews?per_page=100"]);
+  return result.pull_requests[0]!;
+}
+const observed = observe(runs(run, { ...run, html_url: "https://github.com/other/repo/runs/12" },
+  { ...run, html_url: run.html_url + "?token=secret" }), [review, review, { state: "APPROVED", commit_id: target }]);
+assert.deepEqual(observed.checks, { state: "failed", failed: [{ name: run.name, url: run.html_url }] });
+assert.deepEqual(observed.reviews, { state: "observed", states: ["COMMENTED"] });
+assert.equal(observe(runs(...Array(6).fill(run)), []).checks?.failed.length, 5);
+assert.equal(observe(runs(), []).checks?.state, "none");
+assert.equal(observe(runs(run), [{ ...review, commit_id: target }]).reviews?.state, "none");
+assert.equal(observe(runs({ ...run, status: "queued", conclusion: null }), []).checks?.state, "pending");
+assert.equal(observe(runs({ ...run, conclusion: "skipped" }), []).checks?.state, "other");
+const limited = observe(runs({ ...run, conclusion: "success" }), new Error("403"));
+assert.equal(limited.checks?.state, "passed");
+assert.deepEqual(limited.reviews, { state: "unknown", states: [] });
+for (const bad of [new Error("429"), { ...runs(run), total_count: 101 }, runs({ ...run, head_sha: target }),
+  runs({ ...run, conclusion: "bad" }), null]) {
+  const partial = observe(bad, [review]);
+  assert.deepEqual(partial.checks, { state: "unknown", failed: [] });
+  assert.equal(partial.reviews?.state, "observed");
+}
+assert.equal(observe(runs(), Array(100).fill(review)).reviews?.state, "unknown");
+const boundedCalls: string[] = [];
+const bounded = collectGitHub("fixture/repo", "main", path => {
+  boundedCalls.push(path);
+  if (path.includes("/git/ref/")) return branchRef("main", target);
+  if (path.includes("/compare/")) return ahead;
+  if (path.includes("/pulls?")) return Array.from({ length: 100 }, (_, i) => ({ ...open, number: i + 1,
+    html_url: "https://github.com/fixture/repo/pull/" + (i + 1), head: { sha: i === 99 ? sha : fork } }));
+  return [];
+}, sha);
+assert.equal(boundedCalls.length, 9);
+assert.equal(bounded.pull_requests.filter(pr => pr.checks).length, 3);
+assert.equal(bounded.pull_requests[99]?.reviews?.state, "none");
+console.log("PASS bounded head check runs, safe failure links, review events and unknown coverage");

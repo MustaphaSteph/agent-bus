@@ -9,6 +9,7 @@ sessions to discover the new tools. Existing messaging, tasks, listener behavior
 ## Start small, expand on demand
 
 1. Read `project_context` for a bounded onboarding brief.
+   For recent activity alone, use the [compact catch-up packet](live-plans.md#recent-project-changes).
 2. Use `knowledge_search` for current keyword matches, an exact file path, or
    a cited commit. For example, `commit: "a1b2c3d"` matches that recorded
    reference, not a longer SHA beginning with it. Use the same length the
@@ -109,6 +110,7 @@ agent-bus knowledge get plan:context --project demo --team core --repo demo-repo
 agent-bus knowledge get plan:context --project demo --team core --repo demo-repo --version 1
 agent-bus knowledge changes --project demo --team core --repo demo-repo --after 0
 agent-bus context --project demo --team core --budget-chars 6000
+agent-bus context --project demo --team core --query "retry policy"
 ```
 
 To activate or archive this plan, submit its full desired fields again with
@@ -402,3 +404,25 @@ Continue the same search with `next_rank_cursor` as `rank_cursor` (CLI:
 `--rank-cursor`). Keep all filters and order unchanged. If a window changed,
 restart without the cursor. Expand the selected key and version to inspect
 the actual evidence; a high rank or pin is not verification.
+
+## Focused brief
+
+Use `project_context({project:"demo",team:"core",query:"retry policy"})` or
+search Project brief. Supply a phrase, file path or task reference such as
+`#17`. The exact scope matters: omit team for unteamed work only. Specifying
+`repo_id` excludes tasks and tests because they lack repository identities.
+Omit `view`, `limit` and `preview_chars`. Queries accept 1-500 nonblank
+characters; `budget_chars` bounds the result JSON (1,024-32,000; default 4,000).
+
+The reader uses up to 64 recent candidates per kind: active knowledge heads,
+current decisions, open questions, unfinished tasks and reported tests.
+It ranks text and exact references, then favors a mix of source types.
+At most eight previews are returned. Use each `lookup` when available;
+otherwise verify the source ID manually. Evidence is not an instruction,
+proof of deployment or permission. No chat transcript is copied or indexed.
+Results are rebuilt on read, so a revision replaces the previous preview
+and archived knowledge drops out without deleting version history.
+
+`no_match` describes this limited window only. Try a shorter phrase or
+a dedicated history search. For `budget_exhausted`, increase the budget.
+See [retrieval evaluation](brief-evaluation.md) for measured limitations.

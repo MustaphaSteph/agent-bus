@@ -7,7 +7,7 @@ const picker=byId('project-picker'), teamPicker=byId('team-picker');
 const frames=new Map(views.filter(v=>v.tagName==='A'&&v.dataset.view!=='plans'&&v.dataset.view!=='jobs')
   .map(v=>[v.dataset.view,v.pathname]));
 let generation=0, fetching=null, frameQuery='', lastScope='';
-const exactView=v=>frames.has(v)||['knowledge','decisions','questions','git','plans','jobs'].includes(v);
+const exactView=v=>frames.has(v)||['knowledge','decisions','questions','git','plans','jobs','autonomy'].includes(v);
 const chatKey=()=>JSON.stringify([ui.sel.project,ui.sel.team]);
 function qScope(){
   const q=new URLSearchParams();
@@ -42,7 +42,7 @@ function defaultTeam(){
 function renderSidebar(){
   const {view,project,team}=ui.sel;
   const projects=(ui.scopes?.projects||[]).map(p=>[projKey(p.project),p.project||'Unscoped']);
-  if(project==='*')projects.unshift(['*','Select project']);
+  if(project==='*')projects.unshift(['*',projects.length?'All projects':'Select project']);
   options(picker,projects,project);
   const teams=(selectedProject()?.teams||[]).filter(t=>t.team).map(t=>[t.team,t.team]);
   teams.unshift(['__null__','No team']);
@@ -62,14 +62,19 @@ function renderSidebar(){
     }
   }
   document.title=(views.find(v=>v.dataset.view===view)?.querySelector('span').textContent||'Agent Bus')+
-    ' · '+projDisplay(project)+' · Agent Bus';
+    ' · '+projDisplay(project)+' · Agent Bus Local';
 }
 function readHash(){
   const p=hashParams(),d=ui.scopes.defaultScope||{};
-  const initial=d.project&&d.project!=='*'?d.project:ui.scopes.projects.length?projKey(ui.scopes.projects[0].project):'*';
-  ui.sel.project=p.get('p')||initial;
+  const requestedTeam=p.get('t')||(!p.has('p')?d.team:null);
+  const projects=ui.scopes.projects;
+  const match=requestedTeam&&projects.find(row=>row.teams.some(t=>projKey(t.team)===requestedTeam));
+  const initial=match||projects[0];
+  ui.sel.project=p.get('p')||d.project||(initial?projKey(initial.project):'*');
   ui.sel.view=views.some(v=>v.dataset.view===p.get('v'))?p.get('v'):'overview';
-  ui.sel.team=p.get('t')||(!p.has('p')?(d.team&&d.team!=='*'?d.team:defaultTeam()):null);
+  ui.sel.team=requestedTeam==='*'?null:requestedTeam||(!p.has('p')?defaultTeam():null);
+  if(!location.hash&&!selectedProject()&&(!projects.length||ui.sel.project!=='*'))ui.sel.view='setup';
+  if(ui.sel.view==='autonomy'&&!ui.sel.team)ui.sel.team='__null__';
   ui._deepTask=Number(p.get('task'))||null;
 }
 function writeHash(push=false){
@@ -100,6 +105,7 @@ function afterSel(){
   route();
 }
 function route(){
+  ui.overviewQuestion=null;
   resetComposer();
   closeTeamDesk();
   closeEditor();
@@ -121,6 +127,7 @@ function route(){
   byId('embedded').hidden=!embedded;
   document.querySelector('.center').hidden=embedded||v==='plans';
   renderSidebar();
+  byId('cockpit-sidebar').querySelector('.active')?.scrollIntoView({block:'nearest'});
   syncPlan();
   if(embedded){
     if(['*','__null__'].includes(ui.sel.project)){
@@ -141,6 +148,10 @@ function route(){
       };
       byId('embedded').append(frame);
     }
+  }else if(v==='autonomy'){
+    mountAutonomy();
+  }else if(v==='setup'){
+    mountTeamSetup();
   }else if(v!=='plans'){
     byId('mainBody').innerHTML='<div class="empty" role="status">Loading project…</div>';
   }
@@ -151,7 +162,13 @@ function filterState(st){
   st.activity=st.activity.filter(it=>inScope(it.message||it.event||it.decision||it.memory||it.test_result||it));
   const b=st.cockpit.board;
   for(const k of ['active_tasks','open_tasks','blocked_tasks','waiting_review','waiting_acknowledgement','stale_tasks','overdue_tasks','checkin_due_tasks'])b[k]=b[k].filter(inScope);
-  b.scope_conflicts=b.scope_conflicts.filter(c=>st.tasks.some(t=>t.id===c.task_id));
+  const visibleTasks=new Set([...st.tasks,...b.active_tasks,...b.blocked_tasks].map(t=>t.id));
+  b.scope_conflicts=b.scope_conflicts.filter(c=>visibleTasks.has(c.task_id));
+  if(ui.sel.team==='__null__'||ui.sel.project==='__null__'){
+    // The domain's omitted scope is a wildcard, unlike the dashboard's No team.
+    for(const row of b.scope_conflicts)row.conflicts=row.conflicts.filter(c=>visibleTasks.has(c.task_id));
+    b.scope_conflicts=b.scope_conflicts.filter(c=>c.conflicts.length);
+  }
   st.stats.online=st.agents.filter(a=>a.presence==='online').length;
   st.stats.attention=attnRows(b).length;
   return st;
@@ -167,18 +184,26 @@ function showSync(ok){
   byId('clock').textContent=ok?'Updated '+fmtTime(Date.now()):'Refresh failed';
   byId('clock').parentElement.classList.toggle('failed',!ok);
 }
-async function tick(){
+async function tick(force=false){
   if(!ui.inited)return;
   const scope=chatKey(),view=ui.sel.view;
   if(lastScope!==scope){
     // The knowledge editor also permits submitting an explicit project.
     generation++;lastScope=scope;fetching=null;ui.state=null;renderSidebar();
   }
-  if(fetching)return;
+  if(fetching&&force!==true)return;
   const id=++generation,valid=()=>id===generation&&scope===chatKey()&&view===ui.sel.view;
   fetching=id;
   try{
-    const [sc,st,page,metrics]=await Promise.all([api('/api/scopes'),api('/api/state?'+qScope()),
+    const query=qScope();
+    if(view==='overview'){
+      query.set('overview','1');
+      if(ui.sel.project==='__null__')query.set('unscoped','1');
+      if(ui.sel.team==='__null__')query.set('unteamed','1');
+    }
+    if(view==='setup')query.set('setup','1');
+    if(view==='people')query.set('roster','1');
+    const [sc,st,page,metrics]=await Promise.all([api('/api/scopes'),api('/api/state?'+query),
       view==='chat'?api('/api/messages?'+messageQuery()):null,
       view==='activity'?api('/api/metrics?'+messageQuery()):null]);
     if(!valid())return;
@@ -186,6 +211,7 @@ async function tick(){
     ui.metrics=metrics;
     ui.scopes=sc;
     ui.state=filterState(st);
+    document.querySelector('dialog.team-desk')?.syncRoster?.(st.roleRosters);
     if(page){
       const chat=ui.chat;
       const older=chat.msgs.filter(m=>m.id<(page.messages[0]?.id||0));
@@ -193,7 +219,10 @@ async function tick(){
       if(!older.length){chat.cursor=page.next_cursor;chat.hasMore=page.has_more;}
     }
     renderSidebar();
-    if(!frames.has(view)&&view!=='plans'){
+    if(view==='setup'){
+      syncTeamSetup(false);
+      receiverCheckSync();
+    }else if(!frames.has(view)&&view!=='plans'&&view!=='autonomy'){
       // Do not tear down keyboard focus, text selection, or a scrolled list on
       // each heartbeat when nothing displayed in this view has changed.
       const data=view==='chat'?[ui.chat.msgs,ui.state.tasks.map(t=>[t.id,t.thread_id])]:
@@ -202,6 +231,14 @@ async function tick(){
       const signature=data&&JSON.stringify(data);
       if(!signature||signature!==ui._lastPaint){
         renderMain();
+        if(view==='questions'&&ui.overviewQuestion){
+          const q=ui.overviewQuestion;
+          ui.overviewQuestion=null;
+          const form=byId('ctxForm');
+          form.elements.area.value=q.area||'';
+          form.elements.repo_id.value=q.repo_id||'';
+          contextQuestionDetail(q.id,null,contextParams());
+        }
         if(view==='activity')renderTrends(metrics);
       }
       ui._lastPaint=signature;
@@ -209,9 +246,12 @@ async function tick(){
     }
     if(ui._deepTask){openTask(ui._deepTask);ui._deepTask=null;}
     showSync(true);
+    return true;
   }catch(error){
     if(!valid())return;
     showSync(false);
+    if(view==='people')closeTeamDesk();
+    if(view==='setup'){receiverClose();closeTeamDesk();syncTeamSetup(true);return;}
     if(!ui.state||byId('mainBody').querySelector(':scope > [role=status]')){
       byId('mainBody').innerHTML='<div class="empty" role="alert">Unable to load project. '+esc(error.message)+'</div>';
     }
@@ -256,7 +296,7 @@ async function bootWorkspace(){
   if(!location.hash)writeHash();
   picker.onchange=()=>{ui.sel.project=picker.value;pickTeam(picker.value,defaultTeam())};
   teamPicker.onchange=()=>pickTeam(ui.sel.project,teamPicker.value||null);
-  byId('refresh').onclick=()=>{if(frames.has(ui.sel.view))route();else tick()};
+  byId('refresh').onclick=()=>{if(ui.sel.view==='autonomy')byId('autonomy-refresh')?.click();if(frames.has(ui.sel.view))route();else tick()};
   byId('plan-panel').addEventListener('click',event=>{
     const link=event.composedPath().find(node=>node instanceof HTMLAnchorElement);
     if(!link||link.pathname!=='/approved-plans'||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
@@ -300,8 +340,8 @@ function palItems(q){
   if(needle&&!['*','__null__'].includes(ui.sel.project))items.unshift({k:'History',t:'Search for “'+q.trim()+'”',h:projDisplay(ui.sel.project),run:()=>setView('history',q.trim())});
   return items.slice(0,40);
 }
-function section(title,view,action,rows){
-  return '<section class="summary-group"><header><h3>'+title+'</h3><button onclick="setView(\''+view+'\')">'+action+glyph['chevron-right']+'</button></header>'+rows+'</section>';
+function section(title,view,action,rows,style=''){
+  return '<section class="summary-group '+style+'"><header><h3>'+title+'</h3><button onclick="setView(\''+view+'\')">'+action+glyph['chevron-right']+'</button></header>'+rows+'</section>';
 }
 function attentionList(rows){
   const owners=new Map(ui.state.tasks.map(t=>[t.id,t.claimed_by||t.pending_assignee||'Unassigned']));
@@ -317,41 +357,43 @@ function renderAttention(){
 function agentBadge(name){
   return '<span class="agent-icon" style="--h:'+hue(name)+'">'+esc(initials(name))+'</span>';
 }
-function copyJoinPrompt(button){
-  const project=['*','__null__'].includes(ui.sel.project)?'the current repository':JSON.stringify(ui.sel.project);
-  const team=ui.sel.team&&ui.sel.team!=='__null__'?' and team '+JSON.stringify(ui.sel.team):'';
-  copyPromptText('Use Agent Bus Local. Register this session with a unique name for project '+project+team+
-    '. Read the session brief, check open tasks and tell me your registered name and scope. Do not claim tasks or edit files yet.',button);
-}
-function mountPeerControls(){
+function peerGroups(){
   const groups=new Map();
   for(const a of ui.state.agents){
     if(!a.project||a.project!==ui.sel.project)continue;
     const scope={project:a.project,team:a.team||'',area:a.area||''};
-    const key=JSON.stringify(scope);
-    if(!groups.has(key))groups.set(key,{scope,agents:[]});
+    const key=JSON.stringify([a.project,a.team,a.area]);
+    if(!groups.has(key))groups.set(key,{key,scope,agents:[],roster:ui.state.roleRosters[key]});
     groups.get(key).agents.push(a);
   }
-  if(groups.size){
+  return [...groups.values()];
+}
+function showTeamRoles(groups){
+  const key=chatKey(),view=ui.sel.view;
+  openTeamDesk({
+    groups,editable:true,
+    current:()=>key===chatKey()&&ui.sel.view===view,
+    async request(scope,body,token,roster){
+      if(!roster)throw Error('Refresh the directory before editing team roles.');
+      const response=await fetch('/api/coordination?'+new URLSearchParams(scope),{
+        method:body?'POST':'GET',headers:{'x-agent-bus-ui':token||'read','x-agent-bus-roster':roster,'content-type':'application/json'},
+        body:JSON.stringify(body),cache:'no-store'
+      });
+      const data=await response.json();
+      if(!response.ok)throw Error(data.error?.message||'Refresh the team and try again.');
+      return data;
+    }
+  });
+}
+function mountPeerControls(){
+  const actions=byId('mainHead').querySelector('.view-head>div:last-child');
+  actions.insertAdjacentHTML('afterbegin',setupButton());
+  const groups=peerGroups();
+  if(groups.length){
     const button=document.createElement('button');
     button.className='team-open';button.textContent='Team roles';
-    byId('mainHead').querySelector('.view-head>div:last-child').prepend(button);
-    button.onclick=()=>{
-      const key=chatKey();
-      openTeamDesk({
-        groups:[...groups.values()],editable:true,
-        current:()=>key===chatKey()&&ui.sel.view==='people',
-        async request(scope,body,token){
-          const response=await fetch('/api/coordination?'+new URLSearchParams(scope),{
-            method:body?'POST':'GET',headers:{'x-agent-bus-ui':token||'read','content-type':'application/json'},
-            body:JSON.stringify(body),cache:'no-store'
-          });
-          const data=await response.json();
-          if(!response.ok)throw Error(data.error?.message||'Refresh the team and try again.');
-          return data;
-        }
-      });
-    };
+    actions.prepend(button);
+    button.onclick=()=>showTeamRoles(groups);
   }
   for(const row of byId('mainBody').querySelectorAll('.person')){
     const name=row.querySelector('.pn').textContent;
@@ -364,12 +406,14 @@ function mountPeerControls(){
 }
 function renderOverview(){
   const st=ui.state,tasks=st.tasks,agents=st.agents,rows=attnRows(st.cockpit.board);
+  const {questions,evidence,runtime}=st.overview;
+  const activity=overviewActivity(st);
   const outcomes=tasks.filter(t=>['completed','failed','canceled'].includes(t.state)).sort((a,b)=>b.updated_at-a.updated_at).slice(0,4);
   const active=tasks.filter(t=>['working','claimed','blocked'].includes(t.state));
   const queue=active.concat(tasks.filter(t=>t.state==='open')).filter(t=>!rows.some(row=>row.id===t.id));
   const score=(v,label,n,color)=>'<button onclick="setView(\''+v+'\')"><strong class="'+color+'">'+n+'</strong>'+label+'</button>';
-  const summary='<div class="scores">'+score('kanban','In progress',active.filter(t=>t.state==='working').length,'teal')+
-    score('attention','Needs attention',rows.length,rows.length?'amber':'')+
+  const summary='<div class="scores">'+score('attention','Task alerts',rows.length,rows.length?'amber':'')+
+    score('kanban','In progress',active.filter(t=>t.state==='working').length,'teal')+
     '<button onclick="setView(\'kanban\');ui.onlyReady=true"><strong>'+tasks.filter(readyForPickup).length+'</strong>Ready</button>'+
     score('people','Agents',agents.length,'')+'</div>';
   const taskLine=t=>{
@@ -378,24 +422,27 @@ function renderOverview(){
     return '<button class="work-line" onclick="openTask('+t.id+')"><span class="line-state '+esc(state)+'">'+glyph[state==='Blocked'?'circle-alert':state==='Todo'?'circle-dashed':'circle-dot']+'</span><span class="num">#'+t.id+'</span><strong>'+esc(t.title)+'</strong><span class="line-owner">'+esc(owner||'Unassigned')+'</span><small class="'+esc(state)+'">'+esc(state)+'</small></button>';
   };
   const work=queue.slice(0,6).map(taskLine).join('')||'<p class="quiet">No other active or open tasks.</p>';
-  const latest=[...st.messages].sort((a,b)=>b.id-a.id).slice(0,5).map(m=>
+  const latest=st.messages.filter(visibleConversation).sort((a,b)=>b.id-a.id).slice(0,5).map(m=>
     '<button class="recent" onclick="openThread('+m.id+')">'+agentBadge(m.from_agent==='human:local-ui'?'You':m.from_agent)+'<span><strong>'+esc(m.from_agent==='human:local-ui'?'You':m.from_agent)+'</strong> <span class="to">to '+esc(m.to_agent)+'</span><small>'+esc(m.content_preview)+'</small></span><time>'+ago(m.created_at)+' ago</time></button>'
   ).join('')||'<p class="quiet">No conversations yet.</p>';
   const roster=[...agents].sort((a,b)=>Number(b.presence==='online')-Number(a.presence==='online')).slice(0,7).map(a=>
     '<button class="roster" onclick="setView(\'people\')">'+agentBadge(a.name)+'<strong>'+esc(a.name)+'</strong><small class="'+(a.presence==='online'?'teal':'')+'">'+esc(a.listening?'Listening':a.presence==='online'?a.status.replaceAll('_',' '):a.presence)+'</small></button>'
-  ).join('')||'<p class="quiet">No agents connected.</p><button class="primary" onclick="copyJoinPrompt(this)">Copy agent join prompt</button>';
-  const notes=st.decisions.slice(0,3).map(d=>'<p class="note">'+esc(d.decision)+'<small>'+esc(d.by_agent)+'</small></p>').join('');
+  ).join('')||'<p class="quiet">No agents connected.</p>'+setupButton();
+  const environment='<div class="ov-runtime">'+glyph.monitor+'<span><strong>Local runtime · Agent Bus '+esc(st.version)+'</strong>'+esc(runtime.platform+' / '+runtime.arch+' · Node '+runtime.node)+'</span></div>';
+  const notes=st.decisions.slice(0,3).map((d,i)=>'<button class="note ov-link" onclick="overviewTarget(\'decisions\',ui.state.decisions['+i+'])">'+esc(d.decision.slice(0,150))+'<small>'+esc(d.by_agent)+(d.implemented?'':' · Pending implementation')+'</small></button>').join('');
   const pins=st.memories.slice(0,3).map(m=>'<p class="note">'+esc(m.content.slice(0,180))+'</p>').join('');
   byId('mainHead').innerHTML='<h2>Project overview</h2><button class="primary" onclick="setView(\'plans\')">'+glyph['list-checks']+'Live plans</button>';
   byId('mainFoot').replaceChildren();
   const el=byId('mainBody'),top=el.scrollTop;
   const body='<div class="overview">'+summary+'<div class="overview-cols"><div>'+
-    section('Needs attention','attention','View all',attentionList(rows.slice(0,3)))+
+    section('Needs attention','attention','View task alerts',overviewAttention(rows,questions))+
     section('Current work','kanban','Task board',work)+
+    (evidence.length?section('Test evidence','activity','Activity',overviewEvidence(evidence),'ov-evidence'):'')+
+    (activity?section('Recent activity','activity','View all',activity):'')+
     (outcomes.length?section('Recent outcomes','kanban','Task board',outcomes.map(taskLine).join('')):'')+
     section('Recent conversations','chat','Open chat',latest)+'</div><aside>'+
-    section('Agents','people','All agents',roster)+
-    (notes?section('Decisions','decisions','Decisions',notes):'')+
+    section('Agents','people','All agents',roster+environment)+
+    (notes?section('Decisions','decisions','View all',notes):'')+
     (pins?section('Pinned memory','knowledge','Knowledge',pins):'')+
     section('Project shortcuts','activity','Activity',['history','git','knowledge'].map(v=>{
       const link=views.find(el=>el.dataset.view===v);

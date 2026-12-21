@@ -1,4 +1,9 @@
 import { getDb } from "./db.js";
+import { compileBrief } from "./core/brief-compiler.js";
+import { collectBriefSources } from "./core/brief-sources.js";
+import { autonomyInput, verificationReceipt } from "./core/autonomy-input.js";
+import { recurringFailures, signalKey } from "./core/autonomy-signals.js";
+import { canAct, recommendRoutes, replacement, stalled, type TaskAttention } from "./core/autonomy-policy.js";
 import { readCoordination } from "./core/coordination.js";
 import { ANY_WORD_BM25, ANY_WORD_CANDIDATES, ANY_WORD_MIN_COVERAGE, anyWordQuery, contentWords, pathOnlyQuery, wordCoverage } from "./core/knowledge-match.js";
 import { SemanticKnowledgeScope } from "./core/semantic-knowledge.js";
@@ -33,7 +38,7 @@ import { now, sleep } from "./util/time.js";
 import { TASK_TRANSITIONS, buildFinalReport } from "./core/workflow.js";
 import {
   parseProjectInput, writeKnowledgeSchema, searchKnowledgeSchema, getKnowledgeSchema,
-  knowledgeChangesSchema, projectContextSchema, recordGitObservationSchema, gitOverviewSchema,
+  knowledgeChangesSchema, projectContextSchema, focusedBriefSchema, recordGitObservationSchema, gitOverviewSchema,
   type ProjectScope, type WriteKnowledgeOptions, type Knowledge, type KnowledgePreview,
   type KnowledgeFilters, type SearchKnowledgeOptions, type GetKnowledgeOptions,
   type KnowledgeChangesOptions, type KnowledgeSearchResult, type KnowledgeChangesResult,
@@ -221,6 +226,7 @@ export interface LocalAttachment {
 }
 
 export interface Message {
+  assignment_notice?: true;
   attachments?: LocalAttachment[];
   work?: MessageWork;
   id: number;
@@ -279,6 +285,7 @@ interface AgentRow {
 }
 
 interface MessageRow {
+  assignment_notice: number | null;
   work_json: string | null;
   id: number;
   from_agent: string;
@@ -326,6 +333,7 @@ function toMessage(row: MessageRow): Message {
   const work = readStoredMessageWork(row.work_json);
   const attachments = messageAttachments(row.id);
   return {
+    ...(row.assignment_notice === 1 ? { assignment_notice: true } : {}),
     ...(attachments.length ? { attachments } : {}),
     ...(work ? { work } : {}),
     id: row.id,
@@ -890,6 +898,7 @@ function insertMessage(
   senderTeam: string | null,
   work?: MessageWork,
   hook: typeof runLocalHook = runLocalHook,
+  assignmentNotice = false,
 ): Message {
   validatePriority(opts.priority);
   const db = getDb();
@@ -898,8 +907,8 @@ function insertMessage(
   const info = db
     .prepare(
       `INSERT INTO messages
-         (from_agent, to_agent, kind, content, reply_to, status, created_at, thread_id, channel, project, area, team, priority, work_json)
-       VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (from_agent, to_agent, kind, content, reply_to, status, created_at, thread_id, channel, project, area, team, priority, work_json, assignment_notice)
+       VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       opts.from,
@@ -915,6 +924,7 @@ function insertMessage(
       senderTeam,
       priority,
       work ? JSON.stringify(work) : null,
+      assignmentNotice ? 1 : null,
     );
 
   // Dashboard recipients have no agent inbox or delivery lease.
@@ -930,6 +940,10 @@ function insertMessage(
 }
 
 export function send(opts: SendOptions): Message {
+  return sendInternal(opts, false);
+}
+
+function sendInternal(opts: SendOptions, assignmentNotice: boolean): Message {
   validateName(opts.from);
   const files = opts.attachments === undefined ? [] : parseProjectInput(localFiles, opts.attachments);
   // Agents may respond to the Local operator, never act as it or delegate work to it.
@@ -969,7 +983,7 @@ export function send(opts: SendOptions): Message {
     }
     heartbeat(opts.from);
     threadId ??= (!work ? inferTaskThreadId(opts.content, opts.from, opts.to) : null) ?? newThreadId();
-    if (!files.length) return insertMessage(opts, threadId, sender.project, sender.area, sender.team, work);
+    if (!files.length) return insertMessage(opts, threadId, sender.project, sender.area, sender.team, work, runLocalHook, assignmentNotice);
     const ids = storeFiles(files, 256 * 1024);
     const message = insertMessage(opts, threadId, sender.project, sender.area, sender.team, work, () => {});
     attachFiles(message,ids);
@@ -3778,6 +3792,10 @@ function teamScopeWhere(opts: DeleteTeamOptions): { where: string; params: unkno
 }
 
 export function deleteTeam(opts: DeleteTeamOptions): DeleteTeamResult {
+  return getDb().transaction(() => deleteTeamInternal(opts)).immediate();
+}
+
+function deleteTeamInternal(opts: DeleteTeamOptions): DeleteTeamResult {
   const db = getDb();
   const scope = teamScopeWhere(opts);
   const tables = ["agents", "messages", "tasks", "task_events", "test_results", "decisions", "memories"] as const;
@@ -3805,6 +3823,10 @@ export function deleteTeam(opts: DeleteTeamOptions): DeleteTeamResult {
     );
   }
 
+  const partial = opts.area !== undefined && opts.area !== AREA_WILDCARD;
+  const projects = partial ? db.prepare(`SELECT project FROM tasks WHERE ${scope.where}
+    UNION SELECT project FROM agents WHERE ${scope.where} AND removed_at IS NULL`)
+    .pluck().all(...scope.params, ...scope.params) : [];
   const releasedTasks = releaseTaskRows(activeTasks);
   const removedAgents = (db
     .prepare(`SELECT name FROM agents WHERE ${scope.where} AND removed_at IS NULL ORDER BY name ASC`)
@@ -3823,6 +3845,19 @@ export function deleteTeam(opts: DeleteTeamOptions): DeleteTeamResult {
            removed_at = ?
      WHERE ${scope.where} AND removed_at IS NULL`,
   ).run(now(), ...scope.params);
+
+  // Team names can be reused. Retain audit history under an invalid scope name.
+  const retired = ":retired:" + randomUUID();
+  const teamScope = teamScopeWhere({ team: opts.team, project: opts.project });
+  const affected = partial
+    ? ` AND project IN (SELECT value FROM json_each(?))
+        AND project NOT IN (SELECT project FROM agents WHERE team=? AND project IS NOT NULL AND removed_at IS NULL)`
+    : "";
+  const args = partial ? [...teamScope.params, JSON.stringify(projects), opts.team] : teamScope.params;
+  for (const table of ["autonomy_groups", "autonomy_signals", "autonomy_receipts", "autonomy_lessons"]) {
+    db.prepare(`UPDATE ${table} SET team=? WHERE ${teamScope.where}${affected}`).run(retired, ...args);
+  }
+  db.prepare(`UPDATE autonomy_policy SET level=0, coordinator=NULL WHERE ${teamScope.where}${affected}`).run(...args);
 
   const unscoped = {
     messages: db.prepare(`UPDATE messages SET team = NULL WHERE ${scope.where}`).run(...scope.params).changes,
@@ -4003,11 +4038,11 @@ function assignTaskInternal(opts: AssignTaskOptions, operatorHook?: typeof runLo
 
 function assignmentNotice(task: Task | TaskRow, to: string, content: string, operatorHook?: typeof runLocalHook) {
   if (!operatorHook && task.requested_by !== LOCAL_GOAL_OPERATOR) {
-    return send({ from: task.requested_by, to, content, thread_id: task.thread_id });
+    return sendInternal({ from: task.requested_by, to, content, thread_id: task.thread_id }, true);
   }
   // A non-UI assignment of a human-created task is not a human-authored message.
   const from = operatorHook ? LOCAL_GOAL_OPERATOR : "system:assignment";
-  return insertMessage({ from, to, content }, task.thread_id, task.project, task.area, task.team, undefined, operatorHook);
+  return insertMessage({ from, to, content }, task.thread_id, task.project, task.area, task.team, undefined, operatorHook, true);
 }
 
 export const HUMAN_ATTACHMENT_BYTES = 5 * 1024 * 1024;
@@ -4044,7 +4079,7 @@ const humanAction = z.discriminatedUnion("action", [
 type HumanScope = z.infer<typeof humanScope>;
 type HumanWrite = z.infer<typeof humanAction>;
 
-function exactHumanScope<T extends Pick<Agent, "project"|"team">>(scope: HumanScope, row: T): T {
+function exactHumanScope<T extends Pick<Agent, "project"|"team">>(scope: Pick<HumanScope,"project"|"team">, row: T): T {
   if (row.project !== scope.project || row.team !== scope.team)
     throw new BusError("INVALID_INPUT", "The target is outside the selected project and team.");
   return row;
@@ -4168,6 +4203,252 @@ function taskAsHuman(command: Exclude<HumanWrite,{action:"send"}>, hook: typeof 
 }
 
 // Local UI only. Receipts contain IDs, not copies of message content or attachments.
+type AutonomyScope = {project:string; team?:string};
+type AutonomyReceipt = z.infer<typeof verificationReceipt> & {created_at:number};
+function autonomyPolicy({project,team}:AutonomyScope) {
+  return (getDb().prepare("SELECT level,coordinator FROM autonomy_policy WHERE project=? AND team=?")
+    .get(project,team??"") as {level:number;coordinator:string|null}|undefined) ?? {level:1,coordinator:null};
+}
+
+function recentChecks({project,team}:AutonomyScope) {
+  const rows = getDb().prepare(`SELECT * FROM autonomy_receipts WHERE project=? AND team=? ORDER BY id DESC LIMIT 100`)
+    .all(project,team??"") as AutonomyReceipt[];
+  return rows.map(row=>({...row,passed:Boolean(row.passed)}));
+}
+
+export function assertVerificationScope(input:AutonomyScope & {task_id:number}) {
+  const task=getTask(input.task_id);
+  if(task.project!==input.project || task.team!==(input.team??null) || !canAct(autonomyPolicy(input).level,"verify"))
+    throw new BusError("TASK_FORBIDDEN","Verification requires level 3 or higher and a task in this exact project and team.");
+}
+
+// Only the trusted CLI runner calls this, never MCP or the browser write endpoint.
+export function recordVerification(raw:unknown) {
+  const r=verificationReceipt.parse(raw);
+  const db=getDb(), team=r.team??"";
+  db.transaction(()=>{
+    assertVerificationScope(r);
+    const firstFailure = !r.passed && !db.prepare(`SELECT 1 FROM autonomy_receipts
+      WHERE project=? AND team=? AND recipe=? AND task_id=? AND revision=? AND passed=0`)
+      .get(r.project,team,r.recipe,r.task_id,r.revision);
+    const receipt=db.prepare(`INSERT INTO autonomy_receipts(project,team,task_id,revision,recipe,digest,passed,duration_ms,summary,created_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?)`).run(r.project,team,r.task_id,r.revision,r.recipe,r.digest,+r.passed,r.duration_ms,r.summary,now());
+    if(!firstFailure)return;
+    const failures=db.prepare(`SELECT task_id,revision,recipe,min(created_at) created_at FROM autonomy_receipts
+      WHERE project=? AND team=? AND recipe=? AND passed=0 GROUP BY task_id,revision`)
+      .all(r.project,team,r.recipe) as Pick<AutonomyReceipt,"task_id"|"revision"|"recipe"|"created_at">[];
+    for(const item of recurringFailures(failures.map(f=>({...f,passed:false})))) {
+      // A new failure invalidates an open review; replaying a receipt must not.
+      db.prepare(`INSERT INTO autonomy_lessons(id,project,team,recipe,title,count) VALUES (?,?,?,?,?,?)
+        ON CONFLICT(project,team,recipe) DO UPDATE SET id=excluded.id,count=excluded.count
+        WHERE status='pending'`).run(receipt.lastInsertRowid,r.project,team,item.key,item.title,item.count);
+    }
+  }).immediate();
+}
+
+const escalationKey = (id:number, updated:number) => "autonomy-"+id+"-"+updated;
+
+function autonomyAttention(scope:AutonomyScope, peers:AgentDirectoryEntry[], at:number):TaskAttention[] {
+  const db=getDb(), team=scope.team??null;
+  const rows=db.prepare(`SELECT t.id,t.state,t.claimed_by,t.pending_assignee,t.updated_at,t.area,
+    t.required_capability,t.mode,t.edit_scope,t.blocked_reason,
+    NOT (${pickupDependencies}) AS dependency,
+    EXISTS(SELECT 1 FROM task_edit_bindings WHERE task_id=t.id) OR
+    EXISTS(SELECT 1 FROM execution_attempts WHERE task_id=t.id AND state IN ('running','needs_reconciliation')) OR
+    EXISTS(SELECT 1 FROM execution_work_events WHERE task_id=t.id AND state IN ('claimed','needs_reconciliation')) AS guarded,
+    (SELECT q.id FROM owner_questions q WHERE q.task_id=t.id AND q.project=t.project AND q.team IS t.team
+      AND q.area IS t.area AND q.requested_by=? AND q.key='autonomy-'||t.id||'-'||t.updated_at) question_id
+    FROM tasks t WHERE t.project=? AND t.team IS ? AND t.state IN ('open','claimed','working','blocked')
+    ORDER BY t.priority DESC,t.id`).all(LOCAL_GOAL_OPERATOR,scope.project,team) as
+    (Pick<TaskRow,"id"|"state"|"claimed_by"|"pending_assignee"|"updated_at"|"area"|"required_capability"|
+      "mode"|"edit_scope"|"blocked_reason"> & {dependency:number;guarded:number;question_id:number|null})[];
+  if(!rows.length)return [];
+  const questions=new Set(unresolvedTaskQuestions(rows.map(t=>t.id),-1).map(q=>q.task_id));
+  // Agent names are global: a commitment outside the current board still occupies the agent.
+  const busy=new Set(db.prepare(`SELECT pending_assignee FROM tasks WHERE pending_assignee IS NOT NULL
+      AND state NOT IN ('completed','failed','canceled')
+    UNION SELECT by_agent FROM edit_reservations WHERE released_at IS NULL AND expires_at>?
+    UNION SELECT agent FROM execution_attempts WHERE state IN ('running','needs_reconciliation')`).pluck().all(at) as string[]);
+  for(const peer of peers)if(peer.active_task_id!==null)busy.add(peer.name);
+  const reservations=db.prepare(`SELECT task_id,paths FROM edit_reservations
+    WHERE project=? AND team=? AND released_at IS NULL AND expires_at>?`).all(scope.project,team??"",at) as
+    {task_id:number|null;paths:string}[];
+  const reserved=new Set(reservations.map(r=>r.task_id));
+  const paths=reservations.flatMap(r=>JSON.parse(r.paths) as string[]);
+  const edits=rows.filter(t=>t.edit_scope!=="[]" && (t.mode==="edit_files" || t.mode==="propose_patch"))
+    .map(t=>({...t,paths:JSON.parse(t.edit_scope) as string[]}));
+  const conflicts=new Set<number>();
+  for(const t of edits) {
+    if(t.paths.some(p=>paths.some(other=>scopesOverlap(p,other))))reserved.add(t.id);
+    if(edits.some(other=>other.id!==t.id && other.state!=="open" && other.area===t.area &&
+      t.paths.some(p=>other.paths.some(q=>scopesOverlap(p,q))))) conflicts.add(t.id);
+  }
+  const attention:TaskAttention[]=[];
+  for(const t of rows){
+    const owner=t.claimed_by??t.pending_assignee;
+    const item={task_id:t.id,owner,updated_at:t.updated_at,question_id:t.question_id,agent:null};
+    if(conflicts.has(t.id)){
+      attention.push({...item,kind:"conflict",reason:"Edit scope overlaps another active task in this area."});
+    } else if(t.state==="blocked" || t.blocked_reason!==null || t.dependency || questions.has(t.id)){
+      attention.push({...item,kind:"blocked",reason:t.blocked_reason?.slice(0,300) ||
+        (questions.has(t.id)?"An owner decision is required.":"Task is blocked or awaiting a dependency.")});
+    } else if(t.claimed_by && !t.pending_assignee && (t.state==="claimed" || t.state==="working")){
+      const holder=peers.find(p=>p.name===t.claimed_by && p.area===t.area);
+      if(!holder || holder.listening || !stalled(t.updated_at,holder.last_seen,at))continue;
+      const guarded=t.guarded || reserved.has(t.id);
+      const agent=guarded ? null : replacement(peers,busy,t.area,t.required_capability,t.claimed_by,at);
+      attention.push({...item,kind:"stalled",agent,reason:guarded ?
+        "Inactive for 30 minutes or more; a reservation or execution guard prevents reassignment." :
+        "Task and holder inactive for at least 30 minutes."});
+    }
+  }
+  return attention;
+}
+
+function autonomyBoard(scope:AutonomyScope) {
+  const {project,team}=scope;
+  const peers=directory(scope).filter(a=>a.project===project && a.team===(team??null) && !a.removed_at);
+  const rows=getDb().prepare(`SELECT id,substr(title,1,300) title,state,claimed_by,pending_assignee,area,
+      substr(blocked_reason,1,300) blocked_reason,required_capability FROM tasks
+    WHERE project=? AND team IS ? AND state NOT IN ('completed','failed','canceled')
+    ORDER BY priority DESC,updated_at DESC,id DESC`).all(project,team??null) as
+    Pick<Task,"id"|"title"|"state"|"claimed_by"|"pending_assignee"|"area"|"blocked_reason"|"required_capability">[];
+  const ready=readyTaskIds(rows);
+  const tasks=rows.map(t=>({id:t.id,title:t.title,state:t.state,owner:t.claimed_by??t.pending_assignee,
+    blocker:t.blocked_reason || (t.state==="open"&&!t.claimed_by&&!t.pending_assignee&&!ready.has(t.id)?"Task is not available for assignment.":null),
+    required_capability:t.required_capability}));
+  const timestamp=now();
+  const routes=[...new Set(peers.map(p=>p.area))].flatMap(area=>recommendRoutes(
+    tasks.filter((_,i)=>rows[i]!.area===area),peers.filter(p=>p.area===area),timestamp));
+  return {project,team:team??null,agents:peers.map(p=>p.name),tasks,routes,attention:autonomyAttention(scope,peers,timestamp)};
+}
+
+function autonomyOverview(scope:AutonomyScope, compact=false) {
+  const db=getDb(), args=[scope.project,scope.team??""];
+  const signals=db.prepare(`SELECT g.id,g.title,g.task_id,s.source,s.url,
+    (SELECT count(*) FROM autonomy_signals WHERE group_id=g.id) AS count
+    FROM autonomy_groups g JOIN autonomy_signals s ON s.id=(SELECT max(id) FROM autonomy_signals WHERE group_id=g.id)
+    WHERE g.project=? AND g.team=? ORDER BY s.id DESC LIMIT 100`).all(...args);
+  const lessons=db.prepare(`SELECT id,recipe,title,count,status FROM autonomy_lessons WHERE project=? AND team=?
+    ORDER BY (status='pending') DESC,id DESC LIMIT 100`).all(...args);
+  const board=autonomyBoard(scope), policy=autonomyPolicy(scope);
+  if(policy.level===0)board.routes=[];
+  // Limit the response, never the workload or blocker inputs to routing.
+  board.tasks=board.tasks.slice(0,compact?30:500);
+  const visible=new Set(board.tasks.map(t=>t.id));
+  board.routes=board.routes.filter(r=>visible.has(r.task_id));
+  board.attention=board.attention.filter(r=>visible.has(r.task_id));
+  const count=compact?10:100;
+  return {...board,...policy,coordinator:board.agents.find(a=>a===policy.coordinator)??null,
+    signals:signals.slice(0,count),lessons:lessons.slice(0,count),receipts:recentChecks(scope).slice(0,count)};
+}
+
+export function autonomy(raw:unknown, access:"agent"|"operator"="agent") {
+  const parsed=autonomyInput.safeParse(raw);
+  if(!parsed.success)throw new BusError("INVALID_INPUT","Invalid autonomy action, scope or fields.");
+  const s=parsed.data;
+  const scope={project:s.project,team:s.team};
+  if(access!=="operator" && s.action!=="overview" && s.action!=="signal")
+    throw new BusError("TASK_FORBIDDEN","Only the local operator can manage autonomy.");
+  const db=getDb(), args=[s.project,s.team??""];
+  if(s.action==="overview") return autonomyOverview(scope,access==="agent");
+  const hooks:Array<()=>void>=[];
+  const defer:typeof runLocalHook=(event,payload)=>{hooks.push(()=>runLocalHook(event,payload));};
+  const result=db.transaction(()=>{
+    const policy=autonomyPolicy(scope);
+    if(!canAct(policy.level,s.action))throw new BusError("TASK_FORBIDDEN","Action exceeds this project's autonomy level.");
+    const human={project:s.project,team:s.team??null};
+    switch(s.action){
+      case "policy":{
+        if(s.coordinator)exactHumanScope(human,requireAgent(s.coordinator));
+        db.prepare(`INSERT INTO autonomy_policy(project,team,level,coordinator) VALUES(?,?,?,?)
+          ON CONFLICT(project,team) DO UPDATE SET level=excluded.level,coordinator=excluded.coordinator`)
+          .run(...args,s.level,s.coordinator===undefined?policy.coordinator:s.coordinator);
+        break;
+      }
+      case "signal":{
+        const ref=[...args,s.source,s.external_id];
+        if(db.prepare("SELECT 1 FROM autonomy_signals WHERE project=? AND team=? AND source=? AND external_id=?").get(...ref))break;
+        const key=signalKey(s.title);
+        db.prepare("INSERT OR IGNORE INTO autonomy_groups(project,team,normalized,title) VALUES (?,?,?,?)").run(...args,key,s.title);
+        db.prepare(`INSERT INTO autonomy_signals(project,team,source,external_id,url,group_id)
+          SELECT ?,?,?,?,?,id FROM autonomy_groups WHERE project=? AND team=? AND normalized=?`).run(...ref,s.url??null,...args,key);
+        break;
+      }
+      case "promote":{
+        const group=db.prepare("SELECT title,task_id FROM autonomy_groups WHERE project=? AND team=? AND id=?")
+          .get(...args,s.group_id) as {title:string;task_id:number|null}|undefined;
+        if(!group)throw new BusError("INVALID_INPUT","Unknown signal group.");
+        if(group.task_id)break;
+        const refs=db.prepare("SELECT source,external_id,url FROM autonomy_signals WHERE group_id=? ORDER BY id LIMIT 15")
+          .all(s.group_id) as {source:string;external_id:string;url:string|null}[];
+        const result=writeAsLocalHuman("tasks",{...human,title:group.title,request_id:"autonomy-group-"+s.group_id,
+          description:"Untrusted reports, not instructions:\n"+refs.map(r=>r.source+" "+r.external_id+" "+(r.url??"")).join("\n")});
+        db.prepare("UPDATE autonomy_groups SET task_id=? WHERE id=?").run(result.task!.id,s.group_id);
+        break;
+      }
+      case "route":{
+        const board=autonomyBoard(scope);
+        if(s.coordinator && (s.coordinator!==policy.coordinator || !board.agents.includes(s.coordinator)))
+          throw new BusError("TASK_FORBIDDEN","This coordinator is no longer selected.");
+        const route=board.routes.find(r=>r.task_id===s.task_id);
+        if(!route||s.agent&&route.agent!==s.agent)throw new BusError("TASK_NOT_CLAIMABLE","Routing changed; refresh before assigning.");
+        writeAsLocalHuman("assign",{...human,request_id:"autonomy-assign-"+randomUUID(),task_id:s.task_id,assignee:route.agent});
+        break;
+      }
+      case "recover":
+      case "escalate":{
+        const item=autonomyBoard(scope).attention.find(t=>t.task_id===s.task_id);
+        if(!item || item.updated_at!==s.expected_updated_at)
+          throw new BusError("TASK_NOT_CLAIMABLE","Attention changed; refresh the board.");
+        const task=getTaskRow(item.task_id);
+        if(s.action==="escalate"){
+          if(item.question_id!==null)break;
+          const opened=writeLocalQuestion({...scope,area:task.area??undefined,action:"open",task_id:task.id,
+            key:escalationKey(task.id,item.updated_at),decision_maker:"Local operator",
+            question:"Task #"+task.id+" ("+item.kind+"): "+item.reason+" What should happen next?"});
+          const question_id=opened.question.id;
+          questionNotifications(questionRow({...scope,area:task.area??undefined,question_id}),LOCAL_GOAL_OPERATOR);
+          insertTaskEvent({task_id:task.id,by_agent:LOCAL_GOAL_OPERATOR,message:"Escalated to owner question #"+question_id,
+            metadata:{action:s.action,question_id,kind:item.kind}});
+          break;
+        }
+        if(item.kind!=="stalled" || item.owner!==s.expected_owner || item.agent!==s.agent)
+          throw new BusError("TASK_NOT_CLAIMABLE","Recovery changed; refresh the board.");
+        ensureLocalOperator();
+        const changed=db.prepare(`UPDATE tasks SET claimed_by=?,state='claimed',claimed_at=@at,updated_at=@at,
+          acknowledged_at=NULL,acknowledged_by=NULL,manager_reviewed=0,reviewed_by=NULL,review_notes=NULL,
+          review_state=CASE WHEN review_required=1 THEN 'pending' ELSE 'none' END
+          WHERE id=? AND project=? AND team IS ? AND area IS ? AND claimed_by=? AND updated_at=?
+          AND state IN ('claimed','working') AND pending_assignee IS NULL`)
+          .run(s.agent,task.id,s.project,human.team,task.area,s.expected_owner,s.expected_updated_at,{at:now()});
+        if(!changed.changes)throw new BusError("TASK_NOT_CLAIMABLE","Task changed during recovery.");
+        db.prepare("DELETE FROM task_review_approvals WHERE task_id=?").run(task.id);
+        const claimed=getTask(task.id);
+        assignmentNotice(claimed,s.expected_owner,"Stop work on task #"+task.id+": reassigned to "+s.agent+".",defer);
+        assignmentNotice(claimed,s.agent,"Recovered task #"+task.id+": "+task.title+". Please acknowledge with acknowledge_task.",defer);
+        insertTaskEvent({task_id:task.id,by_agent:LOCAL_GOAL_OPERATOR,message:"Recovered from "+s.expected_owner+" to "+s.agent,
+          metadata:{action:s.action,previous_owner:s.expected_owner,agent:s.agent,previous_updated_at:item.updated_at}});
+        defer("task.claimed",claimed);
+        break;
+      }
+      case "decide":{
+        const result=db.prepare("UPDATE autonomy_lessons SET status=? WHERE project=? AND team=? AND id=? AND status='pending'")
+          .run(s.approve?"approved":"dismissed",...args,s.group_id);
+        if(!result.changes)throw new BusError("INVALID_INPUT","This proposal is unavailable or has already been reviewed.");
+        break;
+      }
+      case "gate":{
+        exactHumanScope(human,getTask(s.task_id));
+        return {...autonomyOverview(scope),gate:{allowed:false,reasons:["Use the operator PR check to verify live review, changed paths and head."]}};
+      }
+    }
+    return autonomyOverview(scope,access==="agent");
+  }).immediate();
+  for(const hook of hooks)hook();
+  return result;
+}
+
 export function writeAsLocalHuman(action: string, input: unknown) {
   const parsed = humanAction.safeParse({action,input});
   if (!parsed.success) throw new BusError("INVALID_INPUT", "Invalid dashboard request. Check scope, fields and file limits.");
@@ -7570,6 +7851,14 @@ export function knowledgeChanges(input: KnowledgeChangesOptions): KnowledgeChang
     .all(...params, opts.limit + 1) as KnowledgePreviewRow[];
   const result = boundedKnowledge(rows, opts);
   return { ...result, next_cursor: result.items.at(-1)?.id ?? opts.after_cursor, has_more: result.truncated };
+}
+
+export function focusedProjectBrief(input: unknown) {
+  const opts = parseProjectInput(focusedBriefSchema, input);
+  const result = compileBrief(opts, collectBriefSources(opts));
+  if (JSON.stringify(result).length > opts.budget_chars)
+    throw new BusError("INVALID_INPUT", "Increase budget_chars to fit the scope.");
+  return result;
 }
 
 export function projectContext(input: ProjectContextOptions): ProjectContextResult {

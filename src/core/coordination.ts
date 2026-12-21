@@ -148,11 +148,13 @@ export function readCoordination(scope: Scope): Snapshot {
   return getDb().transaction(() => load(keys, 1).snapshot)();
 }
 
-function manage(scope: Scope, body?: unknown) {
+function manage(scope: Scope, body?: unknown, rosterCurrent?: () => boolean) {
   const keys = scopeKeys(scope);
   const change = body === undefined ? null : replacement(body);
   const db = getDb();
   const transaction = db.transaction(() => {
+    if (rosterCurrent && !rosterCurrent())
+      throw new CoordinationError(409, "COORDINATION_CONFLICT", "Roster changed. Reopen Team roles.");
     if (change) {
       const { version, coordinator, names, encoded } = change;
       const latest = db.prepare(eventsSql).get(...keys, 1) as EventRow | undefined;
@@ -184,7 +186,8 @@ async function readBody(req: IncomingMessage): Promise<unknown> {
   }
 }
 
-export async function handleCoordination(req: IncomingMessage, res: ServerResponse, url: URL, writeToken: string): Promise<void> {
+export async function handleCoordination(req: IncomingMessage, res: ServerResponse, url: URL, writeToken: string,
+  rosterCurrent?: () => boolean): Promise<void> {
   res.setHeader("Content-Type", "application/json; charset=utf-8");
   res.setHeader("Cache-Control", "no-store");
   try {
@@ -198,7 +201,7 @@ export async function handleCoordination(req: IncomingMessage, res: ServerRespon
       if (Object.hasOwn(scope, key)) invalid("Ambiguous scope");
       scope[key] = value;
     }
-    const result = manage(scope, req.method === "POST" ? await readBody(req) : undefined);
+    const result = manage(scope, req.method === "POST" ? await readBody(req) : undefined, rosterCurrent);
     res.end(JSON.stringify({ ...result, writeToken }));
   } catch (error) {
     if (!(error instanceof CoordinationError)) throw error;

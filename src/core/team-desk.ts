@@ -44,6 +44,14 @@ function openTeamDesk({groups,editable,current,request}){
   groups.forEach(({scope},index)=>picker.add(new Option([scope.project,scope.team||'No team',scope.area].filter(Boolean).join(' / '),index)));
   let generation=0;
   const note=(text,error=false)=>{status.textContent=text;status.classList.toggle('error',error)};
+  dialog.syncRoster=versions=>{
+    const group=groups[picker.selectedIndex];
+    if(!group?.roster||versions?.[group.key]===group.roster)return;
+    generation++;
+    form.replaceChildren();form.onsubmit=null;
+    save.disabled=true;reload.hidden=true;picker.disabled=false;
+    note('Roster changed. Reopen Team roles to review the current agents.',true);
+  };
   async function loadRoles(){
     const id=++generation, group=groups[picker.selectedIndex];
     const valid=()=>dialog.open && id===generation && current();
@@ -57,7 +65,7 @@ function openTeamDesk({groups,editable,current,request}){
       save.disabled=true;reload.hidden=false;picker.disabled=false;
     }
     try{
-      const snapshot=await request(scope);
+      const snapshot=await request(scope,undefined,undefined,group.roster);
       if(!valid())return;
       const names=new Set(agents.map(a=>a.name));
       const missing=[snapshot.coordinator,...Object.keys(snapshot.roles)].some(name=>name&&!names.has(name));
@@ -98,7 +106,7 @@ function openTeamDesk({groups,editable,current,request}){
         for(const field of fields.values())field.disabled=true;
         note('Saving…');
         try{
-          await request(scope,{expected_version:snapshot.version,coordinator:lead.value||null,roles},snapshot.writeToken);
+          await request(scope,{expected_version:snapshot.version,coordinator:lead.value||null,roles},snapshot.writeToken,group.roster);
           if(!valid())return;
           picker.disabled=false;
           await loadRoles();

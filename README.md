@@ -148,7 +148,7 @@ curl -fsSL \
 Then run `agent-bus ui` to open the cockpit. Verify anytime:
 
 ```bash
-agent-bus --version                # 0.41.0
+agent-bus --version                # 0.49.0
 claude mcp list | grep agent-bus   # Claude Code
 codex mcp list | grep agent-bus    # Codex
 kimi mcp test agent-bus            # Kimi Code
@@ -244,6 +244,30 @@ The fun part — here's what people actually do with it:
 - **Manager workflow controls.** Track agent state (`idle`, `working`, `blocked`, `waiting_review`, `sleeping`), wait for expected rosters, assign pending work before workers register, split read scope from edit scope, require acknowledgements, gate completion on review, record test evidence, hand off work with pinned memory, and generate final merge-readiness reports.
 - **Human-in-the-loop relay.** `agent-bus watch` shows everything live; `agent-bus team-chat --team <name>` focuses one workgroup conversation; `agent-bus wait --agent <name> --team <name> --notify` can page a terminal/human when a message arrives; `agent-bus send --to <agent> --message "..."` lets you nudge any agent from the terminal.
 
+## Start a team
+
+Open **Team setup** in `agent-bus ui`. Select a project and team or name a
+new pair. Copy one join prompt into each fresh session and verify each peer
+in the directory. The first registration makes a new team discoverable.
+Agent names are unique across all projects. A registered peer is not
+necessarily listening: use **Check receiving path** to verify delivery.
+Choose a coordinator in **Team roles** only if you need one.
+
+Start each session in **Project overview**. Check **Needs attention** for
+work that needs a decision or review, then inspect the task, its owner and
+the supporting evidence. Use **Autonomy** to ask the owner or confirm a
+suggested reassignment. Inactivity alone never transfers work.
+
+## Project autonomy (source checkout)
+
+Open **Autonomy** in a named project and select the team to review blockers,
+unassigned work, reports, verification receipts and proposed lessons together.
+Omitting the team selects unteamed work, not every team. Start with suggestions.
+Preview a batch before assigning it. Verification uses operator-owned recipes;
+a message or a green check alone cannot merge a PR.
+
+See [Autonomy](docs/autonomy.md) for the levels, operator commands and limits.
+
 ## Project context and Git visibility
 
 **Live plans** in `agent-bus ui` opens the project catch-up and a focused checklist.
@@ -266,6 +290,11 @@ The source checkout adds versioned plans/knowledge, compact onboarding briefs,
 keyword previews, expandable detail/history, and revision deltas. Writes use
 `expected_version` to reject stale updates; evidence remains caller-reported,
 not approval. Existing memory and task workflows are unchanged.
+
+To check a specific issue, search **Project brief** or run
+`agent-bus context --project demo --team core --query "retry policy"`.
+The [focused brief](docs/project-context.md#focused-brief) points to current
+sources without loading a transcript or requiring an embedding service.
 
 Optional [semantic summary recall](docs/semantic-retrieval.md) is available in
 the source checkout through `knowledge_recall` and `knowledge_recall_expand`.

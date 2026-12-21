@@ -207,8 +207,9 @@ try {
         const inspect = async (version = 1) => {
           await page.locator('#sourceForm [name="key"]').fill("release");
           await page.locator('#sourceForm [name="expected_knowledge_version"]').fill(String(version));
-          await page.getByRole("button", { name: "Inspect full revision", exact: true }).click();
+          await page.getByRole("button", { name: "Inspect full revision", exact: true }).press("Enter");
           await page.locator("#approvalForm").waitFor({ state: "visible" });
+          assert.equal(await page.locator("#source h3:focus").count(), 1);
           assert.equal(await page.locator("#source .source-body").textContent(), b.content);
           assert.equal(await page.locator("#source img").count(), 0);
           assert.equal(await page.evaluate(() => Object.hasOwn(window, "injected")), false);
@@ -217,8 +218,9 @@ try {
           await page.locator('#approvalForm [name="task_ids"]').fill(String(b.task.id));
           await page.locator('#approvalForm [name="reason"]').fill("Reviewed exact full source and affected tasks");
           await page.locator('#approvalForm [name="reviewed"]').check();
-          await page.getByRole("button", { name: "Preview approval", exact: true }).click();
+          await page.getByRole("button", { name: "Preview approval", exact: true }).press("Enter");
           await page.locator("#previewSection").waitFor({ state: "visible" });
+          assert.equal(await page.locator("#previewSection h2:focus").count(), 1);
         };
         const confirm = async () => {
           await page.locator('#confirmForm [name="confirmed"]').check();
@@ -233,6 +235,14 @@ try {
           await page.locator('#approvalForm [name="reason"]').fill("Reason without confirmation");
           await page.getByRole("button", { name: "Preview approval", exact: true }).click();
           assert.equal(writes.length, 0, "explicit source consent required");
+          await page.locator('#approvalForm [name="task_ids"]').fill("1, 1");
+          await page.locator('#approvalForm [name="reviewed"]').check();
+          await page.locator("#approvalForm button.primary").press("Enter");
+          assert.equal(await page.locator('#approvalForm [aria-invalid=true]:focus').count(), 1);
+          assert.equal(writes.length, 0, "invalid IDs stay local");
+          await preview();
+          await page.keyboard.press("Escape");
+          assert.equal(await page.locator("#approvalForm button.primary:focus").count(), 1);
           await preview(); await fits();
           await page.screenshot({ path: join(screenshots, `approval-preview-${width}.png`) });
           await page.locator('#approvalForm [name="reason"]').fill("Changed preview reason");
@@ -246,6 +256,7 @@ try {
           assert.equal(bus.getApprovedPlan(b.scope).tasks.length, 1);
           await page.getByRole("button", { name: "Inspect effects for task #" + b.task.id, exact: true }).click();
           await page.locator("#reconcileForm").waitFor({ state: "visible" });
+          assert.equal(await page.locator("#effects h3:focus").count(), 1);
           await page.locator('#reconcileForm [name="reason"]').fill("Inspected actual files; no unresolved attempts");
           await page.locator('#reconcileForm [name="reviewed"]').check();
           await page.getByRole("button", { name: "Preview reconciliation", exact: true }).click();
@@ -321,8 +332,10 @@ try {
           const listed = page.locator("#planList [data-plan]");
           assert.equal(await listed.count(), 1);
           assert.match(await listed.textContent() ?? "", /Changed since approval \(v1 to v2\)/);
-          await listed.click();
+          await listed.press("Enter");
           await page.waitForFunction(() => /added, \d+ removed/.test(document.querySelector("#changes")?.textContent || ""));
+          await page.keyboard.press("Tab");
+          assert.equal(await page.locator("#changes .diff:focus").count(), 1);
           assert.equal(await page.locator('#sourceForm [name="expected_knowledge_version"]').inputValue(), "2");
           assert.equal(await listed.getAttribute("aria-current"), "true");
           const changes = await page.locator("#changes").textContent() ?? "";

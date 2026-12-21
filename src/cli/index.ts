@@ -73,6 +73,8 @@ import {
 } from "../util/project.js";
 import { parseSince, printActivity, printCockpit, printNow } from "./coordination.js";
 import { registerCloudCommands } from "./cloud.js";
+import { registerAutonomy } from "./autonomy.js";
+import { registerAutonomyMerge } from "./autonomy-merge.js";
 import { registerLocalWakeCommands } from "./wake/commands.js";
 import { registerProjectContextCommands } from "./project-context.js";
 import { registerHistoryCommands } from "./history.js";
@@ -109,6 +111,8 @@ program
   .version(packageVersion());
 
 registerCloudCommands(program);
+registerAutonomy(program);
+registerAutonomyMerge(program);
 registerLocalWakeCommands(program);
 registerProjectContextCommands(program);
 registerHistoryCommands(program);

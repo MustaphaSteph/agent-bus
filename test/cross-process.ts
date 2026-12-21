@@ -261,7 +261,9 @@ try {
   assert.ok(Array.isArray(state.messages));
   assert.ok(state.stats.online >= 0);
   const html = await (await waitForUrl(`${uiOrigin}/`)).text();
-  assert.match(html, /Agent Bus Cockpit/);
+  assert.match(html, /<title>Agent Bus Local<\/title>/);
+  assert.match(html, /aria-label="Project navigation"/);
+  assert.match(html, /data-view="overview"/);
   const removeRes = await fetch(`${uiOrigin}/api/remove-agent`, {
     method: "POST",
     headers: { "content-type": "application/json" },

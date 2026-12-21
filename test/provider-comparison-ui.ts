@@ -16,6 +16,8 @@ const server = createUiServer(scope);
 const head = "a".repeat(64), target = "b".repeat(64), cached = "c".repeat(64), prHead = "d".repeat(64);
 const providerTime = Date.UTC(2024, 1, 1);
 const hostile = '<img src=x onerror="window.badEvidence=true">';
+const runUrl = "https://github.com/org/repo/actions/runs/12/job/34";
+const runName = "Build / " + hostile + "x".repeat(80);
 type Comparison = NonNullable<GitProviderObservation["revision_comparison"]>;
 const ahead: Comparison = { revision: head, target_sha: target, status: "ahead", ahead_by: 3, behind_by: 0, target_contains_revision: true };
 const behind: Comparison = { ...ahead, status: "behind", ahead_by: 0, behind_by: 4, target_contains_revision: false };
@@ -29,7 +31,11 @@ try {
       dirty: { staged: 0, unstaged: 0, untracked: 0, conflicted: 0 }, changed_paths: [], consistent: true, errors: [],
       coverage: { files_truncated: false, ignored_files: false, remote: "cached" },
       provider: { source: "github_api", repository: "org/repo", observed_at: providerTime, target_branch: "main", target_sha: target,
-        revision_comparison: comparison, truncated: false, pull_requests: [{ number: 19, url: "https://example.invalid/pr/19",
+        revision_comparison: comparison, truncated: false, pull_requests: [{ number: 19, url: "https://github.com/org/repo/pull/19",
+          ...(repo === "contained" ? {
+            checks: { state: "failed" as const, failed: [{ name: runName, url: runUrl }] },
+            reviews: { state: "observed" as const, states: ["COMMENTED" as const, "CHANGES_REQUESTED" as const] },
+          } : repo === "unknown" ? { checks: { state: "unknown" as const, failed: [] } } : {}),
           state: "closed", head_sha: prHead, base_ref: hostile, merged_at: new Date(providerTime).toISOString(), merge_commit_sha: target }] },
     };
     bus.recordGitObservation({ ...scope, by_agent: "reporter", repo_id: repo, clone_id: "clone", worktree_id: "tree", observation });
@@ -39,6 +45,19 @@ try {
   const overview = bus.gitOverview({ ...scope, repo_id: "contained" });
   const row = overview.observations[0];
   assert(row?.observation.provider);
+  const { gitSnapshotSchema } = await import("../src/core/project-context.js");
+  const pr = row.observation.provider.pull_requests[0]!;
+  for (const url of ["javascript:alert(1)", runUrl + "?token=secret", "https://github.com/org/other/runs/12"]) {
+    const observation = { ...row.observation, provider: { ...row.observation.provider,
+      pull_requests: [{ ...pr, checks: { state: "failed" as const, failed: [{ name: runName, url }] } }] } };
+    assert(!gitSnapshotSchema.safeParse(observation).success);
+    assert(!renderGitOverview({ ...overview, observations: [{ ...row, observation }] }).includes("ctx-check-run"));
+  }
+  for (const invalid of [{ head_sha: "abc" }, { reviews: { state: "unknown", states: ["APPROVED"] } },
+    { checks: { state: "passed", failed: pr.checks!.failed } }, { checks: { state: "failed", failed: Array(6).fill(pr.checks!.failed[0]) } }]) {
+    assert(!gitSnapshotSchema.safeParse({ ...row.observation, provider: { ...row.observation.provider,
+      pull_requests: [{ ...pr, ...invalid }] } }).success);
+  }
   for (const mismatched of [{ ...ahead, revision: prHead }, { ...ahead, target_sha: cached }, { ...ahead, revision: head.toUpperCase() }]) {
     const observation = { ...row.observation, provider: { ...row.observation.provider, revision_comparison: mismatched } };
     const html = renderGitOverview({ ...overview, observations: [{ ...row, observation }] });
@@ -54,6 +73,13 @@ try {
     const { html } = await response.json() as { html: string };
     assert.match(html, /&lt;img src=x onerror=&quot;/);
     assert.doesNotMatch(html, /<img/);
+    assert.equal(html.includes("Head check runs"), repo !== "not-contained");
+    assert.equal(html.includes("ctx-check-run"), repo === "contained");
+    if (repo === "contained") {
+      assert(html.includes("Commented / Changes requested"));
+      assert(html.includes(`href="${runUrl}" target="_blank" rel="noopener noreferrer"`));
+    }
+    if (repo === "unknown") assert(html.includes("Head check runs</dt><dd>Unknown"));
     assert.match(html, /Reverted \/ deployed<\/dt><dd>Not established/);
     if (value === null) {
       assert.match(html, /Target containment unknown/);
@@ -83,6 +109,13 @@ try {
           await card.getByText("Provider PR evidence (1)", { exact: true }).click();
           assert(await card.getByText(hostile, { exact: true }).isVisible());
           assert.equal(await card.locator("img").count(), 0);
+          if (repo === "contained") {
+            const link = card.getByRole("link", { name: runName, exact: true });
+            assert(await link.isVisible());
+            assert.equal(await link.getAttribute("href"), runUrl);
+            assert(await link.evaluate((el: HTMLElement) => el.scrollWidth <= el.clientWidth + 1));
+            assert(await card.getByText("Commented / Changes requested", { exact: true }).isVisible());
+          }
           if (value === null) {
             assert(await card.getByText(/Target containment unknown/).isVisible());
             assert.equal(await card.getByRole("heading", { name: "Revision comparison" }).count(), 0);
