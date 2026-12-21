@@ -13,6 +13,7 @@ import {
   lookupLocalMemoryJobDuplicate,
   listDecisions,
   listMemories,
+  dashboardTasks,
   listTasks,
   messagePage,
   messageThread,
@@ -63,6 +64,7 @@ import { handleCoordination } from "../core/coordination.js";
 import { autonomy } from "../bus.js";
 import { composerClient, composerCss } from "./conversation-composer.js";
 import { teamDeskCss, teamDeskScript } from "../core/team-desk.js";
+import { taskBoardScript, taskToolbar } from "./task-board.js";
 import { taskClient, taskDialog, taskStyles } from "./dashboard-tasks.js";
 
 export interface UiOptions {
@@ -316,7 +318,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse, defaultS
       return;
     }
     if (url.pathname === "/memory-jobs") {
-      res.setHeader("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+      res.setHeader("content-security-policy", "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
       res.setHeader("referrer-policy", "same-origin");
       if (req.method !== "GET" && req.method !== "POST") { res.setHeader("allow","GET, POST"); send(res,405,"Use GET or POST","text/plain"); return; }
       if (!localProposalRequestAllowed(req, req.method === "POST")) { send(res,403,"Local navigation required.","text/plain"); return; }
@@ -448,7 +450,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse, defaultS
       return;
     }
     if (url.pathname === "/api/state") {
-      const state = buildState(scopeFromQuery(url, defaultScope));
+      const state = buildState(scopeFromQuery(url, defaultScope), url.searchParams.get("board") === "1");
       // Scope filters do not isolate names. Do not send other teams' session details.
       const setup = url.searchParams.get("setup") === "1";
       sendJson(res, {
@@ -595,7 +597,7 @@ function renderWork(work: MessageWork) {
     }).join("")}</ul>` : ""}</section>`;
 }
 
-function buildState(scope: ScopeOptions): UiState {
+function buildState(scope: ScopeOptions, forBoard: boolean): UiState {
   const agents = directory(scope);
   const board = cockpit({ ...scope, limit: 80 });
   const activity = activityTimeline({ ...scope, limit: 80 }).map(item =>
@@ -611,7 +613,7 @@ function buildState(scope: ScopeOptions): UiState {
       truncated,
     };
   });
-  const listed = listTasks({ ...scope, include_terminal: true, limit: 120 });
+  const listed = forBoard ? dashboardTasks(scope) : listTasks({ ...scope, include_terminal: true, limit: 120 });
   const ready = readyTaskIds(listed);
   const tasks = listed.map(t => ({...t, ready:ready.has(t.id)}));
   const memories = listMemories({ ...scope, pinned: true, limit: 12 });
@@ -1036,6 +1038,7 @@ const CLIENT_JS = [
   "function copyBoardPrompt(btn){var proj=ui.sel.project&&ui.sel.project!=='*'?ui.sel.project:null;var team=ui.sel.team&&ui.sel.team!=='__null__'?ui.sel.team:null;var scope=(proj?'project \"'+proj+'\"':'all projects')+(team?' / team \"'+team+'\"':'');var text='Connect to agent-bus as a PM/coordinator for '+scope+'.\\n1. Register your session identity and read session_brief + project_board.\\n2. Triage Backlog/Todo tasks (ensure clear milestones, expected_output, and edit_scope).\\n3. Move tasks cleanly across Kanban: backlog -> open (Todo) -> claimed (Assigned) -> working (Doing) -> phase=\"testing\" + record_test_result -> phase=\"review\" / submit_review -> completed (Done).\\n4. Summarize blockers, pending reviews, and next assignments.';copyPromptText(text,btn);}window.copyBoardPrompt=copyBoardPrompt;",
   "function copyTaskPrompt(btn){var t=ui._currentTask;if(!t)return;var col=kanbanColumn(t);var isRev=col==='Review'||(t.review_required&&t.review_state==='pending');var scope=(t.project?'project \"'+t.project+'\"':'current project')+(t.team?' / team \"'+t.team+'\"':'');var lines=['Connect to agent-bus for '+scope+' and '+(isRev?'review':'work on')+' task #'+t.id+': \"'+t.title+'\".','Current Kanban column: '+col+' (state='+t.state+(t.phase?', phase='+t.phase:'')+').'];if(t.edit_scope&&t.edit_scope.length)lines.push('Edit scope: '+t.edit_scope.join(', '));if(isRev){lines.push('1. Register your reviewer identity (separate from holder) and inspect task_result(task_id='+t.id+').','2. Verify diff, test evidence, and expected_output.','3. Call submit_review(task_id='+t.id+', approved=true|false, notes=...) and notify the holder.');}else{lines.push('1. Register your session identity, inspect get_task(task_id='+t.id+'), and check decisions/memories.','2. Call claim_task(task_id='+t.id+') if unclaimed, then update_task(task_id='+t.id+', state=\"working\") when starting edits.','3. Run checks, call update_task(phase=\"testing\") + record_test_result, then '+(t.review_required?'set phase=\"review\" and request independent submit_review before completing.':'call update_task(state=\"completed\", result=...) when verified.'));}copyPromptText(lines.join('\\n'),btn);}window.copyTaskPrompt=copyTaskPrompt;",
   "function taskTimingFlags(t){var ts=Date.now();var od=t.deadline_at!=null&&t.deadline_at<ts&&['open','claimed','working','blocked'].indexOf(t.state)>=0;var cd=t.checkin_at!=null&&t.checkin_at<ts&&['claimed','working','blocked'].indexOf(t.state)>=0;return {overdue:od,checkin:cd};}",
+  taskBoardScript,
   `function tcard(t){
     const owner=t.claimed_by||t.pending_assignee, timing=taskTimingFlags(t);
     const flags=(timing.overdue?'<span class="flag overdue">Overdue</span>':'')+
@@ -1043,8 +1046,8 @@ const CLIENT_JS = [
       (t.stale?'<span class="flag stale">Stale</span>':'');
     return '<button class="tcard" onclick="openTask('+t.id+')"><span class="tid">#'+t.id+'</span>'+
       '<span class="ttitle">'+esc(t.title)+'</span><span class="trow"><span class="owner">'+
-      (owner?agentBadge(owner)+esc(owner):'Unassigned')+'</span></span><span class="trow">'+
-      [t.mode,t.phase,t.milestone].filter(Boolean).map(v=>'<span class="mtag">'+esc(v.replaceAll('_',' '))+'</span>').join('')+flags+'</span></button>';
+      (owner?agentBadge(owner)+esc(owner)+(t.claimed_by?'':' (pending)'):'Unassigned')+'</span></span><span class="trow">'+
+      [!ui.sel.team&&t.team?'#'+t.team:null,t.phase,ui.taskGroup==='milestone'?null:t.milestone].filter(Boolean).map(v=>'<span class="mtag">'+esc(v.replaceAll('_',' '))+'</span>').join('')+flags+'</span></button>';
   }`,
   "var KANBAN_LANES=[['backlog','Backlog'],['todo','Todo'],['accepted','Assigned'],['doing','Doing'],['testing','Testing'],['review','Review'],['blocked','Blocked'],['done','Done'],['blocked','Failed'],['canceled','Canceled']];",
   `function toggleBoard(mode){
@@ -1053,34 +1056,60 @@ const CLIENT_JS = [
     renderKanban();
     document.querySelector('.board-modes [aria-pressed=true]').focus();
   }
-  function kboard(tasks,mode){
+  function kboard(tasks,mode,queue,grouped){
     return '<div class="board '+mode+'">'+KANBAN_LANES.map(function(l){
       const cards=tasks.filter(t=>kanbanColumn(t)===l[1]);
-      if(!cards.length)return '';
-      return '<section class="bcol '+l[0]+'"><h3 class="bhead"><span class="bname"><span class="bdot"></span>'+(ui.onlyReady?'Ready':l[1])+'</span><span class="bcount">'+cards.length+'</span></h3><div class="bbody">'+cards.map(tcard).join('')+'</div></section>';
+      if(!cards.length&&(grouped||!defaultLane(l[1],queue)))return '';
+      const name=queue==='ready'?'Ready':l[1]==='Todo'?'To do':l[1];
+      const add=!grouped&&(['Todo','Backlog'].includes(l[1])||(l[1]==='Assigned'&&ui.sel.team&&taskCandidates(ui.sel.project,ui.sel.team).length))?
+        '<button class="lane-add" aria-label="Add task to '+name+'" title="Add task to '+name+'" data-add-lane="'+l[1]+'" onclick="editWork(null,null,this.dataset.addLane)">'+glyph.plus+'</button>':'';
+      return '<section class="bcol '+l[0]+'"><h3 class="bhead"><span class="bname"><span class="bdot"></span>'+name+'</span><span class="bcount">'+cards.length+'</span>'+add+'</h3><div class="bbody">'+
+        (cards.length?cards.map(tcard).join(''):'<div class="bempty">'+(queue==='ready'?'No ready tasks.':queue==='backlog'?'Backlog is empty.':queue==='completed'?'No completed tasks.':'No tasks')+'</div>')+'</div></section>';
     }).join('')+'</div>';
   }
   function renderKanban(){
-    const tasks=ui.onlyReady?ui.state.tasks.filter(readyForPickup):ui.state.tasks, mode=ui.boardMode||(matchMedia('(max-width:700px)').matches?'list':'columns');
-    const sig=JSON.stringify([chatKey(),mode,ui.onlyReady,Math.floor(Date.now()/60000),tasks.map(t=>[t.id,t.updated_at,t.stale,t.state,t.review_state,t.ready])]);
+    const queue=ui.taskQueue||'active';
+    const tasks=tasksInQueue(ui.state.tasks,queue), mode=ui.boardMode||(matchMedia('(max-width:700px)').matches?'list':'columns');
+    const group=ui.taskGroup||'status';
+    const sig=JSON.stringify([chatKey(),mode,queue,group,Math.floor(Date.now()/60000),ui.state.agents.map(a=>[a.name,a.project,a.area,a.team,a.paused,a.capabilities]),ui.state.tasks.map(t=>[t.id,t.updated_at,t.stale,t.state,t.review_state,t.ready,t.claimed_by,t.pending_assignee])]);
     if(ui._kanbanSig===sig)return;
     ui._kanbanSig=sig;
     const modes=[['columns','Board','columns-3'],['list','List','list-checks']];
     if(window.BusUI)modes.push(['table','Table','table']);
     const switcher=modes.map(([value,label,icon])=>'<button aria-pressed="'+(mode===value)+'" title="'+label+'" aria-label="'+label+'" onclick="toggleBoard(this.value)" value="'+value+'">'+glyph[icon]+'</button>').join('');
-    byId('mainHead').innerHTML='<h2>Task board</h2><div class="board-tools"><button class="promptbtn" aria-pressed="'+!!ui.onlyReady+'" onclick="ui.onlyReady=!ui.onlyReady;renderKanban()">Ready</button><button class="primary" onclick="editWork()">New task</button><div class="board-modes">'+switcher+'</div></div>';
+    byId('mainHead').innerHTML='<h2>Task board</h2><div class="board-tools"><button class="primary" data-new-lane="'+(queue==='backlog'?'Backlog':'Todo')+'" onclick="editWork(null,null,this.dataset.newLane)">New task</button><div class="board-modes">'+switcher+'</div></div>';
+    const body=byId('mainBody');
+    if(!byId('task-results')){
+      body.innerHTML=${JSON.stringify(taskToolbar)}+'<div id="task-feedback" role="status"></div><div id="task-results"></div>';
+      body.querySelectorAll('[data-task-queue]').forEach(button=>button.onclick=()=>{
+        ui.taskQueue=button.dataset.taskQueue;
+        byId('task-feedback').textContent='';
+        body.scrollTop=0;
+        renderKanban();
+      });
+      byId('task-group').onchange=e=>{ui.taskGroup=e.target.value;renderKanban()};
+    }
+    byId('task-group').value=group;
+    byId('task-group').closest('label').hidden=mode==='table';
+    updateQueues(ui.state.tasks,queue);
+    const host=byId('task-results');
     if(mode==='table'){
-      if(!byId('task-table'))byId('mainBody').innerHTML='<div id="task-table"></div>';
-      BusUI.table(byId('task-table'),{scope:chatKey(),tasks,onOpen:openTask});
+      if(!byId('task-table'))host.innerHTML='<div id="task-table"></div>';
+      BusUI.table(byId('task-table'),{scope:chatKey()+':'+queue,tasks,onOpen:openTask,onAction:quickTask});
     }else{
-    window.BusUI?.clear(byId('task-table'));
-    const miles=[...new Set(tasks.map(t=>t.milestone).filter(Boolean))].sort();
-    if(miles.length&&tasks.some(t=>!t.milestone))miles.push('');
-    byId('mainBody').innerHTML=!tasks.length?'<p class="empty">'+(ui.onlyReady?'No ready tasks.':'No tasks yet.')+'</p>':!miles.length?kboard(tasks,mode):
-      '<div class="kwrap">'+miles.map(m=>{
-        const group=tasks.filter(t=>(t.milestone||'')===m);
-        return '<div class="mile-h">'+esc(m||'No milestone')+' <span class="mc">'+group.length+'</span></div>'+kboard(group,mode);
-      }).join('')+'</div>';
+      window.BusUI?.clear(byId('task-table'));
+      const choices=[...host.querySelectorAll('[data-direct-task] select')].map(el=>[el.form.dataset.directTask,el.value,el===document.activeElement]);
+      const offsets=[...host.querySelectorAll('.board')].map(b=>b.scrollLeft);
+      host.innerHTML=taskSections(tasks,group).map(([key,items])=>
+        (key?'<div class="mile-h">'+esc(key)+' <span class="mc">'+items.length+'</span></div>':'')+kboard(items,mode,queue,!!key)).join('');
+      if(host.dataset.queue===queue)host.querySelectorAll('.board').forEach((b,i)=>b.scrollLeft=offsets[i]||0);
+      for(const [id,value,active] of choices){
+        const select=host.querySelector('[data-direct-task="'+id+'"] select');
+        if(!select)continue;
+        if([...select.options].some(o=>o.value===value))select.value=value;
+        if(active)select.focus({preventScroll:true});
+      }
+      host.dataset.queue=queue;
     }
     byId('mainFoot').innerHTML='<span class="count">'+tasks.length+(tasks.length===1?' task':' tasks')+'</span><button class="promptbtn" onclick="copyBoardPrompt(this)">Copy coordinator prompt</button>';
   }`,
@@ -1152,18 +1181,114 @@ const CLIENT_JS = [
   // view item clicks + boot
   "function hashParams(){return new URLSearchParams(location.hash.replace(/^#/,''));}",
   attemptDrawerScript,
-  "function closeDrawer(){drawerVersion++;document.getElementById('drawer').classList.remove('open');var q=hashParams();if(q.has('task')){q.delete('task');history.replaceState(null,'','#'+q.toString());}}window.closeDrawer=closeDrawer;",
-  "function openTask(id){var current=drawerTicket();var q=hashParams();q.set('task',String(id));history.replaceState(null,'','#'+q.toString());var d=document.getElementById('drawer');d.classList.add('open');d.innerHTML='<div class=\"drawer-bd\" onclick=\"closeDrawer()\"></div><div class=\"drawer-panel\"><div class=\"empty\">Loading task #'+id+'…</div></div>';api('/api/tasks/'+id).then(function(r){if(!current())return;if(r.error){d.innerHTML='<div class=\"drawer-bd\" onclick=\"closeDrawer()\"></div><div class=\"drawer-panel\"><div class=\"empty\">'+esc(r.error.message||'not found')+'</div></div>';return;}if(!r.task||r.task.id!==id||!inScope(r.task)){drawerError(current,'Task not in this project or team.');return;}r.messages=(r.messages||[]).filter(inScope);renderTaskDetail(r,current);}).catch(function(e){drawerError(current,e.message);});}window.openTask=openTask;",
-  "function renderTaskDetail(d,current){var t=d.task;ui._currentTask=t;var owner=t.claimed_by||t.pending_assignee||'Unassigned';var ev=(d.events||[]).slice().reverse();var tr=d.test_results||[];var th=(d.messages||[]).slice(-12);var H='';",
-  "  H+='<div class=\"dk-head\"><span class=\"dk-close\" onclick=\"closeDrawer()\">✕ close</span><span class=\"dk-id\">#'+t.id+' · '+esc(kanbanColumn(t))+' ('+esc(t.state)+')</span><div class=\"dk-title\">'+esc(t.title)+'</div><div class=\"dk-meta\"><span class=\"mtag\">'+esc(t.mode||'task')+'</span><span class=\"mtag\">phase: '+esc(t.phase||'—')+'</span>'+(t.milestone?'<span class=\"mtag\">milestone: '+esc(t.milestone)+'</span>':'')+(t.review_required?'<span class=\"kpill review\">review: '+esc(t.review_state)+'</span>':'')+(t.stale?'<span class=\"kpill\" style=\"color:var(--amber);border-color:rgba(244,192,106,.4)\">stale</span>':'')+'<button class=\"promptbtn\" onclick=\"copyTaskPrompt(this)\" title=\"Copy a ready-to-paste prompt for an AI agent to handle this task\">Copy agent prompt</button></div></div><div class=\"dk-body\">';",
-  "  H+='<dl class=\"dl\"><dt>owner</dt><dd>'+esc(owner||'-')+'</dd><dt>requested by</dt><dd>'+esc(t.requested_by)+'</dd><dt>project</dt><dd>'+esc(t.project||'—')+'</dd><dt>team</dt><dd>#'+esc(t.team||'none')+'</dd><dt>ack</dt><dd>'+(t.ack_required?(t.acknowledged_at?'acknowledged'+(t.acknowledged_by?' by '+esc(t.acknowledged_by):''):'pending'):'not required')+'</dd><dt>review</dt><dd>'+(t.review_required?esc(t.review_state)+(t.reviewed_by?' by '+esc(t.reviewed_by):''):'not required')+'</dd><dt>edit scope</dt><dd>'+esc((t.edit_scope||[]).join(', ')||'—')+'</dd><dt>updated</dt><dd>'+ago(t.updated_at)+' ago</dd></dl>';",
-  "  H+=taskEditButton(t);",
-  "  if(t.description)H+='<div><div class=\"dsec\">Description</div><div class=\"dec\">'+esc(t.description)+'</div></div>';",
-  "  if(t.result)H+='<div><div class=\"dsec\">Result</div><div class=\"dec\">'+esc(t.result)+'</div></div>';",
-  "  H+='<div><div class=\"dsec\">Events ('+ev.length+')</div>'+(ev.length?'<div class=\"tlfeed\" style=\"padding:0\">'+ev.map(function(e){return '<div class=\"tlitem\"><div class=\"td task_event\"></div><div><div class=\"tx\">'+esc(e.by_agent)+' · '+esc(e.event_type)+(e.phase?' → '+esc(e.phase):'')+'</div><div class=\"tx\" style=\"color:var(--muted)\">'+esc(e.message)+'</div><div class=\"tts\">'+fmtTime(e.created_at)+'</div></div></div>';}).join('')+'</div>':'<div class=\"empty\">no events</div>')+'</div>';",
-  "  if(tr.length)H+='<div><div class=\"dsec\">Test results</div>'+tr.map(function(r){return '<div class=\"dec\"><span style=\"color:'+(r.status==='passed'?'var(--green)':r.status==='failed'?'var(--red)':'var(--soft)')+'\">['+esc(r.status)+']</span> '+esc(r.command)+(r.output_summary?' — '+esc(r.output_summary):'')+'</div>';}).join('')+'</div>';",
-  "  H+='<div><div class=\"dsec\">Thread ('+(d.messages||[]).length+')</div>'+(th.length?th.map(function(m){return '<div class=\"dmsg\"><div class=\"dmsg-h\">'+esc(m.from_agent)+' → '+esc(m.to_agent)+' · '+esc(m.kind)+'</div><div class=\"dmsg-b\">'+esc((m.content||'').slice(0,800))+'</div>'+workPreviewHtml(m)+'</div>';}).join(''):'<div class=\"empty\">no thread</div>')+'</div>';",
-  "  H+='<details id=\"workAttempts\" class=\"dsec\"></details></div>';document.getElementById('drawer').innerHTML='<div class=\"drawer-bd\" onclick=\"closeDrawer()\"></div><div class=\"drawer-panel\">'+H+'</div>';mountWorkAttempts(t,current);}",
+  `let taskOpener=null;
+  function closeDrawer(){
+    drawerVersion++;
+    const drawer=byId('drawer');
+    drawer.classList.remove('open');
+    const q=hashParams();
+    if(q.has('task')){
+      q.delete('task');
+      history.replaceState(null,'','#'+q.toString());
+    }
+    if(taskOpener){
+      const target=taskOpener;
+      taskOpener=null;
+      if(target.isConnected)target.focus({preventScroll:true});
+    }
+  }
+  window.closeDrawer=closeDrawer;
+
+  // Keep Tab inside the task panel, except while a nested dialog or search is active.
+  document.addEventListener('keydown',event=>{
+    if(event.key!=='Tab'||event.defaultPrevented)return;
+    const panel=document.querySelector('#drawer.open .task-detail');
+    if(!panel||document.querySelector('dialog[open],#pal.open'))return;
+    const stops=Array.from(panel.querySelectorAll('button:enabled,summary,a[href],input:enabled,select:enabled,textarea:enabled,[tabindex="0"]'))
+      .filter(el=>el.tabIndex>=0&&el.getClientRects().length);
+    const first=stops[0],last=stops.at(-1);
+    if(!panel.contains(event.target)||event.target===(event.shiftKey?first:last)){
+      event.preventDefault();
+      (event.shiftKey?last:first)?.focus();
+    }
+  });
+
+  function showTaskPanel(id,body){
+    const drawer=byId('drawer');
+    drawer.classList.add('open');
+    drawer.innerHTML='<div class="drawer-bd" onclick="closeDrawer()"></div>'+
+      '<div class="drawer-panel task-detail" role="dialog" aria-modal="true" aria-labelledby="task-number">'+
+      '<div class="dk-head"><span class="dk-id" id="task-number">Task #'+esc(id)+'</span>'+
+      '<button type="button" class="dk-close" aria-label="Close task" title="Close task" onclick="closeDrawer()">'+glyph.x+'</button></div>'+
+      '<div class="dk-body">'+body+'</div></div>';
+    if(!document.querySelector('dialog[open],#pal.open'))drawer.querySelector('.dk-close').focus({preventScroll:true});
+  }
+  async function openTask(id){
+    if(!Number.isSafeInteger(id)||id<1)return;
+    const current=drawerTicket(),q=hashParams();
+    if(!byId('drawer').classList.contains('open'))taskOpener=document.activeElement;
+    q.set('task',String(id));
+    history.replaceState(null,'','#'+q.toString());
+    showTaskPanel(id,'<div class="empty" role="status">Loading task…</div>');
+    try{
+      const r=await api('/api/tasks/'+id);
+      if(!current())return;
+      if(r.error)throw Error(r.error.message||'Task not found.');
+      if(!r.task||r.task.id!==id||!inScope(r.task))throw Error('Task not in this project or team.');
+      r.messages=(r.messages||[]).filter(inScope);
+      renderTaskDetail(r,current);
+    }catch(e){
+      if(current())showTaskPanel(id,'<div class="empty" role="alert">'+esc(e.message)+'</div>');
+    }
+  }
+  window.openTask=openTask;
+
+  function renderTaskDetail(d,current){
+    const t=d.task,events=(d.events||[]).slice().reverse(),tests=d.test_results||[],messages=d.messages||[];
+    ui._currentTask=t;
+    const owner=t.claimed_by||t.pending_assignee;
+    const status=kanbanColumn(t);
+    const priority=t.priority===2?'Urgent':t.priority===1?'High':t.priority===0?'Normal':t.priority==null?'Unknown':'P'+t.priority;
+    const fields=[
+      ['Requested by',t.requested_by],['Project',t.project],['Team','#'+(t.team||'none')],['Area',t.area],
+      ['State',t.state],['Mode',t.mode||'task'],['Phase',t.phase],['Milestone',t.milestone],
+      ['Acknowledgment',t.ack_required?(t.acknowledged_at?'Acknowledged'+(t.acknowledged_by?' by '+t.acknowledged_by:''):'Pending'):'Not required'],
+      ['Review',t.review_required?t.review_state+(t.reviewed_by?' by '+t.reviewed_by:''):'Not required'],
+      ['Edit scope',(t.edit_scope||[]).join(', ')]
+    ];
+    function section(label,content,count){
+      return '<details><summary>'+glyph['chevron-right']+label+
+        (count==null?'':'<span>'+count+'</span>')+'</summary>'+content+'</details>';
+    }
+    let html='<section class="task-overview"><h2 class="dk-title">'+esc(t.title)+'</h2>'+
+      '<div class="dk-meta"><span class="task-state" data-status="'+esc(status)+'">'+esc(status==='Todo'?'To do':status)+'</span>'+
+      '<span class="task-priority" data-priority="'+esc(t.priority)+'">'+esc(priority)+' priority</span></div>'+
+      '<div class="task-byline"><span>'+glyph['user-round']+(t.pending_assignee&&!t.claimed_by?'Pending':'Owner')+
+      ' <strong>'+esc(owner||'Unassigned')+'</strong></span><span title="'+esc(new Date(t.updated_at).toLocaleString())+'">Updated '+ago(t.updated_at)+' ago</span></div>'+
+      '<div class="task-actions">'+(owner?'':taskEditButton(t))+
+      '<button type="button" class="promptbtn" onclick="copyTaskPrompt(this)" aria-live="polite">Copy agent prompt</button></div></section>';
+    if(t.stale)html+='<p class="task-warning">'+glyph['circle-alert']+
+      '<span><strong>No recent agent check-in.</strong> Work may still be in progress.</span></p>';
+    if(t.blocked_reason&&t.state==='blocked')html+='<p class="task-warning">'+glyph['circle-alert']+'<span>'+esc(t.blocked_reason)+'</span></p>';
+    for(const [label,text] of [['Description',t.description],['Result',t.result]]){
+      if(text)html+='<section class="task-text"><h3>'+label+'</h3><div class="dec">'+esc(text)+'</div></section>';
+    }
+    html+='<div class="task-sections">'+section('Task details','<dl class="dl">'+fields.map(([label,value])=>
+      '<dt>'+label+'</dt><dd>'+esc(value||'—')+'</dd>').join('')+'</dl>');
+    if(tests.length)html+=section('Test results',tests.map(r=>
+      '<div class="dec task-test"><strong data-result="'+esc(r.status)+'">'+esc(r.status)+'</strong> '+
+      esc(r.command)+(r.output_summary?' — '+esc(r.output_summary):'')+'</div>').join(''),tests.length);
+    html+='<details id="workAttempts" class="dsec"><summary>'+glyph['chevron-right']+'Work attempts</summary></details>';
+    html+=section('Activity',events.length?'<div class="tlfeed">'+events.map(e=>
+      '<div class="tlitem"><div class="td task_event"></div><div><div class="tx">'+esc(e.by_agent)+' · '+esc(e.event_type)+
+      (e.phase?' → '+esc(e.phase):'')+'</div><div class="tx">'+esc(e.message)+'</div><div class="tts">'+fmtTime(e.created_at)+
+      '</div></div></div>').join('')+'</div>':'<p>No events</p>',events.length);
+    html+=section('Messages',(messages.length>12?'<p>Latest 12 messages</p>':'')+(messages.length?messages.slice(-12).map(m=>
+      '<div class="dmsg"><div class="dmsg-h">'+esc(m.from_agent)+' → '+esc(m.to_agent)+' · '+esc(m.kind)+
+      '</div><div class="dmsg-b">'+esc((m.content||'').slice(0,800))+'</div>'+workPreviewHtml(m)+'</div>').join(''):'<p>No messages</p>'),messages.length);
+    showTaskPanel(t.id,html+'</div>');
+    mountWorkAttempts(t,current);
+  }`,
   "function openThread(rootId){var current=drawerTicket();var d=document.getElementById('drawer');d.classList.add('open');d.innerHTML='<div class=\"drawer-bd\" onclick=\"closeDrawer()\"></div><div class=\"drawer-panel\"><div class=\"empty\">Loading thread…</div></div>';api('/api/thread?root='+rootId).then(function(r){if(!current())return;if(r.error){d.innerHTML='<div class=\"drawer-bd\" onclick=\"closeDrawer()\"></div><div class=\"drawer-panel\"><div class=\"empty\">'+esc(r.error.message||'not found')+'</div></div>';return;}if(!inScope(r.root)){drawerError(current,'Thread outside this project or team.');return;}r.replies=r.replies.filter(inScope);r.count=r.replies.length;renderThreadDrawer(r);}).catch(function(e){drawerError(current,e.message);});}window.openThread=openThread;",
   "function threadMsgHtml(m,isRoot){var av=ava(m.from_agent);return '<div class=\"grp\"><div class=\"ava '+(av.online?'online':'')+'\" style=\"background:'+av.grad+'\">'+esc(av.ini)+'</div><div class=\"col\"><div class=\"head\"><span class=\"nm\">'+esc(m.from_agent)+'</span><span class=\"role\">'+esc(m.kind)+'</span><span class=\"tm\">'+fmtTime(m.created_at)+'</span></div><div class=\"bub '+(isRoot?'msg':'reply')+'\"><div class=\"bub-text\">'+md(m.content||'')+'</div>'+workPreviewHtml(m)+'<div class=\"id\">#'+m.id+' → '+esc(m.to_agent)+'</div></div></div></div>';}",
   "function renderThreadDrawer(r){var root=r.root;var H='';H+='<div class=\"dk-head\"><span class=\"dk-close\" onclick=\"closeDrawer()\">✕ close</span><span class=\"dk-id\">thread · rooted at #'+root.id+'</span><div class=\"dk-title\">'+r.count+' '+(r.count===1?'reply':'replies')+'</div></div><div class=\"dk-body\">';H+='<div class=\"dsec\">Root message</div>'+threadMsgHtml(root,true);H+='<div class=\"dsec\">Replies</div>'+(r.replies.length?r.replies.map(function(m){return threadMsgHtml(m,false);}).join(''):'<div class=\"empty\">no replies yet</div>');H+='</div>';document.getElementById('drawer').innerHTML='<div class=\"drawer-bd\" onclick=\"closeDrawer()\"></div><div class=\"drawer-panel\">'+H+'</div>';}",

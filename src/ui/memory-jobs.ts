@@ -19,7 +19,7 @@ button[value=dismiss]{color:var(--text);background:transparent;border-color:var(
 :focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 ul{list-style:none;padding:0}li,article{border-bottom:1px solid var(--line);padding:1rem 0}li a{font-weight:600}li div,dt{font-size:.9rem}dd{margin:0 0 .8rem;max-width:78ch}
 @media(max-width:480px){main{padding:1rem}label{flex-basis:45%}button{min-height:44px}}`;
-const page = (body:string,back:string,scopeName:string,status=200) => ({status,html:'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Memory proposals | Agent Bus</title><style>'+style+'</style></head><body><main><nav><a href="'+esc(back)+'">Back to workspace</a></nav><h1>Memory proposals</h1>'+ (scopeName?'<p>'+esc(scopeName)+'</p>':'')+body+'</main></body></html>'});
+const page = (body:string,back:string,scopeName:string,status=200) => ({status,html:'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Memory proposals | Agent Bus</title><style>'+style+'</style><link rel="stylesheet" href="/ui-kit.css"><script defer src="/ui-kit.js"></script></head><body><main><nav><a href="'+esc(back)+'">Back to workspace</a></nav><h1>Memory proposals</h1>'+ (scopeName?'<p>'+esc(scopeName)+'</p>':'')+body+'</main></body></html>'});
 const labels = {project:"Project",team:"Team",area:"Area"} as const;
 const states=["pending","claimed","proposed"];
 const reviewOptions={unreviewed:"Awaiting review",keep:"Kept in this scope",dismiss:"Dismissed"};

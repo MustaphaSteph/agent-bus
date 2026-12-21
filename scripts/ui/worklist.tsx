@@ -16,6 +16,8 @@ export interface Task {
   claimed_by?: string | null;
   pending_assignee?: string | null;
   milestone?: string | null;
+  ready?: boolean;
+  can_manage?: boolean;
   priority?: number;
   updated_at?: number;
 }
@@ -53,7 +55,7 @@ function Updated({ value }: { value?: number }) {
   return <time dateTime={date.toISOString()} title={date.toLocaleString()}>{updatedFormat.format(date)}</time>;
 }
 
-export function Worklist({ tasks, onOpen }: { tasks: Task[]; onOpen: (id: number) => void }) {
+export function Worklist({ tasks, onOpen, onAction }: { tasks: Task[]; onAction?: (id: number) => void; onOpen: (id: number) => void }) {
   const [query, setQuery] = React.useState("");
   const [state, setState] = React.useState("");
   const [assignee, setAssignee] = React.useState("");
@@ -79,7 +81,11 @@ export function Worklist({ tasks, onOpen }: { tasks: Task[]; onOpen: (id: number
     },
     {
       id: "owner", header: "Owner", accessorFn: owner, filterFn: "equals",
-      cell: ({ row: { original: task } }) => (
+      cell: ({ row: { original: task } }) => onAction && task.can_manage !== false && !owner(task) && (task.ready || task.state === "backlog") ? (
+        <button className="wl-action" type="button" onClick={() => onAction(task.id)}>
+          {task.state === "backlog" ? "Move to Ready" : "Assign"}
+        </button>
+      ) : (
         <span className="wl-owner tw:inline-flex tw:items-center tw:gap-1.5">
           <UserRound size={14} aria-hidden="true" />
           <span>
@@ -106,7 +112,7 @@ export function Worklist({ tasks, onOpen }: { tasks: Task[]; onOpen: (id: number
       accessorKey: "updated_at", header: "Updated", sortingFn: "basic", sortDescFirst: true, sortUndefined: "last",
       cell: ({ row }) => <Updated value={row.original.updated_at} />,
     },
-  ], [onOpen]);
+  ], [onOpen, onAction]);
 
   const columnFilters = React.useMemo(() => [
     ...(state ? [{ id: "state", value: state }] : []),

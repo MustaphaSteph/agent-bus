@@ -167,6 +167,19 @@ try {
   assert.equal(captured.thread_id, messages[0].thread_id);
   await post("tasks",{title:"Not in this team",team:null,source_message_id:messages[0].id},400);
 
+  const longHistory = {project:"long-history",team:"core"};
+  bus.register({...longHistory,name:"historian"});
+  for(let i=0;i<121;i++){
+    const old = bus.createTask({...longHistory,title:"Old task "+i,requested_by:"historian"});
+    bus.cancelTask({task_id:old.id,agent:"historian"});
+  }
+  const newest = bus.createTask({...longHistory,title:"Fresh",requested_by:"historian"});
+  const future = bus.createTask({...longHistory,title:"Later",requested_by:"historian",state:"backlog"});
+  const visible = bus.dashboardTasks(longHistory);
+  assert.deepEqual(visible.slice(0,2).map(t=>t.id),[newest.id,future.id]);
+  assert.equal(visible.filter(t=>t.state==="canceled").length,120);
+  assert(visible.every(t=>t.project===longHistory.project && t.team===longHistory.team));
+
   const pickup = {project:"pickup",team:"dev"};
   for (const name of ["pm","worker"]) bus.register({...pickup,name});
   const createOpen = (priority:number) => bus.createTask({requested_by:"pm",title:"Task",priority});

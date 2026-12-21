@@ -1006,6 +1006,14 @@ function renderContextView(){
   }
   updateTeams();
   form.elements.project.addEventListener('input',updateTeams);
+  form.elements.project.addEventListener('change',function(){
+    var team=form.elements.team;
+    var project=(ui.scopes.projects||[]).find(function(row){return row.project===form.elements.project.value;});
+    if(project&&team.value&&!(project.teams||[]).some(function(t){return t.team===team.value;})){
+      team.value='';
+      team.dispatchEvent(new Event('input',{bubbles:true}));
+    }
+  });
   var clear=document.getElementById('ctxClear');
   if(git){
     clear=document.createElement('button');

@@ -29,3 +29,87 @@
 @media (prefers-reduced-motion:reduce) {
   .sidebar :is(.viewitem,.nav-item) { transition:none }
 }
+
+/* One page frame for the workspace, including the Live plans shadow tree. */
+:root {
+  --page-inset: 24px;
+  --page-title: 20px;
+  --page-head: 64px;
+  --page-gap: 16px;
+}
+@media (max-width: 1040px) {
+  :root { --page-inset: 16px; --page-title: 18px; }
+}
+
+#memory-content.mem-hub {
+  max-width: none;
+  padding: 0 var(--page-inset) 44px;
+}
+#memory-content .mem-head {
+  min-height: var(--page-head);
+  margin-inline: calc(-1 * var(--page-inset));
+  padding: 9px var(--page-inset);
+  gap: 8px;
+  border-bottom: 1px solid var(--line);
+}
+#memory-content .mem-counts { margin-top: var(--page-gap); }
+
+:host(#plan-panel) {
+  & header {
+    height: auto;
+    min-height: var(--page-head);
+    padding-inline: var(--page-inset);
+  }
+  & #home { font-size: var(--page-title); line-height: 1.3; }
+  & #home svg { display: none; }
+  & #body { max-width: none; }
+  & article, & aside, & #picker { padding: var(--page-gap) var(--page-inset); }
+  & h1 { font-size: var(--page-title); }
+}
+
+body[data-view] {
+  --gutter: var(--page-inset);
+  & #mainHead {
+    min-height: var(--page-head);
+    padding: 9px var(--page-inset);
+    max-width: none;
+    border-color: var(--line);
+  }
+  & #mainHead :is(h2, .ttl), & #memory-content .mem-head h2 {
+    font-size: var(--page-title);
+    font-weight: 670;
+    line-height: 1.3;
+  }
+  & #mainBody :is(.overview, .team-setup) { max-width: none; }
+  & #mainBody :is(.ctx-toolbar, .ctx-results, .people, .activity-feed, .grp),
+  & #mainFoot { padding-inline: var(--page-inset); }
+  & #mainBody > .ctx-toolbar { padding-top: 8px; }
+  & #task-table .wl-tools { padding-inline: var(--page-inset); }
+  & #task-table :is(th, td):first-child { padding-inline-start: var(--page-inset); }
+  & #task-table :is(th, td):last-child { padding-inline-end: var(--page-inset); }
+}
+body[data-view=memory] #mainBody { padding-top: 0; }
+
+/* Frames exclude the compact 207px rail at the 1040px breakpoint. */
+@media (min-width: 834px) {
+  body.embed { --page-inset: 24px; --page-title: 20px; }
+}
+body.embed main {
+  max-width: none;
+  padding: 0 var(--page-inset) 36px;
+}
+body.embed main > :is(h1, header):first-child {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  min-height: var(--page-head);
+  padding: 9px var(--page-inset);
+  margin: 0 calc(-1 * var(--page-inset)) var(--page-gap);
+  border-bottom: 1px solid var(--line);
+}
+body.embed main h1 {
+  margin: 0;
+  font-size: var(--page-title);
+  font-weight: 670;
+  line-height: 1.3;
+}

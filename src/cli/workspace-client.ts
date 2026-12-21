@@ -112,7 +112,7 @@ function route(){
   resetComposer();
   closeTeamDesk();
   closeEditor();
-  ui.onlyReady=false;
+  ui.taskQueue='active';ui.taskGroup='status';
   generation++;
   fetching=null;
   lastScope=chatKey();
@@ -206,6 +206,7 @@ async function tick(force=false){
       if(ui.sel.project==='__null__')query.set('unscoped','1');
       if(ui.sel.team==='__null__')query.set('unteamed','1');
     }
+    if(view==='kanban')query.set('board','1');
     if(view==='setup')query.set('setup','1');
     if(view==='memory')query.set('memory','1');
     if(view==='people')query.set('roster','1');
@@ -428,7 +429,7 @@ function renderOverview(){
   const score=(v,label,n,color)=>'<button onclick="setView(\''+v+'\')"><strong class="'+color+'">'+n+'</strong>'+label+'</button>';
   const summary='<div class="scores">'+score('attention','Task alerts',rows.length,rows.length?'amber':'')+
     score('kanban','In progress',active.filter(t=>t.state==='working').length,'teal')+
-    '<button onclick="setView(\'kanban\');ui.onlyReady=true"><strong>'+tasks.filter(readyForPickup).length+'</strong>Ready</button>'+
+    '<button onclick="setView(\'kanban\');ui.taskQueue=\'ready\'"><strong>'+tasks.filter(readyForPickup).length+'</strong>Ready</button>'+
     score('people','Agents',agents.length,'')+'</div>';
   const taskLine=t=>{
     const owner=t.claimed_by||t.pending_assignee;

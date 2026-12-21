@@ -2,7 +2,7 @@
 name: agent-bus
 description: Coordinate work across Claude/Codex/Cursor sessions on the same machine via a local message bus. Use to delegate to helpers, get a second opinion, ask specialists by capability, or track shared tasks.
 requires:
-  - agent-bus-mcp >= 0.50.0
+  - agent-bus-mcp >= 0.51.0
 ---
 
 # agent-bus
@@ -158,6 +158,12 @@ When a human asks to see progress, select their project and team in the Local
 dashboard. Open Memory overview for recent decisions, questions and sources,
 or Task board > Table for work by owner and state. Check the original record
 before treating a preview as a decision or an approval.
+
+On the task board, start with Active. Use Backlog for deferred work, Ready
+for eligible tasks, and Completed for recent outcomes. For a requested
+assignment, confirm the scope and owner, promote a backlog item first, then
+assign the existing task. Do not duplicate it in chat or assume the agent
+started. Check activity and the recorded result before reporting progress.
 
 For a new Local team, open Team setup in the dashboard. Use one join prompt
 per fresh session. Check name availability across the whole bus before registering;

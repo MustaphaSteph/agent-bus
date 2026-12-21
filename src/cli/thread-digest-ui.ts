@@ -132,7 +132,7 @@ export function threadDigestPage(url: URL) {
   const embedded = p.get("embed") === "1";
   const shell = (body: string) => `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">
-<title>Thread digest | Agent Bus Local</title><style>${styles}</style><link rel="stylesheet" href="/ui-kit.css"></head><body class="${embedded ? "embed" : ""}"><main>
+<title>Thread digest | Agent Bus Local</title><style>${styles}</style><link rel="stylesheet" href="/ui-kit.css"><script defer src="/ui-kit.js"></script></head><body class="${embedded ? "embed" : ""}"><main>
 ${embedded ? '<h1>Thread digest</h1>' : '<header><a href="/">Local cockpit</a><h1>Thread digest</h1></header>'}
 ${body}</main></body></html>`;
   if ([...p.keys()].some(k => !(keys.includes(k) || embedded && k === "embed") || p.getAll(k).length !== 1))

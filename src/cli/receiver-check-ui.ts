@@ -15,8 +15,13 @@ export const receiverCheckCss = `
 .receiver-check-button{background:transparent;border:1px solid var(--line);border-radius:5px;padding:5px 8px;color:var(--text);font-size:11px;cursor:pointer}
 .receiver-check-state{font-weight:650;text-transform:capitalize}#receiverCheckDialog .receiver-check-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
 @media(max-width:1000px){body:has(.people) .kpis{display:none}body:has(.people) .brand{width:auto}body:has(.people) .tr{min-width:0}}
-@media(max-width:600px){body:has(.people) .shell{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}body:has(.people) .sidebar{max-height:100px;overflow:auto}body:has(.people) .right{display:none}body:has(.people) .metrics-strip,body:has(.people) .kpis{display:none}body:has(.people) .center{min-width:0;padding:6px}.person{grid-template-columns:34px minmax(0,1fr)}.person .pacts{grid-column:2;justify-content:flex-start;flex-wrap:wrap}.person .pn,.person .pm{overflow-wrap:anywhere}.people{padding:8px}#receiverCheckDialog dl{grid-template-columns:100px minmax(0,1fr)}}
-@media(max-width:600px){body:has(.people) .top{padding:0 8px;gap:8px}body:has(.people) .brand{width:auto;flex:none;gap:6px}body:has(.people) .brand h1{font-size:14px;white-space:nowrap}body:has(.people) .brand .ey,body:has(.people) .clock{display:none}body:has(.people) .tr{min-width:0;gap:6px}body:has(.people) .cmdk{max-width:120px}body:has(.people) .view-head{flex-wrap:wrap;gap:6px}}
+@media(max-width:600px){
+  .person{grid-template-columns:34px minmax(0,1fr)}
+  .person .pacts{grid-column:2;justify-content:flex-start;flex-wrap:wrap}
+  .person .pn,.person .pm{overflow-wrap:anywhere}
+  body[data-view=people] .view-head{gap:6px}
+  #receiverCheckDialog dl{grid-template-columns:100px minmax(0,1fr)}
+}
 `;
 
 export function receiverCheckClientJs() { return String.raw`

@@ -1,0 +1,117 @@
+/* Keep native form controls and their names; style their popup separately. */
+@supports selector(:popover-open) {
+  :is(select:not([multiple],[size],[aria-hidden=true]),input[data-bus-list]):not(.picker select,.scope-picker select) {
+    appearance:none;
+    padding-inline-end:32px!important;
+    background-image:linear-gradient(45deg,transparent 48%,var(--ui-muted,#8998aa) 49% 66%,transparent 67%),
+      linear-gradient(-45deg,transparent 48%,var(--ui-muted,#8998aa) 49% 66%,transparent 67%)!important;
+    background-size:6px 7px!important;
+    background-position:calc(100% - 16px) 52%,calc(100% - 11px) 52%!important;
+    background-repeat:no-repeat!important;
+    text-overflow:ellipsis;
+    border-radius:6px;
+  }
+  select:not([multiple],[size]):enabled {cursor:pointer}
+  :is(select,input[data-bus-list])[aria-expanded=true] {
+    border-color:var(--ui-accent,#19bda7)!important;
+    box-shadow:0 0 0 3px color-mix(in srgb,var(--ui-accent,#19bda7) 16%,transparent)!important;
+    outline:none!important;
+  }
+}
+.bus-picker:popover-open {
+  --pick-ink:var(--ui-fg,CanvasText);
+  --pick-line:var(--ui-line,GrayText);
+  --pick-accent:var(--ui-accent,#139a91);
+  --pick-soft:var(--ui-muted,GrayText);
+  font:500 14px/1.42 system-ui,sans-serif;
+  font-family:inherit;
+  box-sizing:border-box;
+  position:fixed;
+  inset:auto;
+  z-index:2000;
+  margin:0;
+  width:212px;
+  max-width:calc(100vw - 16px);
+  max-height:min(328px,60dvh);
+  padding:4px;
+  background:var(--ui-panel,Canvas);
+  color:var(--pick-ink);
+  border:1px solid color-mix(in srgb,var(--pick-line) 87%,var(--pick-soft));
+  border-radius:8px;
+  box-shadow:0 5px 12px #0001,0 14px 36px #0003;
+  display:flex;
+  flex-direction:column;
+  overflow:hidden;
+  text-align:start;
+  letter-spacing:0;
+}
+.bus-picker .bp-search {
+  display:flex;
+  align-items:center;
+  gap:8px;
+  color:var(--pick-soft);
+  padding:0 9px;
+  border-bottom:1px solid var(--pick-line);
+  margin:0 0 4px;
+}
+.bus-picker .bp-search input {
+  all:unset;
+  color:var(--pick-ink);
+  font:inherit;
+  height:36px;
+  min-width:0;
+  flex:1;
+  cursor:text;
+}
+.bus-picker input::placeholder {color:var(--pick-soft);opacity:1}
+.bus-picker svg {display:block;flex:none}
+.bus-picker .bp-items {
+  position:relative;
+  overflow:auto;
+  overscroll-behavior:contain;
+  scrollbar-width:thin;
+  scrollbar-color:var(--pick-line) transparent;
+}
+.bus-picker .bp-items [role=option] {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:12px;
+  border-radius:5px;
+  padding:7px 10px;
+  min-height:35px;
+  box-sizing:border-box;
+  cursor:pointer;
+  overflow-wrap:anywhere;
+  white-space:normal;
+}
+.bus-picker .bp-items [aria-selected=true] {color:var(--pick-accent);font-weight:650;background:color-mix(in srgb,var(--pick-accent) 9%,transparent)}
+.bus-picker .bp-items [aria-disabled=true] {opacity:.5;cursor:not-allowed}
+.bus-picker .bp-items .bp-active {background:color-mix(in srgb,var(--pick-accent) 15%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--pick-accent) 42%,transparent)}
+.bus-picker .bp-empty:not([hidden]) {padding:12px 10px;font-size:13px;color:var(--pick-soft)}
+.bus-picker .bp-items small {display:block;font-size:12px;color:var(--pick-soft)}
+@media (pointer:coarse),(max-width:640px) {
+  .bus-picker .bp-items [role=option],.bus-picker .bp-search input {min-height:44px}
+  .bus-picker .bp-search input, input[data-bus-list], select:not([multiple],[size],.picker select,.scope-picker select) {font-size:16px!important}
+}
+@media (forced-colors:active) {
+  .bus-picker .bp-items .bp-active {outline:2px solid Highlight;outline-offset:-2px}
+}
+:is(.bus-flyout.mem-display,#cc-mentions) {
+  background:var(--ui-panel);
+  border:1px solid color-mix(in srgb,var(--ui-line) 87%,var(--ui-muted));
+  box-shadow:0 5px 12px #0001,0 14px 36px #0003;
+  border-radius:8px;
+}
+.mem-display [role=menuitemradio],#mainFoot.chat-compose .cc-menu button {border-radius:5px;min-height:36px}
+.mem-display [aria-checked=true],#mainFoot.chat-compose .cc-menu [aria-selected=true] {
+  color:var(--ui-accent);
+  background:color-mix(in srgb,var(--ui-accent) 9%,transparent);
+}
+.mem-display [data-highlighted],#mainFoot.chat-compose .cc-menu button:hover {
+  background:color-mix(in srgb,var(--ui-accent) 15%,transparent);
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--ui-accent) 42%,transparent);
+}
+@media (pointer:coarse),(max-width:640px) {
+  .mem-display [role=menuitemradio],#mainFoot.chat-compose .cc-menu button {min-height:44px}
+}

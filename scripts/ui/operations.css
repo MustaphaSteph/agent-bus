@@ -120,7 +120,6 @@ body:is([data-view=overview], [data-view=attention], [data-view=kanban], [data-v
   }
 }
 [data-view=attention] .attention-list {
-  max-width: 1080px;
   padding-block: 8px 24px;
   & .issue { padding: 16px 12px; font-size: 14px; }
   & .issue + .issue { border-top: 1px solid var(--line-soft); border-radius: 0; }
@@ -204,7 +203,6 @@ body:is([data-view=overview], [data-view=attention], [data-view=kanban], [data-v
   & .chip-toggle.on { color: var(--accent); background: var(--tint); border-color: currentColor; }
   & .daydiv, & .grp, & #mainFoot.chat-compose {
     @apply tw:mx-auto tw:w-full;
-    max-width: 1080px;
   }
   & .daydiv {
     text-transform: none;
@@ -328,7 +326,7 @@ body[data-view=people] {
   & .trends span { font-size: 13px; }
   & .trends strong { font-weight: 620; }
   & .trends path { vector-effect: non-scaling-stroke; stroke-linejoin: round; }
-  & .activity-feed { padding-block-start: 24px; max-width: 1080px; }
+  & .activity-feed { padding-block-start: 24px; }
   & .tlitem {
     grid-template-columns: 14px minmax(0, 1fr);
     padding-bottom: 22px;
@@ -354,7 +352,6 @@ body[data-view=people] {
 
 /* Registration follows the actual step locks; changing scope resets the rail. */
 [data-view=setup] {
-  & #mainHead, & .team-setup { width: 100%; max-width: 880px; margin-inline: auto; }
   & .team-setup section {
     position: relative;
     padding-block: 24px;
@@ -446,7 +443,7 @@ body[data-view=people] {
   --tint: color-mix(in srgb, var(--accent) 11%, transparent);
 }
 :host(#plan-panel) {
-  & h1 { font-size: 22px; font-weight: 660; }
+  & h1 { font-weight: 660; }
   & .meta { gap: 6px 14px; }
   & .focus { margin-block: 18px 22px; border-radius: 6px; }
   & .phase[open] > summary { background: var(--fill); border-radius: 6px; border: none; }
@@ -460,7 +457,7 @@ body[data-view=people] {
 /* Approved plans are served in a separate document with --surface, not --panel. */
 main:has(> #workspace #approvalForm) {
   --selected: color-mix(in srgb, var(--accent) 9%, transparent);
-  max-width: 1180px;
+  body:not(.embed) & { max-width: 1180px; }
   padding-bottom: max(32px, env(safe-area-inset-bottom));
   & #scope { padding-bottom: 18px; border-bottom: 1px solid var(--line); }
   & #status { font-size: 13px; }

@@ -108,6 +108,8 @@ practice (e.g. `mcp__agent-bus__send`). They let you:
 15. Show activity timelines and coordinator cockpit dashboards.
     Select the project and team first. Memory overview links recent records to
     their sources. Task board > Table filters work by owner and state.
+    Use Backlog for deferred tasks, Ready to assign eligible work, and
+    Completed for recent results. Assignment is not proof of execution.
 16. See whether an agent is actively listening and which bus version it registered with.
 
 ## Project autonomy (source checkout)

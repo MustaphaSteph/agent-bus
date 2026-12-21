@@ -80,7 +80,7 @@ try {
     });
     await page.goto(origin+"/thread-digest"); assert(!requests.includes("/thread-digest/page"));
     await page.getByLabel("Exact project").fill("atlas"); await page.getByLabel("Thread ID").fill(thread_id); await page.getByLabel("Page size").fill("1");
-    await page.getByRole("button",{name:"Read digest"}).click(); const pageUrl=page.url();
+    await page.getByRole("button",{name:"Read digest",exact:true}).click(); const pageUrl=page.url();
     await page.getByText("action_requested",{exact:false}).waitFor();
     assert(!requests.includes("/thread-digest/source")); assert(!requests.some(path=>path.startsWith("/api/")));
     assert(!(await page.locator("main").textContent()).includes(secret)); assert.equal(await page.locator("article b").count(),0);
@@ -108,7 +108,7 @@ try {
     assert.deepEqual(external,[]);
     await page.getByLabel("Thread ID").fill(paddedThread);
     await page.getByLabel("After message ID").fill("0");
-    await page.getByRole("button",{name:"Read digest"}).click();
+    await page.getByRole("button",{name:"Read digest",exact:true}).click();
     assert.equal(new URL(page.url()).searchParams.get("thread_id"),paddedThread);
     await page.getByRole("link",{name:"Open message #"+padded.id,exact:true}).click();
     assert.equal(await page.locator("pre").first().textContent(),padded.content);

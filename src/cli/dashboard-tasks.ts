@@ -39,11 +39,7 @@ export const taskStyles = `
 #edit-close{width:32px;height:32px;display:grid;place-items:center}
 .board-tools{flex-wrap:wrap}
 .board-action{position:relative;min-width:0}
-.board-action .quick-task{position:absolute;right:6px;top:5px;display:flex;align-items:center;gap:4px;min-height:30px;padding:4px 7px;color:var(--accent);font-size:12px;font-weight:600;border-radius:5px;background:var(--bg)}
-.board-action .quick-task:hover{background:var(--tint)}
-.board.columns .board-action .tid{padding-right:92px;min-height:20px}
-.board.list .board-action .tcard{padding-right:132px}
-@media(max-width:640px){.board.list .board-action .tcard{padding-right:42px}.board.list .quick-task span{display:none}}
+
 .board-tools .primary,#work-edit .primary,.dk-body .primary{background:var(--accent);color:var(--bg);padding:8px 12px;border-radius:6px;font-weight:650}
 .dk-body .primary{justify-self:start;align-self:start}
 .board-tools .promptbtn[aria-pressed=true]{color:var(--accent);border-color:var(--accent);background:var(--tint)}
@@ -77,13 +73,16 @@ function closeEditor(){
 }
 workEdit.addEventListener('cancel',event=>{event.preventDefault();if(!editing?.busy)closeEditor()});
 editEl('cancel').onclick=editEl('close').onclick=closeEditor;
+function taskCandidates(project,team,area,capability){
+  return ui.state.agents.filter(a=>(a.project??null)===(project??null)&&(a.team||'')===(team||'')&&!a.paused&&
+    (!area||area===a.area)&&(!capability||a.capabilities?.includes(capability))).sort((a,b)=>a.name.localeCompare(b.name));
+}
 function updateCandidateList(){
   const owner=editEl('owner'), previous=owner.value, existing=editing.task;
-  const assigning=editing.path==='assign';
+  const assigning=editing.path==='assign'||editing.requireOwner;
   const hidden=editing.path==='promote'||(!assigning&&editEl('state').value!=='open');
   editEl('owner-label').hidden=hidden;owner.disabled=hidden;owner.required=assigning;
-  const candidates=ui.state.agents.filter(a=>(a.project??null)===editing.project&&(a.team||'')===editEl('team').value&&!a.paused&&
-    (!editing.area||editing.area===a.area)&&(!existing?.required_capability||a.capabilities?.includes(existing.required_capability)));
+  const candidates=taskCandidates(editing.project,editEl('team').value,editing.area,existing?.required_capability);
   owner.replaceChildren(new Option(assigning?'Select an agent':'Unassigned',''),...candidates.map(a=>new Option(a.name,a.name)));
   if(candidates.some(a=>a.name===previous))owner.value=previous;
   owner.disabled=hidden||!candidates.length;
@@ -106,14 +105,14 @@ editEl('project').onchange=()=>{
   editing.project=value==='__null__'?null:value||'*';
   updateTaskTeams(ui.sel.team==='__null__'?null:ui.sel.team);
 };
-function editWork(task=null,source=null){
+function editWork(task=null,source=null,lane=''){
   if(!ui.state||workEdit.open)return;
   const record=task||source;
   if(record&&!inScope(record))return;
   const project=record?record.project:(ui.sel.project==='__null__'?null:ui.sel.project);
   const team=record?record.team:ui.sel.team==='__null__'?null:ui.sel.team;
   const path=!task?'tasks':task.state==='backlog'?'promote':'assign';
-  editing={task,path,project,area:(task||source)?.area,sourceId:source?.id,scope:chatKey(),busy:false};
+  editing={task,path,requireOwner:lane==='Assigned',project,area:(task||source)?.area,sourceId:source?.id,scope:chatKey(),busy:false};
   const creating=!task;
   editEl('heading').textContent=creating?'New task':path==='assign'?'Assign task':'Move to Ready';
   const choose=project==='*';
@@ -133,7 +132,8 @@ function editWork(task=null,source=null){
   const text=source?(ui.chat.full[source.id]||source.content_preview||''):'';
   editEl('title').value=text.split('\n')[0].slice(0,160);
   editEl('body').value=source?('Message #'+source.id+' from '+source.from_agent+'\n'+text).slice(0,10000):'';
-  editEl('state').value=source?'backlog':'open';
+  editEl('state').value=source||lane==='Backlog'?'backlog':'open';
+  editEl('state').disabled=!!editing.requireOwner;
   editEl('owner').value='';
   updateTaskTeams(team);
   workEdit.showModal();
@@ -165,9 +165,10 @@ editEl('form').onsubmit=async event=>{
     const result=await humanPost(op.path,body);
     if(editing!==op||op.scope!==chatKey())return;
     lock(false);closeEditor();ui._kanbanSig=null;
-    if(ui.sel.view==='kanban'&&!byId('drawer').classList.contains('open')){
-      if(body.assignee||result.task.state!=='open')ui.onlyReady=false;
-    }else openTask(result.task.id);
+    if(ui.sel.view==='kanban'){
+      if(ui.taskQueue!=='all')ui.taskQueue=result.task.state==='backlog'?'backlog':'active';
+    }
+    if(ui.sel.view!=='kanban'||byId('drawer').classList.contains('open'))openTask(result.task.id);
     tick(true);
   }catch(e){
     if(editing!==op)return;
@@ -184,12 +185,48 @@ const taskDetailCard=tcard;
 tcard=function(t){
   const card=taskDetailCard(t);
   const backlog=t.state==='backlog';
-  if(!backlog&&!readyForPickup(t))return card;
+  if(t.claimed_by||t.pending_assignee||(!backlog&&!readyForPickup(t)))return card;
+  const options=backlog?[]:taskCandidates(t.project,t.team,t.area,t.required_capability);
   const label=backlog?'Move to Ready':'Assign';
-  const name=esc(label+' · #'+t.id+' '+t.title);
-  return '<div class="board-action">'+card+'<button class="quick-task" aria-label="'+name+'" title="'+name+'" onclick="quickTask('+t.id+')">'+
-    glyph[backlog?'arrow-right':'user-round']+'<span>'+(backlog?'Ready':label)+'</span></button></div>';
+  const action=backlog||options.length?
+    '<form class="inline-assignment" data-direct-task="'+t.id+'">'+
+    (backlog?'':'<select name="owner" required aria-label="Owner for task #'+t.id+'"><option value="">Choose agent</option>'+
+      options.map(a=>'<option value="'+esc(a.name)+'">'+esc(a.name)+'</option>').join('')+'</select>')+
+    '<button class="quick-task" type="submit">'+label+'</button></form>':
+    '<span class="inline-assignment">No eligible agents in this scope.</span>';
+  return '<div class="board-action">'+card+action+'</div>';
 };
+const taskWrites=new Set();
+byId('mainBody').addEventListener('submit',async event=>{
+  const form=event.target.closest('form[data-direct-task]');
+  if(!form)return;
+  event.preventDefault();
+  const scope=chatKey(),id=Number(form.dataset.directTask);
+  const task=ui.state?.tasks.find(t=>t.id===id);
+  if(!task||!inScope(task)||taskWrites.has(id)||task.claimed_by||task.pending_assignee)return;
+  const promote=task.state==='backlog';
+  const assignee=form.elements.namedItem('owner')?.value;
+  if(!promote&&(!readyForPickup(task)||!taskCandidates(task.project,task.team,task.area,task.required_capability).some(a=>a.name===assignee)))return;
+  const body={task_id:id,project:task.project,team:task.team,assignee,request_id:crypto.randomUUID()};
+  const feedback=byId('task-feedback');
+  const current=()=>scope===chatKey()&&ui.sel.view==='kanban'&&feedback?.isConnected;
+  taskWrites.add(id);
+  const button=form.querySelector('button');
+  button.disabled=true;
+  try{
+    await humanPost(promote?'promote':'assign',body);
+    if(!current())return;
+    if(ui.taskQueue!=='all')ui.taskQueue='active';
+    ui._kanbanSig=null;
+    feedback.textContent='Task #'+id+(promote?' moved to Ready.':' assigned to '+assignee+'.');
+    tick(true);
+  }catch(error){
+    if(current())feedback.textContent=error.message;
+  }finally{
+    taskWrites.delete(id);
+    button.disabled=false;
+  }
+});
 function taskEditButton(t){
   const label=t.state==='backlog'?'Move to Ready':readyForPickup(t)?'Assign task':'';
   return label?'<button class="primary" onclick="editWork(ui._currentTask)">'+label+'</button>':'';

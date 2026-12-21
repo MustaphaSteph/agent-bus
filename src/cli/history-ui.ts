@@ -101,7 +101,7 @@ function shell(p: URLSearchParams, title: string, body: string) {
   const embed = p.get("embed") === "1";
   const recall = scopeParams(p); recall.delete("area");
   const nav = embed ? "" : `<nav aria-label="Local navigation"><a href="/">Local cockpit</a><a href="/semantic?${e(recall)}">Find related notes</a></nav>`;
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer"><title>${e(title)} | Agent Bus Local</title><style>${css}</style><link rel="stylesheet" href="/ui-kit.css"></head>
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer"><title>${e(title)} | Agent Bus Local</title><style>${css}</style><link rel="stylesheet" href="/ui-kit.css"><script defer src="/ui-kit.js"></script></head>
     <body class="history${embed ? " embed" : ""}"><main>${nav}<h1>${e(title)}</h1>${body}</main></body></html>`;
 }
 

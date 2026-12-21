@@ -1,3 +1,5 @@
+import './picker';
+import './help';
 import { createRoot, type Root } from 'react-dom/client';
 import { type ReactNode, useState } from 'react';
 import { flushSync } from 'react-dom';
@@ -25,7 +27,7 @@ export function clear(host:HTMLElement|null) {
   roots.get(host)?.unmount();
   roots.delete(host);
 }
-type ScopeProps = {scope:string; tasks:Task[]; onOpen:(id:number)=>void};
+type ScopeProps = {scope:string; tasks:Task[]; onAction?:(id:number)=>void; onOpen:(id:number)=>void};
 function Pulse({tasks,onOpen}:ScopeProps) {
   const [open,setOpen]=useState(false);
   const groups=[

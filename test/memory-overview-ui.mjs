@@ -32,19 +32,38 @@ try {
       title:"Retired note",summary:"Retired",content:"Restricted"});
   }
   bus.register({project:"empty",team:"core",name:"new-agent"});
+  for(let i=0;i<6;i++) bus.register({project:"sample-"+i,team:"other",name:"preview-"+i});
   server = createUiServer();
   server.listen(0,"127.0.0.1");
   await once(server,"listening");
   const base = "http://127.0.0.1:"+server.address().port+"/#v=memory&p=atlas&t=core";
   browser = await chromium.launch({channel:process.env.AGENT_BUS_BROWSER_CHANNEL});
-  for(const width of [1380,375]) {
-    const page = await browser.newPage({viewport:{width,height:900},colorScheme:width===375?"light":"dark"});
+  for(const width of [900,1920,1380,375]) {
+    const page = await browser.newPage({viewport:{width,height:900},hasTouch:width===375,colorScheme:width===375?"light":"dark"});
     page.setDefaultTimeout(9000);
     const errors=[];
     page.on("pageerror",error=>errors.push(error.message));
     const hub=page.locator("#memory-content");
     const row=view=>hub.locator('[data-mem-row="'+view+'"]').first();
     const shot=async name=>{
+      const frame=await page.evaluate(()=>{
+        const plans=document.querySelector("#plan-panel");
+        const embedded=document.querySelector("#embedded iframe")?.contentDocument;
+        const panel=plans.offsetWidth?plans:document.querySelector(embedded?"#embedded":".center");
+        const doc=embedded||panel.shadowRoot||panel;
+        const title=doc.querySelector("#home,main > h1,main > header h1,#mainHead h2,#mainHead .ttl,.mem-head h2");
+        const header=title.closest("header,#mainHead,.mem-head")||title;
+        const content=doc.querySelector("#body,main,.mem-hub,.overview,.attention-list,.team-setup,.activity-feed,.people,#task-table,#ctxResults");
+        const rect=header.getBoundingClientRect();
+        const x=title.getBoundingClientRect().left+parseFloat(getComputedStyle(title).paddingLeft);
+        const origin=embedded?0:panel.getBoundingClientRect().left;
+        return {inset:Math.round(x-origin),size:getComputedStyle(title).fontSize,
+          full:Math.abs(rect.width-panel.clientWidth)<=1,height:rect.height,
+          contentFits:!content||!content.offsetWidth||content.offsetWidth===content.parentElement.clientWidth};
+      });
+      assert.equal(frame.inset,width>1040?24:16,name+" title alignment");
+      assert.equal(frame.size,width>1040?"20px":"18px",name+" heading");
+      assert(frame.full && frame.height>=64 && frame.contentFits,name+" layout "+JSON.stringify(frame));
       const overflow=await page.evaluate(()=>["#mainBody","body","#embedded"].filter(id=>{
         const node=document.querySelector(id);
         return node.clientWidth && node.scrollWidth>node.clientWidth+2;
@@ -52,6 +71,48 @@ try {
       assert.deepEqual(overflow,[],name);
       if(shots)await page.screenshot({path:join(shots,"local-"+width+"-"+name+".png")});
     };
+    await page.goto(base.replace("v=memory","v=decisions"));
+    const project=page.locator('#ctxForm [name=project]');
+    const team=page.locator('#ctxForm [name=team]');
+    const picker=page.locator('.bus-picker');
+    const press=el=>width===375?el.tap():el.click();
+    const guide=page.getByRole("button",{name:"Help: Decision log"});
+    await press(guide);
+    await page.getByRole("dialog").getByText("Example",{exact:true}).waitFor();
+    await shot("decision-guide");
+    await page.keyboard.press("Escape");
+    await page.locator(".bus-help-dialog").waitFor({state:"hidden"});
+    assert(await guide.evaluate(el=>document.activeElement===el));
+    await press(project);
+    await picker.getByRole("option",{name:"harbor"}).waitFor();
+    assert.equal(await project.getAttribute("list"),null);
+    assert.equal(await picker.getByRole("option",{selected:true}).innerText(),"atlas");
+    await shot("project-picker");
+    await page.keyboard.press("Escape");
+    await team.fill("ops");
+    await team.press("Escape");
+    await press(project);
+    await project.fill("har");
+    assert.equal(await picker.getByRole("option").count(),1);
+    await project.press("ArrowDown");
+    await project.press("Enter");
+    assert.equal(await project.inputValue(),"harbor");
+    assert.equal(await team.inputValue(),"");
+    await press(team);
+    assert.deepEqual(await picker.getByRole("option").allInnerTexts(),["core"]);
+    await page.keyboard.press("Escape");
+    const status=page.getByLabel("Decision status");
+    await press(status);
+    await press(picker.getByRole("option",{name:"Superseded"}));
+    assert.equal(await status.inputValue(),"superseded");
+    const switcher=page.locator("#project-picker");
+    assert.equal(await switcher.inputValue(),"harbor");
+    await press(switcher);
+    const filter=picker.locator("input");
+    await filter.fill("atl");
+    assert.deepEqual(await picker.getByRole("option").allInnerTexts(),["atlas"]);
+    await filter.press("Escape");
+    assert.equal(await switcher.inputValue(),"harbor");
     await page.goto(base);
     await row("questions").waitFor();
     const content=await hub.innerText();
@@ -110,6 +171,7 @@ try {
         return !!text&&!text.startsWith("Loading project");
       },view);
       await shot("page-"+view);
+      await page.locator("header.top").getByRole("button",{name:/^Help: /}).waitFor();
     }
     await page.goto(base);
     await row("knowledge").waitFor();

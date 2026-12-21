@@ -92,7 +92,7 @@ function html(token: string, params: URLSearchParams): string {
   if (project) { knowledge.set("p",project); knowledge.set("t",team || "__null__"); }
   const nav = embed ? "" : `<nav aria-label="Local navigation"><a href="/">Local cockpit</a><a href="/#${e(knowledge)}">Knowledge</a><a href="/history${scope.size ? "?"+e(scope) : ""}">Message history</a></nav>`;
   const start = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="semantic-token" content="${token}"><title>Find related notes | Agent Bus Local</title><link rel="stylesheet" href="/semantic.css"><link rel="stylesheet" href="/ui-kit.css"></head>
+<meta name="semantic-token" content="${token}"><title>Find related notes | Agent Bus Local</title><link rel="stylesheet" href="/semantic.css"><link rel="stylesheet" href="/ui-kit.css"><script defer src="/ui-kit.js"></script></head>
 <body class="semantic${embed ? " embed" : ""}"><main>${nav}<header class="row"><h1>Find related notes</h1><span class="meta">Sources are not verified answers.</span></header>`;
   if ((embed && !project) || project === "*" || project === "__null__" || team === "__null__") {
     return start + '<p class="empty">Select a project to search knowledge.</p></main></body></html>';

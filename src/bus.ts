@@ -3897,6 +3897,19 @@ export interface ListTasksOptions {
 }
 
 export function listTasks(opts: ListTasksOptions = {}): Task[] {
+  return queryTasks(opts, false);
+}
+
+// Bound each dashboard queue independently. A long history must not crowd out new work.
+export function dashboardTasks(scope: Pick<ListTasksOptions, "project" | "area" | "team">): Task[] {
+  return [
+    ...queryTasks({ ...scope, state: ["open", "claimed", "working", "blocked"], limit: 500 }, true),
+    ...queryTasks({ ...scope, state: "backlog", limit: 500 }, true),
+    ...queryTasks({ ...scope, state: ["completed", "failed", "canceled"], limit: 120 }, true),
+  ];
+}
+
+function queryTasks(opts: ListTasksOptions, recent: boolean): Task[] {
   const db = getDb();
   const where: string[] = [];
   const params: unknown[] = [];
@@ -3959,7 +3972,7 @@ export function listTasks(opts: ListTasksOptions = {}): Task[] {
 
   const limit = Math.min(Math.max(opts.limit ?? 100, 1), 500);
   const sql = `SELECT * FROM tasks${where.length ? ` WHERE ${where.join(" AND ")}` : ""}
-                ORDER BY priority DESC, created_at ASC
+                ORDER BY ${recent ? "updated_at DESC, id DESC" : "priority DESC, created_at ASC"}
                 LIMIT ?`;
   const rows = db.prepare(sql).all(...params, limit) as TaskRow[];
   const seen = lastSeenMap();

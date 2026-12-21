@@ -121,6 +121,8 @@
 .ab-worklist .wl-open { font-weight: 600; }
 /* Stretch the native task button's pointer target over the row without adding a tab stop. */
 .ab-worklist .wl-open::after { content: ""; position: absolute; inset: 0; }
+/* The assignment action must sit above the stretched title target. */
+.ab-worklist .wl-action { position: relative; z-index: 1; }
 .ab-worklist td:is([data-col="id"], [data-col="updated_at"]), .ab-worklist .wl-none {
   color: var(--ui-muted);
   font-size: 12px;
