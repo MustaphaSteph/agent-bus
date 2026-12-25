@@ -652,6 +652,7 @@ For real project work, keep it simple:
 
 - Put every active session in a concrete team.
 - Use `send_team` for discussion and `delegate` / `delegate_team` for work that should appear on the board.
+- Give delegated work a [brief](docs/tools.md#task-briefs): the user's exact words, the goal and how to tell it is done. The next agent confirms what it understood before starting.
 - Keep the board honest: create or claim a task before tracked edits, update `now()` / status while working, and move finished work to review or done.
 - Treat memory as the loop's notebook: record decisions, current risks, done work, next actions, and handoff notes so tomorrow's agent does not rediscover today's context. Use event triggers: settled debate -> decision, reusable gotcha -> lesson memory, long-lived risk -> pinned risk, handoff/exit -> pinned handoff with `Next:`.
 - Treat "done" as a gate, not a feeling: implementation finished, test evidence recorded with optional `git_ref`/`cwd`, independent reviewer approved when required, and `final_report` / `review_gate` says the work is safe.

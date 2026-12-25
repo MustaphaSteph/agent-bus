@@ -919,6 +919,20 @@ history. `task-start`, `task-phase`, `task-testing`, and `task-done`
 move tasks while recording event evidence. `task-event` records lower
 level progress/phase/log/result notes; `task` and `task-result` show
 one task with its events, test evidence, memories, and thread messages.
+To pass on what the user wants, add a [brief](tools.md#task-briefs):
+
+```bash
+agent-bus delegate --from lead --to worker-a --title "Shorter signup" \
+  --request "make signup easier, people are leaving. don't touch the login page" \
+  --goal "More visitors finish signup" \
+  --done-when "Signup asks only for an email" --done-when "Login page is unchanged" \
+  --limits "Do not edit the login page" --unsure "They may want Google sign-in"
+```
+
+The worker confirms with `ack-task --response claimed --understanding "..."` and
+finishes with `task-done --proof "1: ..." --proof "2: ..."`. The reviewer adds
+`--solves yes`, `partly` or `no` to `review-task`. Use `--small` for tiny clear jobs.
+
 `delegate` creates a task, assigns it,
 notifies the worker, and requires acknowledgement by default.
 Use `--review --independent-review` for implementation work when a
@@ -1042,7 +1056,7 @@ agent-bus poll-inbox --agent alpha --team frontend --session "$CLAUDE_SESSION_ID
 | Variable | Default | What it does |
 |---|---|---|
 | `AGENT_BUS_DIR` | `~/.agent-bus` | Where `bus.db` and listener markers live. Override for tests/sandboxes. |
-| `AGENT_BUS_POLL_MS` | `50` | SQLite poll interval (ms) inside `inbox(wait_s)`. Floor is 5 ms. Lower means messages are detected faster while a listener is blocked. |
+| `AGENT_BUS_POLL_MS` | `50` | How often (ms) a waiting call checks whether the bus changed. Floor is 5 ms. An idle check is one small read, not a search or a write. Lower notices messages sooner; higher uses less CPU. |
 | `AGENT_BUS_TASK_STALE_MS` | `300000` | Stale threshold for claimed/working/blocked task holders. |
 
 Set them on the **MCP server process** (via `claude mcp add -e` or

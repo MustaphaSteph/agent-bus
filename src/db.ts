@@ -492,6 +492,12 @@ function migrate(db: Database.Database): void {
     db.exec(`ALTER TABLE tasks ADD COLUMN session_id TEXT`);
   }
   rebuildTasksTableForBacklog(db);
+  // Re-check inside the write lock: two sessions can open an older bus at once.
+  if (!tableColumns(db, "tasks").has("brief_state_json")) db.transaction(() => {
+    const current = tableColumns(db, "tasks");
+    if (!current.has("brief_json")) db.exec("ALTER TABLE tasks ADD COLUMN brief_json TEXT");
+    if (!current.has("brief_state_json")) db.exec("ALTER TABLE tasks ADD COLUMN brief_state_json TEXT");
+  }).immediate();
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS decisions (

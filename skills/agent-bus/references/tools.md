@@ -467,6 +467,46 @@ to backlog clears active holder/pending-assignee fields. Only requester
 or current holder can update/release. Stale active tasks are surfaced,
 not auto-requeued.
 
+### Task briefs
+
+A brief carries what the user wants to every agent that touches the task. It
+is optional. Tasks without one behave as before.
+
+```ts
+brief: {
+  user_request?: string,  // the user's exact words, up to 4000 characters
+  goal: string,           // the result they want and why, up to 1000
+  done_when: string[],    // 1-10 checkable results, up to 300 characters each
+  limits?: string[],      // what must not change
+  known?: string[],       // files, decisions, past attempts
+  unsure?: string[],      // the sender's guesses
+  small?: boolean,        // tiny clear job: skip confirming understanding
+}
+```
+
+Pass `brief` to `create_task`, `delegate`, `delegate_team` or `update_task`.
+The assignment notice includes it, so the next agent sees the user's words and
+not only a title. For a task with a brief:
+
+1. **Before `working`,** the holder calls `acknowledge_task` with
+   `understanding`. The requester receives it and can correct it. Work does not
+   wait for a reply. Not needed when `small` is true or the holder wrote the brief.
+2. **Before `completed`,** the holder sends `done_check` with proof for every
+   `done_when` item. `edit_files` tasks also need a passing test result and no
+   failed check without a later pass. `test_only` tasks need any recorded result.
+3. **Approval** needs `submit_review` with `solves_request: "yes"`.
+
+Only the requester can change an existing brief. A change, or a new holder,
+makes earlier answers out of date, and an approved review returns to pending.
+`get_task` shows `brief` and `brief_state` with the answers that still apply.
+
+A brief is what an agent reported. It is not proof of who asked, and it does
+not allow a commit, push, deploy or purchase. The checks confirm that proof was
+written, not that it is true. Never put secrets in `user_request`.
+
+**Errors**: `TASK_UNDERSTANDING_REQUIRED`, `TASK_PROOF_REQUIRED`,
+`TASK_REVIEW_REQUIRED`.
+
 ### acknowledge_task / submit_review / handoff_task
 ```ts
 acknowledge_task({
@@ -474,6 +514,7 @@ acknowledge_task({
   task_id: number,
   response: "claimed" | "declined" | "blocked",
   note?: string,
+  understanding?: string,
 }) -> Task
 
 submit_review({
@@ -481,6 +522,7 @@ submit_review({
   task_id: number,
   approved: boolean,
   notes?: string,
+  solves_request?: "yes" | "partly" | "no",
 }) -> Task
 
 handoff_task({

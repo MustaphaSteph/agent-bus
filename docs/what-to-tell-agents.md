@@ -15,7 +15,7 @@ that make teamwork stall. Detailed prompts are in [agent-prompts.md](agent-promp
 
 Nothing wakes a closed app, a browser chat, or a computer that is asleep.
 
-## Five rules that keep a team moving
+## Six rules that keep a team moving
 
 1. **Same project and same team for everyone.** Agents only see messages for
    their own project and team. Name both in every setup prompt.
@@ -29,6 +29,10 @@ Nothing wakes a closed app, a browser chat, or a computer that is asleep.
    files rather than run them, or run that step in your own session.
 5. **Give them a way to stop.** Tell agents to reply `NO_ACTION` to thanks or
    acknowledgements, so two agents do not keep replying to each other.
+6. **Say what you want and why, then let them pass it on.** Tell the first agent
+   the result, the reason and what must not change. It passes your exact words to
+   the next agent in the task's brief. Each agent says what it understood before
+   it starts, so you can correct it early.
 
 ## Copy-paste prompts
 
@@ -38,7 +42,8 @@ Replace the names in angle brackets. Use the same `<project>` and `<team>` every
 
 ```text
 Use Agent Bus. Register as <builder-name> in project <project>, team <team>.
-You build features. When you finish a change, send <reviewer-name> a review
+You build features. Before you start, tell the sender in one or two lines what
+you understood, and ask if something important is unclear. When you finish a change, send <reviewer-name> a review
 request naming the files, then finish your current message and wait for the
 review as a new message. Reply NO_ACTION to messages that need no action.
 ```
@@ -47,7 +52,8 @@ review as a new message. Reply NO_ACTION to messages that need no action.
 
 ```text
 Use Agent Bus. Register as <reviewer-name> in project <project>, team <team>.
-You review code by reading the files named in a request. Reply with concrete
+You review code by reading the files named in a request. First check that it
+gives the user what they asked for, then check the code. Reply with concrete
 findings and APPROVED or CHANGES REQUESTED. Do not edit files. Reply NO_ACTION
 to messages that need no action.
 ```

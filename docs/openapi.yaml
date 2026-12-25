@@ -1344,6 +1344,19 @@ paths:
 
 components:
   schemas:
+    TaskBrief:
+      type: object
+      description: What the user wants, reported by an agent. Context, not approval.
+      additionalProperties: false
+      required: [goal, done_when]
+      properties:
+        user_request: { type: string, minLength: 1, maxLength: 4000, description: The user's exact words }
+        goal: { type: string, minLength: 1, maxLength: 1000 }
+        done_when: { type: array, minItems: 1, maxItems: 10, items: { type: string, minLength: 1, maxLength: 300 } }
+        limits: { type: array, maxItems: 10, items: { type: string, minLength: 1, maxLength: 300 } }
+        known: { type: array, maxItems: 10, items: { type: string, minLength: 1, maxLength: 300 } }
+        unsure: { type: array, maxItems: 10, items: { type: string, minLength: 1, maxLength: 300 } }
+        small: { type: boolean }
     AgentName:
       type: string
       minLength: 1
@@ -2286,6 +2299,8 @@ components:
           enum: [investigate_only, propose_patch, edit_files, test_only]
         expected_output:
           type: [string, 'null']
+        brief:
+          $ref: '#/components/schemas/TaskBrief'
         edit_scope:
           type: array
           items: { type: string }
@@ -2328,6 +2343,8 @@ components:
           enum: [investigate_only, propose_patch, edit_files, test_only]
         expected_output:
           type: [string, 'null']
+        brief:
+          $ref: '#/components/schemas/TaskBrief'
         capability:
           type: string
           description: Optional recipient capability filter.

@@ -52,6 +52,25 @@
   & .task-priority[data-priority="1"] { color: var(--amber); }
   & .task-state[data-status=Done], & [data-result=passed] { color: var(--green); }
   & .task-state[data-status=Review] { color: var(--purple); }
+  & .task-brief {
+    font-size: 14px;
+    line-height: 1.55;
+    & h3:not(:first-child) { margin-top: 16px; }
+    & p, & blockquote, & ol, & ul { margin: 0; overflow-wrap: anywhere; }
+    & blockquote {
+      padding: 10px 14px;
+      border-radius: 6px;
+      background: var(--panel-2);
+      white-space: pre-wrap;
+    }
+    & ol, & ul { padding-left: 20px; }
+    & ol { list-style: decimal; }
+    & ul { list-style: disc; }
+    & li + li { margin-top: 6px; }
+    & small { display: block; font-size: 13px; color: var(--muted); }
+    & small[data-met=yes] { color: var(--green); }
+    & small[data-met=no] { color: var(--red); }
+  }
   & .task-byline, & .task-actions {
     display: flex;
     align-items: center;

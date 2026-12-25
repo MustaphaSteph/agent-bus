@@ -28,19 +28,23 @@ own identity and the permissions granted for this work.
 1. Check `project_board`, `list_tasks` and `get_task`. Include backlog and
    relevant terminal history. Reuse the matching task and thread; append
    reproduction steps, observed impact and evidence via `record_task_event`.
-   If nothing matches, capture one issue with `create_task`: set scope, mode,
-   expected output and review policy. Park deferred work in `backlog`; the
+   If nothing matches, capture one issue with `create_task`: set a
+   [brief](tools.md#task-briefs) with the user's exact words, scope, mode and
+   review policy. Park deferred work in `backlog`; the
    requester promotes it to `open` via `update_task`.
 2. Pick one ownership path below. Confirm mode, allowed paths and
    `check_scope_conflicts` before editing. Do not treat assignment as
    approval or permission to expand scope.
+   If the task has a brief, send `acknowledge_task` with `understanding`, or
+   ask with response `blocked` when an answer would change the work.
 3. Set `update_task` state to `working` when starting. If stuck, report
    `blocked` with `blocked_reason`. Use `record_task_event` for progress;
    `handoff_task` or `release_task` for unfinished work you cannot keep.
 4. Testing and review are phases. Record actual commands, outcomes and
    revisions with `record_test_result`. Inspect `task_result`; resolve
    blockers, open gates and uncertain attempts. Obtain required approval
-   via `submit_review` before `completed`. Independent review requires a
+   via `submit_review` before `completed`. With a brief, also send `done_check`;
+   the reviewer sets `solves_request` after comparing with the user's words. Independent review requires a
    different reviewer. Report verified scope, evidence and gaps separately.
 
 | Situation | Next step |
@@ -77,7 +81,7 @@ active plan does not authorize execution, spending or release.
 ## Required procedure versus enforcement
 
 `Required workflow` describes the procedure the agent should follow. It is not
-a claim that the server can verify understanding, completeness of memories, or
+a claim that the server can verify real understanding, completeness of memories, or
 every external action. Existing ownership, review and version checks remain
 authoritative. Local project/team filters do not isolate a process that can
 read the SQLite database. A report never grants release authorization.

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import type { DoneCheckInput, TaskBriefInput } from "../core/task-brief.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -149,6 +150,22 @@ function formatCapabilityGroups(capabilities: string[], maxPerGroup = 4): string
     .join(" ");
 }
 
+const collect = (value: string, previous: string[] = []): string[] => [...previous, value];
+
+function briefFromOptions(opts: { request?: string; goal?: string; doneWhen?: string[]; limits?: string[]; known?: string[]; unsure?: string[]; small?: boolean }): TaskBriefInput | undefined {
+  const { request, goal, doneWhen, limits, known, unsure, small } = opts;
+  if ([request, goal, doneWhen, limits, known, unsure, small].every((value) => value === undefined)) return undefined;
+  if (!goal || !doneWhen) throw new Error("a brief needs --goal and at least one --done-when");
+  return { user_request: request, goal, done_when: doneWhen, limits, known, unsure, small };
+}
+
+/** "1: what I checked" -> done_check entry. */
+function parseProof(value: string, previous: DoneCheckInput = []): DoneCheckInput {
+  const match = /^\s*(\d{1,2})\s*:\s*(\S[\s\S]*)$/.exec(value);
+  if (!match) throw new Error("--proof must look like \"1: what you checked and saw\"");
+  return [...previous, { item: Number(match[1]), met: "yes", proof: match[2]! }];
+}
+
 function phaseImpliesWorking(phase: string): boolean {
   const normalized = phase.trim().toLowerCase().replace(/[\s-]+/g, "_");
   return ["planning", "editing", "implementation", "testing", "test", "qa", "verification", "verify", "review", "reviewing"].includes(normalized);
@@ -176,10 +193,11 @@ function moveTaskPhase(taskId: number, by: string, phase: string, message?: stri
   console.log(`${kleur.green("moved")} task #${taskId} phase=${phase} event #${event.id}`);
 }
 
-function completeTask(taskId: number, by: string, result: string): void {
+function completeTask(taskId: number, by: string, result: string, proof?: DoneCheckInput): void {
   const done = updateTask({
     agent: by,
     task_id: taskId,
+    done_check: proof,
     state: "completed",
     phase: "done",
     result,
@@ -1072,6 +1090,13 @@ program
   .requiredOption("--to <agent>", "assignee agent")
   .requiredOption("--title <text>", "task title")
   .option("--description <text>", "task description")
+  .option("--request <text>", "brief: the user's exact words")
+  .option("--goal <text>", "brief: the result the user wants and why")
+  .option("--done-when <text>", "brief: a result someone can check (repeat for more)", collect)
+  .option("--limits <text>", "brief: what must not change (repeat for more)", collect)
+  .option("--known <text>", "brief: useful facts, files or past attempts (repeat for more)", collect)
+  .option("--unsure <text>", "brief: your guesses and open points (repeat for more)", collect)
+  .option("--small", "brief: tiny clear job, no need to confirm understanding")
   .option("--mode <mode>", "investigate_only, propose_patch, edit_files, or test_only")
   .option("--expect <text>", "expected output")
   .option("--priority <n>", "task priority", "0")
@@ -1096,6 +1121,13 @@ program
     to: string;
     title: string;
     description?: string;
+    request?: string;
+    goal?: string;
+    doneWhen?: string[];
+    limits?: string[];
+    known?: string[];
+    unsure?: string[];
+    small?: boolean;
     mode?: string;
     expect?: string;
     priority: string;
@@ -1122,6 +1154,7 @@ program
       to_agent: opts.to,
       title: opts.title,
       description: opts.description,
+      brief: briefFromOptions(opts),
       mode: opts.mode as never,
       expected_output: opts.expect ?? null,
       priority: Number(opts.priority),
@@ -1155,6 +1188,13 @@ program
   .requiredOption("--team <name>", "team to delegate to")
   .requiredOption("--title <text>", "task title")
   .option("--description <text>", "task description")
+  .option("--request <text>", "brief: the user's exact words")
+  .option("--goal <text>", "brief: the result the user wants and why")
+  .option("--done-when <text>", "brief: a result someone can check (repeat for more)", collect)
+  .option("--limits <text>", "brief: what must not change (repeat for more)", collect)
+  .option("--known <text>", "brief: useful facts, files or past attempts (repeat for more)", collect)
+  .option("--unsure <text>", "brief: your guesses and open points (repeat for more)", collect)
+  .option("--small", "brief: tiny clear job, no need to confirm understanding")
   .option("--mode <mode>", "investigate_only, propose_patch, edit_files, or test_only")
   .option("--expect <text>", "expected output")
   .option("--priority <n>", "task priority", "0")
@@ -1181,6 +1221,13 @@ program
     team: string;
     title: string;
     description?: string;
+    request?: string;
+    goal?: string;
+    doneWhen?: string[];
+    limits?: string[];
+    known?: string[];
+    unsure?: string[];
+    small?: boolean;
     mode?: string;
     expect?: string;
     priority: string;
@@ -1209,6 +1256,7 @@ program
       team: opts.team,
       title: opts.title,
       description: opts.description,
+      brief: briefFromOptions(opts),
       mode: opts.mode as never,
       expected_output: opts.expect ?? null,
       priority: Number(opts.priority),
@@ -1280,13 +1328,15 @@ program
   .description("Acknowledge an assigned task as claimed, declined, or blocked")
   .requiredOption("--agent <name>", "agent acknowledging the task")
   .requiredOption("--response <value>", "claimed, declined, or blocked")
-  .option("--note <text>", "optional acknowledgement note")
-  .action((taskId: string, opts: { agent: string; response: string; note?: string }) => {
+  .option("--note <text>", "optional acknowledgement note, or your question with --response blocked")
+  .option("--understanding <text>", "what the user wants and what you will do")
+  .action((taskId: string, opts: { agent: string; response: string; note?: string; understanding?: string }) => {
     const task = acknowledgeTask({
       agent: opts.agent,
       task_id: Number(taskId),
       response: opts.response as never,
       note: opts.note,
+      understanding: opts.understanding,
     });
     console.log(`${kleur.green("acknowledged")} task #${task.id} ${task.acknowledged_by ?? ""}`);
   });
@@ -1298,7 +1348,8 @@ program
   .option("--approve", "mark review approved")
   .option("--changes-requested", "mark review as changes requested")
   .option("--notes <text>", "review notes")
-  .action((taskId: string, opts: { reviewer: string; approve?: boolean; changesRequested?: boolean; notes?: string }) => {
+  .option("--solves <answer>", "does it give the user what they asked for: yes, partly or no")
+  .action((taskId: string, opts: { reviewer: string; approve?: boolean; changesRequested?: boolean; notes?: string; solves?: string }) => {
     if (opts.approve !== true && opts.changesRequested !== true) {
       throw new Error("pass --approve or --changes-requested");
     }
@@ -1307,6 +1358,7 @@ program
       task_id: Number(taskId),
       approved: opts.approve === true,
       notes: opts.notes,
+      solves_request: opts.solves as never,
     });
     console.log(`${kleur.green("reviewed")} task #${task.id} ${task.review_state}`);
   });
@@ -1379,8 +1431,9 @@ program
   .description("Complete a task and record final result evidence")
   .requiredOption("--by <agent>", "agent completing the task")
   .requiredOption("--result <text>", "final answer or result summary")
-  .action((taskId: string, opts: { by: string; result: string }) => {
-    completeTask(Number(taskId), opts.by, opts.result);
+  .option("--proof <item: text>", "proof for a done_when item, like \"1: npm test passed\" (repeat for more)", parseProof)
+  .action((taskId: string, opts: { by: string; result: string; proof?: DoneCheckInput }) => {
+    completeTask(Number(taskId), opts.by, opts.result, opts.proof);
   });
 
 program

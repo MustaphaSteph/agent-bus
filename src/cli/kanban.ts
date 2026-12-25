@@ -1,3 +1,4 @@
+import { briefText } from "../core/task-brief.js";
 import kleur from "kleur";
 import { listTasks, taskResult, type Task, type TaskState } from "../bus.js";
 import { KANBAN_ACTIVE_COLUMNS, kanbanColumn } from "../core/workflow.js";
@@ -74,6 +75,15 @@ export function taskDetail(taskId: number, limit: number, json: boolean): void {
   );
   console.log(kleur.gray(`project=${task.project ?? "-"} area=${task.area ?? "-"} team=${task.team ?? "-"} thread=${task.thread_id}`));
   if (task.description) console.log(`description: ${task.description}`);
+  if (task.brief) {
+    console.log(kleur.bold("Brief:"));
+    console.log(briefText(task.brief));
+    const state = task.brief_state;
+    if (state?.understanding) console.log(`understood by ${state.understanding.by}: ${state.understanding.text}`);
+    else if (state?.needs_understanding && task.claimed_by) console.log(kleur.yellow(`waiting for ${task.claimed_by} to confirm the brief`));
+    for (const entry of state?.done_check?.items ?? []) console.log(`check ${entry.item}: ${entry.met} - ${entry.proof}`);
+    if (state?.review) console.log(`solves the request: ${state.review.solves_request} (${state.review.by})`);
+  }
   if (task.blocked_reason) console.log(kleur.red(`blocked: ${task.blocked_reason}`));
   if (task.result) console.log(`result: ${task.result}`);
   if (task.final_answer) console.log(`final: ${task.final_answer}`);

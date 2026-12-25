@@ -5,6 +5,7 @@ import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
+import { doneCheckInput, doneCheckJson, solvesRequestInput, taskBriefInput, taskBriefJson, understandingInput } from "../core/task-brief.js";
 import { z } from "zod";
 import { messageWorkJsonSchema, messageWorkSchema } from "../core/message-work.js";
 import { EditReservationRef, editReservationRefJson } from "../core/edit-reservations.js";
@@ -291,6 +292,7 @@ const WaitForAgentsInput = z.object({
 });
 
 const CreateTaskInput = z.object({
+  brief: taskBriefInput.optional(),
   requested_by: z.string().min(1),
   title: z.string().min(1).max(200),
   description: z.string().optional(),
@@ -358,6 +360,8 @@ const ClaimBestTaskInput = z.object({
 });
 
 const UpdateTaskInput = z.object({
+  brief: taskBriefInput.optional(),
+  done_check: doneCheckInput.optional(),
   agent: z.string().min(1),
   task_id: z.number().int().positive(),
   state: TaskStateEnum.optional(),
@@ -449,6 +453,7 @@ const AcknowledgeTaskInput = z.object({
   task_id: z.number().int().positive(),
   response: z.enum(["claimed", "declined", "blocked"]),
   note: z.string().nullable().optional(),
+  understanding: understandingInput.nullable().optional(),
 });
 
 const SubmitReviewInput = z.object({
@@ -456,6 +461,7 @@ const SubmitReviewInput = z.object({
   task_id: z.number().int().positive(),
   approved: z.boolean(),
   notes: z.string().nullable().optional(),
+  solves_request: solvesRequestInput.optional(),
 });
 
 const HandoffTaskInput = z.object({
@@ -1170,6 +1176,7 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
+        brief: taskBriefJson,
         requested_by: { type: "string", description: "Your registered agent name" },
         title: { type: "string", description: "1-200 chars" },
         description: { type: "string" },
@@ -1210,6 +1217,7 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
+        brief: taskBriefJson,
         from: { type: "string", description: "Requesting agent name" },
         to_agent: { type: "string", description: "Assignee agent name" },
         title: { type: "string", description: "1-200 chars" },
@@ -1247,6 +1255,7 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
+        brief: taskBriefJson,
         from: { type: "string", description: "Requesting agent name" },
         team: { type: "string", description: "Team to delegate to; defaults to sender team when omitted" },
         title: { type: "string", description: "1-200 chars" },
@@ -1361,6 +1370,8 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
+        brief: { ...taskBriefJson, description: "Add or replace the brief. Only the requester can change an existing one. The holder must confirm understanding again." },
+        done_check: doneCheckJson,
         agent: { type: "string" },
         task_id: { type: "number" },
         state: {
@@ -1419,6 +1430,7 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
+        understanding: { type: ["string", "null"], maxLength: 1000, description: "One or two lines: what the user wants and what you will do. Needed before working when the task has a brief. If something important is unclear, use response blocked and ask in note." },
         agent: { type: "string" },
         task_id: { type: "number" },
         response: { type: "string", enum: ["claimed", "declined", "blocked"] },
@@ -1434,6 +1446,7 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
+        solves_request: { type: "string", enum: ["yes", "partly", "no"], description: "Does the result give the user what they asked for in the brief? Approval of a task with a brief needs yes." },
         reviewer: { type: "string" },
         task_id: { type: "number" },
         approved: { type: "boolean" },

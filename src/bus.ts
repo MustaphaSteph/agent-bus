@@ -15,6 +15,8 @@ import { z, ZodError } from "zod";
 import { approvePlanChange, knowledgePlanRef, planApprovalSchema, planScopeSchema, type PlanApproval } from "./core/plan-change.js";
 import { parseMemoryProposal, type MemoryProposal } from "./core/memory-proposal.js";
 import { buildMemoryLesson, publicationKey } from "./core/memory-publication.js";
+import { briefBlock, briefText, currentBriefState, doneCheckInput, readBrief, solvesRequestInput, taskBriefInput, understandingInput, understandingMissing, unmetItems,
+  type BriefState, type DoneCheckInput, type SolvesRequest, type TaskBrief, type TaskBriefInput } from "./core/task-brief.js";
 import { KnowledgeRankCursorError, rankedKnowledgeWindow } from "./core/knowledge-rank.js";
 import { readWorkAttempts, updateWorkAttempt, WorkAttemptError, workAttemptWakeHint } from "./core/work-attempt.js";
 import { threadDigestSchema, readThreadDigestPage, decisionSourceMessageIdSql, exactDecisionSource, type ThreadDigestInput } from "./core/thread-digest.js";
@@ -34,7 +36,7 @@ export type * from "./core/knowledge-assessment.js";
 import { runLocalHook } from "./util/hooks.js";
 import { messageWorkSchema, previewMessageWork, readStoredMessageWork, type MessageWork, type MessageWorkInput, type MessageWorkPreview } from "./core/message-work.js";
 import { historySearchSchema, readHistoryPage, type HistorySearchInput } from "./core/history-search.js";
-import { now, sleep } from "./util/time.js";
+import { now } from "./util/time.js";
 import { TASK_TRANSITIONS, buildFinalReport } from "./core/workflow.js";
 import {
   parseProjectInput, writeKnowledgeSchema, searchKnowledgeSchema, getKnowledgeSchema,
@@ -183,6 +185,8 @@ function readPollInterval(): number {
 
 export const POLL_INTERVAL_MS = readPollInterval();
 export const LISTENING_HORIZON_MS = Math.max(5000, 3 * POLL_INTERVAL_MS);
+// Every presence write wakes every other waiter, so renew it well before it lapses, not on every poll.
+const PRESENCE_REFRESH_MS = Math.floor(LISTENING_HORIZON_MS / 3);
 
 export type MessageKind = "msg" | "ask" | "reply";
 export type MessageStatus = "pending" | "delivered" | "answered";
@@ -729,6 +733,43 @@ function markAgentListening(name: string, listeningUntil: number): void {
     .run(ts, boundedListeningUntil, name);
 }
 
+type ChangeCounters = { others: ReturnType<typeof prepareCounter>; own: ReturnType<typeof prepareCounter> };
+const prepareCounter = (sql: string) => getDb().prepare(sql).pluck();
+const changeCounters = new WeakMap<ReturnType<typeof getDb>, ChangeCounters>();
+/** Changes whenever any connection writes to the bus. data_version covers the others, total_changes() our own. */
+function busVersion(): string {
+  const db = getDb();
+  let counters = changeCounters.get(db);
+  if (!counters) changeCounters.set(db, counters = { others: prepareCounter("PRAGMA data_version"), own: prepareCounter("SELECT total_changes()") });
+  return `${counters.others.get()}:${counters.own.get()}`;
+}
+
+/**
+ * Sleeps until the bus changes after `seen`, or until `wakeAt`. Read busVersion() before the
+ * query that found nothing, so a write between the two is never missed.
+ */
+async function busChange(seen: string, wakeAt: number, opts: { signal?: AbortSignal; stop?: () => boolean } = {}): Promise<void> {
+  do await abortableDelay(Math.min(POLL_INTERVAL_MS, Math.max(1, wakeAt - now())), undefined, { signal: opts.signal });
+  while (now() < wakeAt && !opts.stop?.() && busVersion() === seen);
+}
+
+/** A lease runs out without any write, so a waiter has to know when to look again. */
+function nextLeaseExpiry(agent: string): number {
+  const end = getDb().prepare("SELECT min(claim_deadline) FROM messages WHERE to_agent = ? AND status = 'pending' AND claim_deadline >= ?")
+    .pluck().get(agent, now()) as number | null;
+  return end === null ? Infinity : end + 1;
+}
+
+async function waitForInbox<T>(agent: string, deadline: number, read: () => T[]): Promise<T[]> {
+  let renewAt = 0;
+  for (;;) {
+    if (now() >= renewAt && now() < deadline) { markAgentListening(agent, deadline); renewAt = now() + PRESENCE_REFRESH_MS; }
+    const seen = busVersion(), fresh = read();
+    if (fresh.length > 0 || now() >= deadline) return fresh;
+    await busChange(seen, Math.min(deadline, renewAt, nextLeaseExpiry(agent)));
+  }
+}
+
 export interface WhoisOptions {
   project?: string;
   area?: string;
@@ -838,9 +879,11 @@ export async function waitForAgents(opts: WaitForAgentsOptions): Promise<WaitFor
   validateTeam(opts.team);
   const timeout = Math.min(Math.max(opts.timeout_s ?? 60, 0), MAX_INBOX_WAIT_S);
   const deadline = now() + timeout * 1000;
+  let seen = busVersion();
   let latest = inspectAgents(opts);
   while ((latest.missing.length > 0 || latest.stale.length > 0 || latest.wrong_scope.length > 0) && now() < deadline) {
-    await sleep(POLL_INTERVAL_MS);
+    await busChange(seen, Math.min(deadline, now() + 1000)); // Presence also ages without a write.
+    seen = busVersion();
     latest = inspectAgents(opts);
   }
   return latest;
@@ -1075,20 +1118,23 @@ export async function wakeInbox(opts: Pick<InboxOptions, "agent" | "project" | "
   const expectedGeneration = opts.binding_generation ?? wakeBinding(opts.agent).binding_generation;
   const db = getDb();
   const deadline = now() + Math.min(opts.wait_s ?? 110, MAX_INBOX_WAIT_S) * 1000;
+  let renewAt = 0;
   try {
     while (true) {
       signal.throwIfAborted();
+      const seen = busVersion();
       const result = db.transaction(() => {
         const agent = requireAgent(opts.agent);
         const generation = nativeWakeBinding(opts.agent, true);
         if (generation !== expectedGeneration) throw new BusError("INVALID_INPUT", "Native wake binding changed; restart the listener");
-        heartbeat(opts.agent);
+        const renew = now() >= renewAt;
+        if (renew) { heartbeat(opts.agent); renewAt = now() + PRESENCE_REFRESH_MS; }
         if (agent.paused) return { messages: [], paused: true };
         // Always replay unacknowledged older IDs: priority ordering and expired
         // leases mean a high-water cursor cannot safely exclude older work.
         const message = readInbox({ ...opts, since_id: 0, limit: 1, claim_s: 300 })[0];
         if (!message) {
-          if (now() < deadline) markAgentListening(opts.agent, deadline);
+          if (renew && now() < deadline) markAgentListening(opts.agent, deadline);
           return { messages: [] };
         }
         // One receipt per lease: the wake token is the message's own claim token.
@@ -1102,7 +1148,7 @@ export async function wakeInbox(opts: Pick<InboxOptions, "agent" | "project" | "
           wake_context: localWakeContext(agent, message) }] };
       }).immediate();
       if (result.messages.length || result.paused || now() >= deadline) return result;
-      await abortableDelay(Math.min(POLL_INTERVAL_MS, Math.max(1, deadline - now())), undefined, { signal });
+      await busChange(seen, Math.min(deadline, renewAt, nextLeaseExpiry(opts.agent)), { signal });
     }
   } finally {
     db.prepare(`UPDATE agents SET listening_until = NULL WHERE name = ? AND EXISTS (
@@ -1279,15 +1325,7 @@ export async function inbox(opts: InboxOptions): Promise<Message[]> {
   if (immediate.length > 0 || !opts.wait_s) return immediate;
 
   const waitMs = Math.min(opts.wait_s, MAX_INBOX_WAIT_S) * 1000;
-  const deadline = now() + waitMs;
-  markAgentListening(opts.agent, deadline);
-  while (now() < deadline) {
-    await sleep(POLL_INTERVAL_MS);
-    markAgentListening(opts.agent, deadline);
-    const fresh = readInbox(opts);
-    if (fresh.length > 0) return fresh;
-  }
-  return [];
+  return waitForInbox(opts.agent, now() + waitMs, () => readInbox(opts));
 }
 
 export async function inboxPreviews(opts: InboxPreviewOptions): Promise<MessagePreview[]> {
@@ -1303,15 +1341,7 @@ export async function inboxPreviews(opts: InboxPreviewOptions): Promise<MessageP
   if (immediate.length > 0 || !opts.wait_s) return immediate;
 
   const waitMs = Math.min(opts.wait_s, MAX_INBOX_WAIT_S) * 1000;
-  const deadline = now() + waitMs;
-  markAgentListening(opts.agent, deadline);
-  while (now() < deadline) {
-    await sleep(POLL_INTERVAL_MS);
-    markAgentListening(opts.agent, deadline);
-    const fresh = readInboxPreviews(opts);
-    if (fresh.length > 0) return fresh;
-  }
-  return [];
+  return waitForInbox(opts.agent, now() + waitMs, () => readInboxPreviews(opts));
 }
 
 function readInbox(opts: InboxOptions): Message[] {
@@ -1327,6 +1357,8 @@ function readInboxLocked(opts: InboxOptions): Message[] {
   const since = opts.since_id ?? 0;
   const ts = now();
   const teamFilter = opts.team !== undefined && opts.team !== TEAM_WILDCARD ? opts.team : null;
+  // The + keeps SQLite on the (to_agent, status, id) index. Without it a scope filter
+  // picks the project or team index and reads that team's whole history on every check.
   const where = [
     "to_agent = ?",
     "id > ?",
@@ -1335,19 +1367,19 @@ function readInboxLocked(opts: InboxOptions): Message[] {
   ];
   const params: unknown[] = [opts.agent, since, ts];
   if (opts.project !== undefined && opts.project !== PROJECT_WILDCARD) {
-    where.push("project = ?");
+    where.push("+project = ?");
     params.push(opts.project);
   }
   if (opts.area !== undefined && opts.area !== AREA_WILDCARD) {
-    where.push("area = ?");
+    where.push("+area = ?");
     params.push(opts.area);
   }
   if (teamFilter !== null) {
-    where.push("team = ?");
+    where.push("+team = ?");
     params.push(teamFilter);
   }
   if (opts.thread_id !== undefined) {
-    where.push("thread_id = ?");
+    where.push("+thread_id = ?");
     params.push(opts.thread_id);
   }
 
@@ -1408,6 +1440,8 @@ function readInboxPreviews(opts: InboxPreviewOptions): MessagePreview[] {
   const since = opts.since_id ?? 0;
   const ts = now();
   const teamFilter = opts.team !== undefined && opts.team !== TEAM_WILDCARD ? opts.team : null;
+  // The + keeps SQLite on the (to_agent, status, id) index. Without it a scope filter
+  // picks the project or team index and reads that team's whole history on every check.
   const where = [
     "to_agent = ?",
     "id > ?",
@@ -1416,19 +1450,19 @@ function readInboxPreviews(opts: InboxPreviewOptions): MessagePreview[] {
   ];
   const params: unknown[] = [opts.agent, since, ts];
   if (opts.project !== undefined && opts.project !== PROJECT_WILDCARD) {
-    where.push("project = ?");
+    where.push("+project = ?");
     params.push(opts.project);
   }
   if (opts.area !== undefined && opts.area !== AREA_WILDCARD) {
-    where.push("area = ?");
+    where.push("+area = ?");
     params.push(opts.area);
   }
   if (teamFilter !== null) {
-    where.push("team = ?");
+    where.push("+team = ?");
     params.push(teamFilter);
   }
   if (opts.thread_id !== undefined) {
-    where.push("thread_id = ?");
+    where.push("+thread_id = ?");
     params.push(opts.thread_id);
   }
   const rows = db
@@ -1669,10 +1703,13 @@ export async function ackAndWait(opts: AckAndWaitOptions, signal?: AbortSignal):
     let result = step();
     if (!result.stop && opts.wait_s) {
       const deadline = now() + Math.min(opts.wait_s, MAX_INBOX_WAIT_S) * 1000;
+      const replaced = () => inboxWaiters.get(waiterKey) !== call;
+      let renewAt = 0, seen = "";
       while (!result.stop && now() < deadline) {
-        markAgentListening(opts.agent, deadline);
-        await abortableDelay(Math.min(POLL_INTERVAL_MS, Math.max(1, deadline - now())), undefined, { signal });
+        if (now() >= renewAt) { markAgentListening(opts.agent, deadline); renewAt = now() + PRESENCE_REFRESH_MS; }
+        if (seen) await busChange(seen, Math.min(deadline, renewAt, nextLeaseExpiry(opts.agent)), { signal, stop: replaced });
         signal?.throwIfAborted();
+        seen = busVersion();
         result = step();
       }
     }
@@ -1899,9 +1936,10 @@ async function askWithScope(
   );
 
   while (now() < deadline) {
+    const seen = busVersion();
     const reply = stmt.get(asked.id) as MessageRow | undefined;
     if (reply) return toMessage(reply);
-    await sleep(POLL_INTERVAL_MS);
+    await busChange(seen, deadline);
   }
 
   throw new BusError(
@@ -2767,6 +2805,9 @@ export interface Task {
   pending_assignee: string | null;
   phase: string | null;
   session_id: string | null;
+  /** Present only on tasks that carry a brief. */
+  brief?: TaskBrief;
+  brief_state?: BriefState & { needs_understanding: boolean; unmet_items: number[] };
   scope_conflicts?: ScopeConflict[];
   stale?: boolean;
   overdue?: boolean;
@@ -2816,6 +2857,8 @@ interface TaskRow {
   pending_assignee: string | null;
   phase: string | null;
   session_id: string | null;
+  brief_json: string | null;
+  brief_state_json: string | null;
 }
 
 function readTaskStaleThresholdMs(): number {
@@ -2882,6 +2925,11 @@ function toTask(row: TaskRow, lastSeenByAgent?: Map<string, number>): Task {
     phase: row.phase,
     session_id: row.session_id,
   };
+  const brief = readBrief(row);
+  if (brief) {
+    task.brief = brief;
+    task.brief_state = { ...currentBriefState(row), needs_understanding: understandingMissing(row), unmet_items: unmetItems(row) };
+  }
   if (
     lastSeenByAgent &&
     row.claimed_by &&
@@ -3072,6 +3120,14 @@ export interface CreateTaskOptions {
   phase?: string | null;
   session_id?: string | null;
   allow_conflicts?: boolean;
+  brief?: TaskBriefInput;
+}
+
+function briefInput<T>(schema: { safeParse(value: unknown): { success: true; data: T } | { success: false; error: ZodError } }, value: unknown, field: string): T {
+  const parsed = schema.safeParse(value);
+  if (parsed.success) return parsed.data;
+  const issue = parsed.error.issues[0];
+  throw new BusError("INVALID_INPUT", `${[field, ...(issue?.path ?? [])].join(".")}: ${issue?.message ?? "invalid"}`);
 }
 
 export function createTask(opts: CreateTaskOptions): Task {
@@ -3147,11 +3203,13 @@ function insertTask(opts: CreateTaskOptions, requester: Pick<Agent,"project"|"ar
   const readScope = JSON.stringify(rawReadScope);
   const changedFiles = JSON.stringify(opts.changed_files ?? []);
   const reviewRequired = opts.review_required === true;
+  const brief: TaskBrief | null = opts.brief === undefined ? null
+    : { ...briefInput(taskBriefInput, opts.brief, "brief"), version: 1, set_by: opts.requested_by, set_at: ts };
   const info = db
     .prepare(
       `INSERT INTO tasks
-         (title, description, thread_id, requested_by, state, milestone, priority, cwd, blocked_on_task_id, created_at, updated_at, project, area, team, required_capability, mode, expected_output, deadline_at, checkin_at, final_answer, manager_reviewed, file_scope, edit_scope, read_scope, ack_required, review_required, independent_review, review_state, changed_files, phase, session_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (title, description, thread_id, requested_by, state, milestone, priority, cwd, blocked_on_task_id, created_at, updated_at, project, area, team, required_capability, mode, expected_output, deadline_at, checkin_at, final_answer, manager_reviewed, file_scope, edit_scope, read_scope, ack_required, review_required, independent_review, review_state, changed_files, phase, session_id, brief_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       opts.title,
@@ -3185,6 +3243,7 @@ function insertTask(opts: CreateTaskOptions, requester: Pick<Agent,"project"|"ar
       changedFiles,
       opts.phase ?? null,
       sessionId,
+      brief ? JSON.stringify(brief) : null,
     );
 
   const task = toTask(getTaskRow(info.lastInsertRowid as number));
@@ -3354,6 +3413,8 @@ export interface UpdateTaskOptions {
   phase?: string | null;
   session_id?: string | null;
   allow_conflicts?: boolean;
+  brief?: TaskBriefInput;
+  done_check?: DoneCheckInput;
 }
 
 export function updateTask(opts: UpdateTaskOptions): Task {
@@ -3561,6 +3622,28 @@ function updateTaskInternal(opts: UpdateTaskOptions, hook: typeof runLocalHook):
     params.push(JSON.stringify(opts.changed_files));
   }
 
+  let revisedBrief: TaskBrief | null = null;
+  if (opts.brief !== undefined) {
+    const existing = readBrief(row);
+    if (TERMINAL_TASK_STATES.includes(row.state)) throw new BusError("TASK_INVALID_TRANSITION", "A finished task keeps its brief. Create a follow-up task.");
+    // The worker must not be able to rewrite what the user asked for.
+    if (existing && row.requested_by !== opts.agent) throw new BusError("TASK_FORBIDDEN", "Only the requester can change an existing brief.");
+    revisedBrief = { ...briefInput(taskBriefInput, opts.brief, "brief"), version: (existing?.version ?? 0) + 1, set_by: opts.agent, set_at: ts };
+    sets.push("brief_json = ?");
+    params.push(JSON.stringify(revisedBrief));
+    if (row.review_state === "approved" && opts.review_state === undefined) sets.push("review_state = 'pending'", "manager_reviewed = 0");
+  }
+  if (opts.done_check !== undefined) {
+    const brief = revisedBrief ?? readBrief(row);
+    const checked = briefInput(doneCheckInput, opts.done_check, "done_check");
+    if (!brief) throw new BusError("INVALID_INPUT", "done_check needs a task brief with done_when items.");
+    if (row.claimed_by !== opts.agent) throw new BusError("TASK_FORBIDDEN", "Only the current holder can report done_check.");
+    const unknown = checked.filter((entry) => entry.item > brief.done_when.length).map((entry) => entry.item);
+    if (unknown.length) throw new BusError("INVALID_INPUT", `done_check item ${unknown.join(", ")} is not in done_when (1-${brief.done_when.length}).`);
+    sets.push("brief_state_json = json_set(coalesce(brief_state_json, '{}'), '$.done_check', json(?))");
+    params.push(JSON.stringify({ items: checked, by: opts.agent, at: ts, claimed_at: row.claimed_at, brief_version: brief.version }));
+  }
+
   if (sets.length === 1) {
     return toTask(row);
   }
@@ -3600,6 +3683,9 @@ function updateTaskInternal(opts: UpdateTaskOptions, hook: typeof runLocalHook):
     }
     try {
       db.prepare(`UPDATE tasks SET ${sets.join(", ")} WHERE id = ?`).run(...params);
+      // Check the row as it will be saved; throwing here rolls the update back.
+      if (revisedBrief && row.review_state === "approved") db.prepare("DELETE FROM task_review_approvals WHERE task_id=?").run(row.id);
+      if (opts.state === "working" || opts.state === "completed") assertBriefReady(getTaskRow(row.id), opts.state);
       if (enqueue) enqueueMemoryMilestone(row.id, opts.agent, "completed", ts);
     }
     catch (err) {
@@ -3611,14 +3697,23 @@ function updateTaskInternal(opts: UpdateTaskOptions, hook: typeof runLocalHook):
     }
   };
   if (opts.state === "completed" || opts.review_state === "approved" || opts.manager_reviewed === true) guardedQuestionWrite(row.id, write);
-  else if (editsPolicy || editsVerdict) db.transaction(write).immediate();
+  else if (editsPolicy || editsVerdict || opts.brief !== undefined || opts.state === "working") db.transaction(write).immediate();
   else write();
   const task = toTask(getTaskRow(opts.task_id));
+  if (revisedBrief && task.claimed_by && task.claimed_by !== opts.agent) {
+    assignmentNotice(task, task.claimed_by, `The brief for task #${task.id} changed (version ${revisedBrief.version}). Read it and confirm again with acknowledge_task and understanding before you continue.\n\n${briefText(revisedBrief)}`);
+  }
   if (opts.state !== undefined && task.requested_by !== opts.agent && ["working", "blocked", "completed", "failed"].includes(opts.state)) {
     notifyTaskRequester(task, opts.agent, `task #${task.id} ${opts.state}: ${task.title}${opts.final_answer ? ` - ${opts.final_answer}` : opts.result ? ` - ${opts.result}` : ""}`);
   }
   hook(`task.${task.state}`, task);
   return task;
+}
+
+function assertBriefReady(row: TaskRow, state: "working" | "completed"): void {
+  const block = briefBlock(row, state, () => getDb().prepare("SELECT id, task_id, command, status, cwd FROM test_results WHERE task_id = ?")
+    .all(row.id) as Pick<TestResultRow, "id" | "task_id" | "command" | "status" | "cwd">[]);
+  if (block) throw new BusError(block.code, block.message);
 }
 
 export interface ReleaseTaskOptions {
@@ -4044,7 +4139,8 @@ function assignTaskInternal(opts: AssignTaskOptions, operatorHook?: typeof runLo
     .run(opts.to_agent, ts, ts, opts.task_id);
   if (!operatorHook) heartbeat(opts.to_agent);
   const task = toTask(getTaskRow(opts.task_id));
-  assignmentNotice(task, opts.to_agent, `assigned task #${task.id}: ${task.title}. Please acknowledge with acknowledge_task.`, operatorHook);
+  assignmentNotice(task, opts.to_agent, `assigned task #${task.id}: ${task.title}. Please acknowledge with acknowledge_task.` +
+    (task.brief ? `${task.brief_state?.needs_understanding ? " Include understanding: what the user wants and what you will do." : ""}\n\n${briefText(task.brief)}` : ""), operatorHook);
   (operatorHook ?? runLocalHook)("task.claimed", task);
   return task;
 }
@@ -4678,6 +4774,7 @@ export interface AcknowledgeTaskOptions {
   task_id: number;
   response: TaskAckResponse;
   note?: string | null;
+  understanding?: string | null;
 }
 
 export function acknowledgeTask(opts: AcknowledgeTaskOptions): Task {
@@ -4692,6 +4789,14 @@ export function acknowledgeTask(opts: AcknowledgeTaskOptions): Task {
     throw new BusError("TASK_FORBIDDEN", `task ${opts.task_id} is held by '${row.claimed_by}'`);
   }
   const ts = now();
+  const understanding = opts.understanding == null ? null : briefInput(understandingInput, opts.understanding, "understanding");
+  if (understanding !== null) {
+    if (opts.response !== "claimed") throw new BusError("INVALID_INPUT", "understanding goes with response claimed; put questions in note.");
+    if (row.claimed_by !== opts.agent) throw new BusError("TASK_FORBIDDEN", "Only the current holder can confirm understanding.");
+    const brief = readBrief(row);
+    if (brief) getDb().prepare("UPDATE tasks SET brief_state_json = json_set(coalesce(brief_state_json, '{}'), '$.understanding', json(?)) WHERE id = ?")
+      .run(JSON.stringify({ text: understanding, by: opts.agent, at: ts, claimed_at: row.claimed_at, brief_version: brief.version }), row.id);
+  }
   if (opts.response === "declined") {
     getDb()
       .prepare(
@@ -4718,7 +4823,8 @@ export function acknowledgeTask(opts: AcknowledgeTaskOptions): Task {
     send({
       from: opts.agent,
       to: task.requested_by,
-      content: `acknowledged task #${task.id}: ${opts.response}${opts.note ? ` - ${opts.note}` : ""}`,
+      content: `acknowledged task #${task.id}: ${opts.response}${opts.note ? ` - ${opts.note}` : ""}` +
+        (understanding ? `\nMy understanding: ${understanding}\nIf this is wrong, tell me now or update the brief.` : ""),
       thread_id: task.thread_id,
     });
   }
@@ -4730,6 +4836,7 @@ export interface SubmitReviewOptions {
   task_id: number;
   approved: boolean;
   notes?: string | null;
+  solves_request?: SolvesRequest;
 }
 
 // Generic task fields and caller-supplied task events are not review provenance.
@@ -4753,8 +4860,13 @@ export function submitReview(opts: SubmitReviewOptions): Task {
   }
   const ts = now();
   const reviewState: TaskReviewState = opts.approved ? "approved" : "changes_requested";
+  const solves = opts.solves_request === undefined ? undefined : briefInput(solvesRequestInput, opts.solves_request, "solves_request");
   const write = () => {
     const current = getTaskRow(row.id);
+    const brief = readBrief(current);
+    if (solves !== undefined && !brief) throw new BusError("INVALID_INPUT", "solves_request needs a task brief to compare with.");
+    if (brief && opts.approved && solves !== "yes") throw new BusError("TASK_REVIEW_REQUIRED",
+      "Compare the result with the brief first. Approve with solves_request yes, or request changes with partly or no.");
     if (opts.approved) assertApprovedPlanAcceptance(current.id);
     if (current.independent_review === 1 && (current.claimed_by === opts.reviewer || current.pending_assignee === opts.reviewer))
       throw new BusError("REVIEW_SELF_FORBIDDEN", "Independent review requires a different reviewer.");
@@ -4773,6 +4885,8 @@ export function submitReview(opts: SubmitReviewOptions): Task {
        WHERE id = ?`,
     )
     .run(reviewState, opts.reviewer, opts.notes ?? null, opts.approved ? 1 : 0, ts, opts.task_id);
+    if (brief && solves !== undefined) getDb().prepare("UPDATE tasks SET brief_state_json = json_set(coalesce(brief_state_json, '{}'), '$.review', json(?)) WHERE id = ?")
+      .run(JSON.stringify({ solves_request: solves, by: opts.reviewer, at: ts, brief_version: brief.version }), row.id);
     if (enqueue) enqueueMemoryMilestone(row.id, opts.reviewer, "review_approved", ts);
   };
   if (opts.approved) guardedQuestionWrite(opts.task_id, write);
@@ -5324,6 +5438,7 @@ export async function waitForTask(opts: WaitForTaskOptions): Promise<WaitForTask
   let timedOut = false;
 
   while (true) {
+    const seen = busVersion();
     const current = getTask(opts.task_id);
     const result = taskResult(opts.task_id, opts.limit ?? 50);
     const latestEvent = result.events.at(-1) ?? null;
@@ -5342,7 +5457,7 @@ export async function waitForTask(opts: WaitForTaskOptions): Promise<WaitForTask
       timedOut = true;
       return decorateWaitForTask(result, timedOut);
     }
-    await sleep(POLL_INTERVAL_MS);
+    await busChange(seen, deadline);
   }
 }
 

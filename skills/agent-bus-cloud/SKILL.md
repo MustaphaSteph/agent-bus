@@ -60,8 +60,8 @@ the same state:
   1. Inspect `project_board` / `team_board` and `cockpit` to spot stale, blocked,
      or unreviewed cards.
   2. Create scoped tasks with `create_task` or `delegate`—always set a clear
-     `title`, `milestone` (when grouping a release/sprint), `expected_output`,
-     `edit_scope`, and `review_required` / `independent_review` deliberately.
+     `title`, a `brief` with the user's exact words, `milestone` (when grouping
+     a release/sprint), `edit_scope`, and `review_required` / `independent_review` deliberately.
   3. Keep `goal_status_write` updated after material progress and open shared
      `question_open` records (instead of duplicate chat pings) when owner input
      blocks work.
@@ -80,6 +80,41 @@ the same state:
   2. Verify claims against actual code/tests, then call `submit_review`
      (`approved: true` or `false` with concrete `notes`).
   3. Notify the holder in the task thread. Approval never merges or deploys.
+
+### Pass on what the user wants
+
+The next agent did not hear the user. Use this when `delegate` or `create_task`
+accepts `brief`:
+
+- `user_request`: the user's exact words, not your summary. No secrets.
+- `goal`: the result they want and why.
+- `done_when`: results someone can check, one per item. Not steps.
+- `limits`: what must not change. `known`: files, decisions, past attempts.
+- `unsure`: your guesses. Never mix them with what the user said.
+
+```js
+brief: {
+  user_request: "make signup easier, people are leaving. don't touch the login page!",
+  goal: "More visitors finish signup",
+  done_when: ["Signup asks only for an email", "The login page is unchanged"],
+  limits: ["Do not edit the login page"],
+  unsure: ["They may also want Google sign-in"]
+}
+```
+
+If you cannot write `done_when`, ask the user before you delegate. For a tiny
+clear job set `small: true`.
+
+- **Receiving:** read `user_request`, then `acknowledge_task` with
+  `understanding` in one or two lines. If an answer would change the work, use
+  `response: "blocked"` and ask in `message`. You cannot start before this, and
+  must confirm again if the brief changes.
+- **Finishing:** `update_task` with `done_check`: proof for every `done_when`
+  item. Edit tasks also need a passing `record_test_result`.
+- **Reviewing:** compare with `user_request` first and set `solves_request`.
+  Working code that misses the request is `partly` or `no`.
+- **Team size:** one worker and one independent reviewer is a good default.
+  Every extra handoff costs time and loses meaning.
 
 ### Live plans
 

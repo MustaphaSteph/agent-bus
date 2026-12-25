@@ -1,4 +1,6 @@
 // Runtime-independent task policies for the local SQLite bus.
+import { unresolvedFailures } from "./task-brief.js";
+
 export const TASK_TRANSITIONS = {
   backlog: ["open", "canceled"],
   open: ["backlog", "claimed", "canceled"],
@@ -60,6 +62,8 @@ export interface ReportTask {
 }
 
 export interface ReportTest {
+  id: number;
+  task_id: number | null;
   status: string;
   command: string;
   output_summary?: string | null;
@@ -76,6 +80,21 @@ export function buildFinalReport<T extends ReportTest>(tasks: ReportTask[], test
     .map(task => task.final_answer ?? task.result ?? task.title);
   for (const result of testResults.filter(row => row.status === "passed")) {
     testsPassed.push(`${result.command}${result.output_summary ? ` - ${result.output_summary}` : ""}${result.git_ref ? ` @${result.git_ref}` : ""}${result.cwd ? ` cwd=${result.cwd}` : ""}`);
+  }
+  // A completed task is not evidence that its change was ever checked.
+  const completed = new Set(tasks.filter(task => task.state === "completed").map(task => task.id));
+  const failures = unresolvedFailures(testResults.map(row => ({ ...row, cwd: row.cwd ?? null })));
+  for (const row of failures) {
+    if (row.task_id !== null && completed.has(row.task_id)) knownRisks.push(`#${row.task_id} test result #${row.id} failed with no later pass: ${row.command}`);
+    else if (row.task_id === null) warnings = [...warnings, `Test result #${row.id} failed with no later pass: ${row.command}`];
+  }
+  const passedTasks = new Set(testResults.filter(row => row.status === "passed").map(row => row.task_id));
+  const unchecked = tasks.filter(task => task.state === "completed" && task.mode === "edit_files" && !passedTasks.has(task.id))
+    .sort((left, right) => left.id - right.id);
+  if (unchecked.length) {
+    const names = unchecked.slice(0, 10).map(task => `#${task.id}`).join(", ") + (unchecked.length > 10 ? ` and ${unchecked.length - 10} more` : "");
+    if (testsPassed.length) warnings = [...warnings, `No passing check is linked to completed edit task(s) ${names}.`];
+    else knownRisks.push(`Completed edit task(s) ${names} have no passing check recorded.`);
   }
   const manualTestsNeeded = tasks.filter(task => task.state !== "backlog" &&
     (task.state !== "completed" || task.manager_reviewed === false || (task.review_required && task.review_state !== "approved")))

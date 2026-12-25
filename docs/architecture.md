@@ -214,18 +214,20 @@ After returning rows:
 an explicit reply (`ask` waits for `reply_to`). The implementation:
 
 ```ts
-const immediate = readInbox(opts)
-if (immediate.length > 0 || !opts.wait_s) return immediate
-
-const deadline = now() + waitMs
-while (now() < deadline) {
-  await sleep(POLL_INTERVAL_MS)        // default 50 ms
-  heartbeat(opts.agent)
+for (;;) {
+  renewPresenceIfDue()                 // a write, about every 1.7 s
+  const seen = busVersion()            // before the search, so nothing is missed
   const fresh = readInbox(opts)
-  if (fresh.length > 0) return fresh
+  if (fresh.length > 0 || now() >= deadline) return fresh
+  await busChange(seen, wakeAt)        // one small read every 50 ms
 }
-return []
 ```
+
+`busVersion()` combines SQLite's `PRAGMA data_version` (writes by other
+connections) with `total_changes()` (writes by this one). The search runs again
+only when that value changes, when another agent's lease expires, or when
+presence is renewed. Presence lasts 5 seconds, so a listener that stops still
+disappears just as quickly.
 
 Worst-case message-detection latency = `POLL_INTERVAL_MS`. Tunable via
 the `AGENT_BUS_POLL_MS` environment variable, floor is 5 ms.
@@ -310,7 +312,7 @@ hook receives as an environment variable.
 | Env var | Default | Effect |
 |---|---|---|
 | `AGENT_BUS_DIR` | `~/.agent-bus` | Where `bus.db` and listener markers live |
-| `AGENT_BUS_POLL_MS` | `50` (floor 5) | SQLite poll interval during `inbox(wait_s)` and `ask` waits |
+| `AGENT_BUS_POLL_MS` | `50` (floor 5) | How often a waiting call checks whether the bus changed. It searches again only after a change, a lease expiry, or a presence renewal. |
 
 Hard limits in code (not env-tunable):
 

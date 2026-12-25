@@ -119,10 +119,13 @@ try {
   });
   await test("live poll refreshes presence; cancellation and timeout clear it", async () => {
     const controller = new AbortController();
-    const pending = bus.wakeInbox({ agent: "receiver", wait_s: 1 }, controller.signal);
+    const pending = bus.wakeInbox({ agent: "receiver", wait_s: 10 }, controller.signal);
     const agent = () => getDb().prepare("SELECT listening_until, last_seen FROM agents WHERE name = ?").get("receiver") as { listening_until: number | null; last_seen: number };
     const first = agent(); assert(first.listening_until! > Date.now());
-    await delay(50); assert(agent().last_seen > first.last_seen);
+    // Presence is renewed well inside its horizon, not on every poll, and never lapses in between.
+    const renewed = Date.now() + bus.LISTENING_HORIZON_MS;
+    while (agent().last_seen === first.last_seen) { assert(Date.now() < renewed, "presence was not renewed"); assert(agent().listening_until! > Date.now()); await delay(20); }
+    assert(agent().last_seen - first.last_seen < bus.LISTENING_HORIZON_MS / 2);
     controller.abort(); await assert.rejects(pending); assert.equal(agent().listening_until, null);
     await bus.wakeInbox({ agent: "receiver", wait_s: 0.03 }, signal()); assert.equal(agent().listening_until, null);
   });
