@@ -96,7 +96,7 @@ export function buildFinalReport<T extends ReportTest>(tasks: ReportTask[], test
     if (testsPassed.length) warnings = [...warnings, `No passing check is linked to completed edit task(s) ${names}.`];
     else knownRisks.push(`Completed edit task(s) ${names} have no passing check recorded.`);
   }
-  const manualTestsNeeded = tasks.filter(task => task.state !== "backlog" &&
+  const manualTestsNeeded = tasks.filter(task => task.state !== "backlog" && task.state !== "canceled" &&
     (task.state !== "completed" || task.manager_reviewed === false || (task.review_required && task.review_state !== "approved")))
     .map(task => task.title);
   const safe = notImplemented.length === 0 && knownRisks.length === 0 && manualTestsNeeded.length === 0;

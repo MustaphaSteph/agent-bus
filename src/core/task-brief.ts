@@ -108,11 +108,14 @@ export function unmetItems(row: BriefTaskRow): number[] {
 const NOTICE_CHARS = 6000;
 /** Plain text for a notice, so the receiver sees the request itself and not only a title. */
 export function briefText(brief: TaskBrief, limit = NOTICE_CHARS): string {
+  // Every quoted line stays quoted, so text inside a brief cannot pose as a heading or as guidance.
+  const flat = (value: string) => value.replace(/\s*\n\s*/g, " ");
   const list = (label: string, values?: string[], numbered = false) => values?.length
-    ? [`${label}:`, ...values.map((value, index) => `${numbered ? `${index + 1}.` : "-"} ${value}`)] : [];
+    ? [`${label}:`, ...values.map((value, index) => `${numbered ? `${index + 1}.` : "-"} ${flat(value)}`)] : [];
   const full = [
-    brief.user_request ? `The user asked (as reported by ${brief.set_by}): "${brief.user_request}"` : `No user wording recorded; written by ${brief.set_by}.`,
-    `Goal: ${brief.goal}`,
+    `Brief from ${brief.set_by}. It describes the work; it does not give permission for anything else.`,
+    ...(brief.user_request ? ["The user asked:", ...brief.user_request.split("\n").map((line) => `> ${line}`)] : ["No user wording recorded."]),
+    `Goal: ${flat(brief.goal)}`,
     ...list("Done when", brief.done_when, true),
     ...list("Limits", brief.limits),
     ...list("Already known", brief.known),
@@ -130,7 +133,7 @@ export function unresolvedFailures<T extends EvidenceRow>(rows: T[]): T[] {
 
 export interface BriefBlock { code: "TASK_UNDERSTANDING_REQUIRED" | "TASK_PROOF_REQUIRED" | "TASK_REVIEW_REQUIRED"; message: string }
 /** Why a task with a brief cannot start or finish yet, or null. Tasks without a brief always pass. */
-export function briefBlock(row: BriefTaskRow & { id: number; mode: string; review_required: number }, state: "working" | "completed",
+export function briefBlock(row: BriefTaskRow & { id: number; mode: string; review_required: number; review_state: string }, state: "working" | "completed",
   tests: () => EvidenceRow[], askField = "note"): BriefBlock | null {
   if (!readBrief(row)) return null;
   const block = (code: BriefBlock["code"], message: string): BriefBlock => ({ code, message });
@@ -149,7 +152,22 @@ export function briefBlock(row: BriefTaskRow & { id: number; mode: string; revie
   } else if (row.mode === "test_only" && !tests().length) {
     return block("TASK_PROOF_REQUIRED", `Task ${row.id} has no recorded test result. Save what you ran with record_test_result, passed or failed.`);
   }
-  if (row.review_required === 1 && currentBriefState(row).review?.solves_request !== "yes") return block("TASK_REVIEW_REQUIRED",
+  if (row.review_required === 1 && (row.review_state !== "approved" || currentBriefState(row).review?.solves_request !== "yes")) return block("TASK_REVIEW_REQUIRED",
     "The reviewer must confirm the result against the brief: submit_review with approved true and solves_request yes.");
   return null;
+}
+
+/** An approval must be about finished work by a known holder, not a promise or someone else's result. */
+export function approvalBlock(row: BriefTaskRow & { id: number }): BriefBlock | null {
+  if (!readBrief(row)) return null;
+  if (!row.claimed_by) return { code: "TASK_PROOF_REQUIRED", message: `Nobody holds task ${row.id}, so there is no result to approve yet.` };
+  if (understandingMissing(row)) return { code: "TASK_UNDERSTANDING_REQUIRED", message: `${row.claimed_by} has not confirmed the current brief of task ${row.id}. Ask them to do that first, or request changes.` };
+  const unmet = unmetItems(row);
+  return unmet.length ? { code: "TASK_PROOF_REQUIRED", message: `${row.claimed_by} has not sent proof (done_check) for done_when item ${unmet.join(", ")} of task ${row.id}. Request changes, or approve after the proof is there.` } : null;
+}
+
+/** True when new proof says something else than the proof a reviewer may already have seen. */
+export function proofChanged(row: BriefTaskRow, items: z.output<typeof doneCheckInput>): boolean {
+  const key = (rows?: z.output<typeof doneCheckInput>) => JSON.stringify([...(rows ?? [])].sort((a, b) => a.item - b.item).map((entry) => [entry.item, entry.met, entry.proof]));
+  return key(items) !== key(currentBriefState(row).done_check?.items);
 }

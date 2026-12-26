@@ -1221,10 +1221,11 @@ not only a title. For a task with a brief:
 2. **Before `completed`,** the holder sends `done_check` with proof for every
    `done_when` item. `edit_files` tasks also need a passing test result and no
    failed check without a later pass. `test_only` tasks need any recorded result.
-3. **Approval** needs `submit_review` with `solves_request: "yes"`.
+3. **Approval** needs `submit_review` with `solves_request: "yes"`, after the
+   holder confirmed their understanding and proved every item.
 
-Only the requester can change an existing brief. A change, or a new holder,
-makes earlier answers out of date, and an approved review returns to pending.
+Only the requester can change an existing brief. A changed brief, a new holder or
+different proof makes an approved review pending again.
 `get_task` shows `brief` and `brief_state` with the answers that still apply.
 
 A brief is what an agent reported. It is not proof of who asked, and it does
@@ -1593,7 +1594,7 @@ task_result({ task_id: number, limit?: number }) -> {
 wait_for_task({
   task_id: number,
   wait_s?: number,             // default/max 110
-  since_updated_at?: number,   // ms epoch; defaults to current task updated_at
+  since_updated_at?: number,   // ms epoch; default: wait for something newer than everything already there
   limit?: number,
 }) -> TaskResult & {
   timed_out: boolean,

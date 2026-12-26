@@ -15,7 +15,7 @@ import { z, ZodError } from "zod";
 import { approvePlanChange, knowledgePlanRef, planApprovalSchema, planScopeSchema, type PlanApproval } from "./core/plan-change.js";
 import { parseMemoryProposal, type MemoryProposal } from "./core/memory-proposal.js";
 import { buildMemoryLesson, publicationKey } from "./core/memory-publication.js";
-import { briefBlock, briefText, currentBriefState, doneCheckInput, readBrief, solvesRequestInput, taskBriefInput, understandingInput, understandingMissing, unmetItems,
+import { approvalBlock, briefBlock, briefText, currentBriefState, doneCheckInput, proofChanged, readBrief, solvesRequestInput, taskBriefInput, understandingInput, understandingMissing, unmetItems,
   type BriefState, type DoneCheckInput, type SolvesRequest, type TaskBrief, type TaskBriefInput } from "./core/task-brief.js";
 import { KnowledgeRankCursorError, rankedKnowledgeWindow } from "./core/knowledge-rank.js";
 import { readWorkAttempts, updateWorkAttempt, WorkAttemptError, workAttemptWakeHint } from "./core/work-attempt.js";
@@ -2880,6 +2880,10 @@ const CHECKIN_ATTENTION_STATES: TaskState[] = ["claimed", "working", "blocked"];
 // successors. `claimed -> open` exists for releaseTask-style flows.
 export const ALLOWED_TRANSITIONS: Record<TaskState, readonly TaskState[]> = TASK_TRANSITIONS;
 
+// An approval belongs to the holder who did the work. A new holder needs a new review.
+const REOPEN_REVIEW = `manager_reviewed = CASE WHEN review_state = 'approved' THEN 0 ELSE manager_reviewed END,
+  review_state = CASE WHEN review_state = 'approved' THEN 'pending' ELSE review_state END`;
+
 function toTask(row: TaskRow, lastSeenByAgent?: Map<string, number>): Task {
   const task: Task = {
     id: row.id,
@@ -3359,7 +3363,7 @@ function claimTaskLocked(opts: ClaimTaskOptions): Task & {edit_guard?:TaskEditGu
   const info = db
     .prepare(
       `UPDATE tasks
-         SET state = 'claimed', claimed_by = ?, pending_assignee = NULL, claimed_at = ?, updated_at = ?
+         SET state = 'claimed', claimed_by = ?, pending_assignee = NULL, claimed_at = ?, updated_at = ?, blocked_reason = NULL, ${REOPEN_REVIEW}
        WHERE id = ? AND state = 'open' AND claimed_by IS NULL`,
     )
     .run(opts.agent, ts, ts, opts.task_id);
@@ -3476,6 +3480,9 @@ function updateTaskInternal(opts: UpdateTaskOptions, hook: typeof runLocalHook):
       sets.push("finished_at = ?");
       params.push(ts);
     }
+  }
+  if (opts.blocked_reason === undefined && opts.state !== undefined && opts.state !== "blocked") {
+    sets.push("blocked_reason = NULL"); // Answered blockers must not stay in reports as risks.
   }
   if (opts.blocked_reason !== undefined) {
     sets.push("blocked_reason = ?");
@@ -3642,6 +3649,7 @@ function updateTaskInternal(opts: UpdateTaskOptions, hook: typeof runLocalHook):
     if (unknown.length) throw new BusError("INVALID_INPUT", `done_check item ${unknown.join(", ")} is not in done_when (1-${brief.done_when.length}).`);
     sets.push("brief_state_json = json_set(coalesce(brief_state_json, '{}'), '$.done_check', json(?))");
     params.push(JSON.stringify({ items: checked, by: opts.agent, at: ts, claimed_at: row.claimed_at, brief_version: brief.version }));
+    if (row.review_state === "approved" && !revisedBrief && opts.review_state === undefined && proofChanged(row, checked)) sets.push("review_state = 'pending'", "manager_reviewed = 0");
   }
 
   if (sets.length === 1) {
@@ -3649,6 +3657,16 @@ function updateTaskInternal(opts: UpdateTaskOptions, hook: typeof runLocalHook):
   }
 
   params.push(opts.task_id);
+  const requireReview = () => {
+    if (row.review_state !== "approved" || (opts.review_state !== undefined && opts.review_state !== "approved") || raisesIndependence)
+      throw new BusError("TASK_REVIEW_REQUIRED", "Task requires approved review before completion.");
+    if (independent) {
+      const proof = scopedReviewApproval(row);
+      if (!proof || proof.independent_review !== 1 || proof.reviewer !== row.reviewed_by ||
+          proof.reviewer === row.claimed_by || proof.reviewer === row.pending_assignee)
+        throw new BusError("TASK_REVIEW_REQUIRED", "Task requires a current independent submit_review before completion.");
+    }
+  };
   const write = () => {
     if (opts.state === "completed" || opts.review_state === "approved" || opts.manager_reviewed === true)
       assertApprovedPlanAcceptance(row.id);
@@ -3670,22 +3688,14 @@ function updateTaskInternal(opts: UpdateTaskOptions, hook: typeof runLocalHook):
       if ((opts.reviewed_by != null && opts.reviewed_by !== opts.agent) ||
           (editsVerdict && row.reviewed_by !== null && row.reviewed_by !== opts.agent))
         throw new BusError("TASK_FORBIDDEN", "Generic review edits cannot be attributed to another agent.");
-      if (opts.state === "completed" && reviewRequired) {
-        if (row.review_state !== "approved" || (opts.review_state !== undefined && opts.review_state !== "approved") || raisesIndependence)
-          throw new BusError("TASK_REVIEW_REQUIRED", "Task requires approved review before completion.");
-        if (independent) {
-          const proof = scopedReviewApproval(row);
-          if (!proof || proof.independent_review !== 1 || proof.reviewer !== row.reviewed_by ||
-              proof.reviewer === row.claimed_by || proof.reviewer === row.pending_assignee)
-            throw new BusError("TASK_REVIEW_REQUIRED", "Task requires a current independent submit_review before completion.");
-        }
-      }
+      if (opts.state === "completed" && reviewRequired && !readBrief(row)) requireReview();
     }
     try {
       db.prepare(`UPDATE tasks SET ${sets.join(", ")} WHERE id = ?`).run(...params);
       // Check the row as it will be saved; throwing here rolls the update back.
       if (revisedBrief && row.review_state === "approved") db.prepare("DELETE FROM task_review_approvals WHERE task_id=?").run(row.id);
       if (opts.state === "working" || opts.state === "completed") assertBriefReady(getTaskRow(row.id), opts.state);
+      if (opts.state === "completed" && reviewRequired && readBrief(row)) requireReview(); // After the steps the holder can do alone.
       if (enqueue) enqueueMemoryMilestone(row.id, opts.agent, "completed", ts);
     }
     catch (err) {
@@ -4133,7 +4143,7 @@ function assignTaskInternal(opts: AssignTaskOptions, operatorHook?: typeof runLo
   getDb()
     .prepare(
       `UPDATE tasks
-         SET state = 'claimed', claimed_by = ?, pending_assignee = NULL, claimed_at = ?, updated_at = ?
+         SET state = 'claimed', claimed_by = ?, pending_assignee = NULL, claimed_at = ?, updated_at = ?, blocked_reason = NULL, ${REOPEN_REVIEW}
        WHERE id = ? AND state = 'open' AND claimed_by IS NULL`,
     )
     .run(opts.to_agent, ts, ts, opts.task_id);
@@ -4867,6 +4877,8 @@ export function submitReview(opts: SubmitReviewOptions): Task {
     if (solves !== undefined && !brief) throw new BusError("INVALID_INPUT", "solves_request needs a task brief to compare with.");
     if (brief && opts.approved && solves !== "yes") throw new BusError("TASK_REVIEW_REQUIRED",
       "Compare the result with the brief first. Approve with solves_request yes, or request changes with partly or no.");
+    const early = opts.approved ? approvalBlock(current) : null;
+    if (early) throw new BusError(early.code, early.message);
     if (opts.approved) assertApprovedPlanAcceptance(current.id);
     if (current.independent_review === 1 && (current.claimed_by === opts.reviewer || current.pending_assignee === opts.reviewer))
       throw new BusError("REVIEW_SELF_FORBIDDEN", "Independent review requires a different reviewer.");
@@ -5433,23 +5445,17 @@ export interface WaitForTaskResult extends TaskResult {
 export async function waitForTask(opts: WaitForTaskOptions): Promise<WaitForTaskResult> {
   const waitMs = Math.min(Math.max(opts.wait_s ?? 110, 0), MAX_INBOX_WAIT_S) * 1000;
   const startTask = getTask(opts.task_id);
-  const since = opts.since_updated_at ?? startTask.updated_at;
+  // Without a starting point, wait for something newer than everything already there.
+  const since = opts.since_updated_at ?? newestTaskActivity(startTask);
   const deadline = now() + waitMs;
   let timedOut = false;
 
   while (true) {
     const seen = busVersion();
     const current = getTask(opts.task_id);
-    const result = taskResult(opts.task_id, opts.limit ?? 50);
-    const latestEvent = result.events.at(-1) ?? null;
-    const latestMessage = result.messages.at(-1) ?? null;
-    const latestTestResult = result.test_results.at(-1) ?? null;
-    const hasActivity =
-      current.updated_at > since ||
-      (latestEvent !== null && latestEvent.created_at > since) ||
-      (latestMessage !== null && latestMessage.created_at > since) ||
-      (latestTestResult !== null && latestTestResult.created_at > since) ||
-      TERMINAL_TASK_STATES.includes(current.state);
+    const hasActivity = newestTaskActivity(current) > since || TERMINAL_TASK_STATES.includes(current.state);
+    const result = hasActivity || waitMs === 0 || now() >= deadline ? taskResult(opts.task_id, opts.limit ?? 50) : null;
+    if (!result) { await busChange(seen, deadline); continue; }
     if (hasActivity || waitMs === 0) {
       return decorateWaitForTask(result, timedOut);
     }
@@ -5457,8 +5463,16 @@ export async function waitForTask(opts: WaitForTaskOptions): Promise<WaitForTask
       timedOut = true;
       return decorateWaitForTask(result, timedOut);
     }
-    await busChange(seen, deadline);
   }
+}
+
+/** Newest of the task itself, its events, its test results and its thread. */
+function newestTaskActivity(task: Pick<Task, "id" | "thread_id" | "updated_at">): number {
+  const { newest } = getDb().prepare(`SELECT max(
+    coalesce((SELECT max(created_at) FROM task_events WHERE task_id = @id), 0),
+    coalesce((SELECT max(created_at) FROM test_results WHERE task_id = @id), 0),
+    coalesce((SELECT max(created_at) FROM messages WHERE thread_id = @thread), 0)) AS newest`).get({ id: task.id, thread: task.thread_id }) as { newest: number };
+  return Math.max(task.updated_at, newest);
 }
 
 function decorateWaitForTask(result: TaskResult, timedOut: boolean): WaitForTaskResult {
@@ -5467,7 +5481,7 @@ function decorateWaitForTask(result: TaskResult, timedOut: boolean): WaitForTask
     : null;
   const latestEvent = result.events.at(-1) ?? null;
   const latestMessage = result.messages.at(-1) ?? null;
-  const latestTestResult = result.test_results.at(-1) ?? null;
+  const latestTestResult = result.test_results[0] ?? null; // Newest first.
   const suggested: string[] = [];
   if (timedOut) suggested.push("No task update before timeout; check holder presence or project_board.");
   if (result.task.pending_assignee) suggested.push(`Start/register ${result.task.pending_assignee}; assignment is pending.`);

@@ -57,21 +57,27 @@ try {
   assert.equal(bus.getTask(task.id).brief_state?.needs_understanding, true);
   assert((await bus.inbox({ agent: "dev" })).some((m) => m.content.includes("version 2") && m.content.includes("no Google sign-in")));
   passed(task.id);
-  assert.throws(() => finish(task.id), code("TASK_REVIEW_REQUIRED"));
+  assert.throws(() => finish(task.id), code("TASK_UNDERSTANDING_REQUIRED"));
   bus.acknowledgeTask({ agent: "dev", task_id: task.id, response: "claimed", understanding: "Email only, no Google, login untouched." });
 
   // Review is about the request, not only the code.
   assert.throws(() => bus.submitReview({ reviewer: "reviewer", task_id: task.id, approved: true }), code("TASK_REVIEW_REQUIRED"));
   assert.throws(() => bus.submitReview({ reviewer: "reviewer", task_id: task.id, approved: true, solves_request: "partly" }), code("TASK_REVIEW_REQUIRED"));
   assert.equal(bus.submitReview({ reviewer: "reviewer", task_id: task.id, approved: false, solves_request: "no", notes: "still asks for a phone number" }).review_state, "changes_requested");
+  assert.throws(() => bus.submitReview({ reviewer: "reviewer", task_id: task.id, approved: true, solves_request: "yes" }), code("TASK_PROOF_REQUIRED"));
+  bus.updateTask({ agent: "dev", task_id: task.id, done_check: proof });
   bus.submitReview({ reviewer: "reviewer", task_id: task.id, approved: true, solves_request: "yes" });
   // Changing the brief after approval reopens the review.
   bus.updateTask({ agent: "lead", task_id: task.id, brief: { ...brief, limits: ["Do not edit login.ts", "Keep the newsletter box"] } });
   assert.equal(bus.getTask(task.id).review_state, "pending");
   bus.acknowledgeTask({ agent: "dev", task_id: task.id, response: "claimed", understanding: "Same, and keep the newsletter box." });
+  assert.throws(() => bus.updateTask({ agent: "dev", task_id: task.id, state: "completed" }), code("TASK_PROOF_REQUIRED"));
   assert.throws(() => finish(task.id), code("TASK_REVIEW_REQUIRED"));
+  bus.updateTask({ agent: "dev", task_id: task.id, done_check: proof });
   bus.submitReview({ reviewer: "reviewer", task_id: task.id, approved: true, solves_request: "yes" });
-  assert.equal(finish(task.id).state, "completed");
+  // Different proof after the approval was never reviewed. The same proof is fine.
+  assert.throws(() => finish(task.id, { done_check: [proof[0]!, { ...proof[1]!, proof: "did not look" }] }), code("TASK_REVIEW_REQUIRED"));
+  assert.equal(bus.getTask(task.id).review_state, "approved"); assert.equal(finish(task.id).state, "completed");
   assert.throws(() => bus.updateTask({ agent: "lead", task_id: task.id, brief }), code("TASK_INVALID_TRANSITION"));
 
   // Proof: every item, real checks, no unresolved failure. A refusal saves nothing.
@@ -97,6 +103,21 @@ try {
   await new Promise((done) => setTimeout(done, 5)); // the second claim needs its own timestamp
   bus.handoffTask({ from_agent: "dev2", task_id: moved.id, to_agent: "dev", reason: "back" });
   assert.equal(bus.getTask(moved.id).brief_state?.needs_understanding, true, "an old answer must not revive for the same agent");
+
+  // Approval is for the holder who did the work, and an answered blocker is not a risk.
+  const passedOn = bus.createTask({ ...scope, requested_by: "lead", title: "Passed on", review_required: true, independent_review: true });
+  bus.assignTask({ task_id: passedOn.id, to_agent: "dev" });
+  bus.acknowledgeTask({ agent: "dev", task_id: passedOn.id, response: "blocked", note: "Which footer?" });
+  assert.equal(bus.updateTask({ agent: "dev", task_id: passedOn.id, state: "working" }).blocked_reason, null);
+  bus.submitReview({ reviewer: "reviewer", task_id: passedOn.id, approved: true });
+  assert.equal(bus.handoffTask({ from_agent: "dev", task_id: passedOn.id, to_agent: "dev2", reason: "out of time" }).task.review_state, "pending");
+  assert.throws(() => bus.updateTask({ agent: "dev2", task_id: passedOn.id, state: "completed" }), code("TASK_REVIEW_REQUIRED"));
+
+  // Waiting starts from now, even when older events, messages and results exist.
+  passed(moved.id); bus.recordTaskEvent({ by_agent: "dev", task_id: moved.id, message: "old news" });
+  assert.equal((await bus.waitForTask({ task_id: moved.id, wait_s: 1 })).timed_out, true);
+  const waiting = bus.waitForTask({ task_id: moved.id, wait_s: 10 }); await new Promise((done) => setTimeout(done, 100));
+  const newestResult = passed(moved.id, "failed"); const woke = await waiting; assert.equal(woke.timed_out, false); assert.equal(woke.latest_test_result?.id, newestResult.id);
 
   // Small jobs and own work skip the confirmation, not the proof.
   const small = give({ brief: { goal: "Fix typo", done_when: ["Heading says Welcome"], small: true } });
@@ -135,6 +156,8 @@ try {
   const record = (status: "passed" | "failed") => bus.recordTestResult({ by_agent: "solo", task_id: work.id, command: "npm test", status });
   assert.equal(safe(), false); record("passed"); assert.equal(safe(), true);
   record("failed"); assert.equal(safe(), false); record("passed"); assert.equal(safe(), true);
+  const dropped = bus.createTask({ ...lone, requested_by: "solo", title: "Dropped" });
+  bus.cancelTask({ agent: "solo", task_id: dropped.id }); assert.equal(safe(), true, "a canceled task must not make a scope unsafe forever");
 
   // An older bus gains the columns and keeps its tasks.
   const old = mkdtempSync(join(tmpdir(), "agent-bus-brief-old-"));

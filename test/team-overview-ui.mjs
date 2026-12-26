@@ -98,11 +98,15 @@ try {
   await finished.getByText("Morgan").waitFor();
   assert.match(await finished.innerText(),/Requested by Robin/);
   await page.goto(base+"/#p=studio&v=kanban");
-  await page.getByRole("button",{name:/^Assign .*Robin feature/}).click();
+  // Since 0.51 a task is assigned from its own panel.
+  await page.locator(".tcard").filter({hasText:"Robin feature"}).getByText("Robin feature",{exact:false}).first().click();
+  await page.locator("#drawer").getByRole("button",{name:"Assign task"}).click();
   assert.deepEqual(await page.locator("#edit-owner option").evaluateAll(options=>options.map(o=>o.value).sort()),["","Morgan","Robin"]);
   await page.locator("#edit-owner").selectOption("Morgan");
   await page.locator("#edit-submit").click();
   await page.locator(".tcard").filter({hasText:"Robin feature"}).getByText("Morgan").waitFor();
+  await page.locator("#drawer.open .task-byline").getByText("Morgan").waitFor(); // The panel stays open and shows the new owner.
+  await page.locator("#drawer .dk-close").click();
   assert.equal(await page.locator("#drawer.open").count(),0);
   await page.goto(base+"/#p=*&v=kanban");
   await page.getByRole("button",{name:"New task"}).click();
