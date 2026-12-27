@@ -177,13 +177,16 @@ agent-bus watch --project all    # every project
 agent-bus watch --area all       # all areas in current project
 agent-bus watch --team ui-design # exact team in current project/area
 agent-bus watch --agent reviewer # only messages to or from reviewer
+agent-bus watch --json           # one JSON message object per line
 ```
 
 By default, `watch` is scoped to the current repo-derived project and
 the current configured area, and it hides legacy `{no-project}` traffic
 so demos and project work stay clean. Use `--global` when you
 intentionally want the whole local bus. It prints a scope banner when
-scoped, then tails messages that arrive after it starts. Ctrl+C to exit.
+scoped, then tails messages that arrive after it starts. `--json` writes
+one compact message object per line and prints no banner or header.
+Ctrl+C to exit.
 
 ### `agent-bus log`
 
@@ -196,6 +199,7 @@ agent-bus log --project all    # global
 agent-bus log --area area-a     # specific configured area
 agent-bus log --team ui-design  # exact team
 agent-bus log --agent reviewer  # sender or recipient is reviewer
+agent-bus log --json            # JSON array, oldest first; [] when empty
 ```
 
 ### `agent-bus send`
@@ -1082,6 +1086,14 @@ HH:MM:SS #<id> <from> → <to> <kind><thread chip>
 `kind` is colored: `msg` gray, `ASK` bold yellow, `REPLY` bold green.
 `↪#<n>` appears after the kind for `reply` rows, pointing at the
 original ask.
+
+`--json` skips that text format. `log --json` prints one JSON array of
+full message objects, oldest first, or `[]` when nothing matches.
+`watch --json` prints one compact JSON object per line as messages
+arrive. JSON output includes the stored content in full. Attachment
+objects expose `id`, `name`, `size`, and a cockpit `url` of
+`/api/human/attachments/<id>`. Review JSON before sharing it: message
+bodies can contain secrets.
 
 ### `agent-bus tasks`
 
