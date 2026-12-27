@@ -176,6 +176,7 @@ agent-bus watch --global         # every project and area
 agent-bus watch --project all    # every project
 agent-bus watch --area all       # all areas in current project
 agent-bus watch --team ui-design # exact team in current project/area
+agent-bus watch --agent reviewer # only messages to or from reviewer
 ```
 
 By default, `watch` is scoped to the current repo-derived project and
@@ -194,6 +195,7 @@ agent-bus log -n 200           # last 200
 agent-bus log --project all    # global
 agent-bus log --area area-a     # specific configured area
 agent-bus log --team ui-design  # exact team
+agent-bus log --agent reviewer  # sender or recipient is reviewer
 ```
 
 ### `agent-bus send`

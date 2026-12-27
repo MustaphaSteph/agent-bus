@@ -17,6 +17,7 @@ export interface WatchOptions extends ScopeOptions {
   intervalMs?: number;
   fromId?: number;
   strict?: boolean;
+  agent?: string;
 }
 
 export async function watch(opts: WatchOptions = {}): Promise<never> {
@@ -26,7 +27,7 @@ export async function watch(opts: WatchOptions = {}): Promise<never> {
   printHeader(opts);
 
   for (;;) {
-    const raw = messagesSince(lastId, 200, opts.project, opts.area, opts.team);
+    const raw = messagesSince(lastId, 200, opts.project, opts.area, opts.team, opts.agent);
     for (const m of raw) lastId = m.id;
     const fresh = filterStrict(raw, opts);
     for (const m of fresh) {
@@ -36,13 +37,14 @@ export async function watch(opts: WatchOptions = {}): Promise<never> {
   }
 }
 
-function mostRecentId(scope: ScopeOptions): number {
+function mostRecentId(scope: WatchOptions): number {
   // recentMessages returns the newest match last; messagesSince is exclusive.
   const recent = recentMessages({
     limit: 1,
     project: scope.project,
     area: scope.area,
     team: scope.team,
+    agent: scope.agent,
   }).at(-1);
   return recent ? recent.id : 0;
 }

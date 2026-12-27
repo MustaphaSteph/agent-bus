@@ -2547,6 +2547,7 @@ export interface RecentMessagesOptions {
   since_id?: number;
   until_id?: number;
   since?: number;
+  agent?: string;
 }
 
 export function recentMessages(arg: number | RecentMessagesOptions = 100): Message[] {
@@ -2587,6 +2588,11 @@ export function recentMessages(arg: number | RecentMessagesOptions = 100): Messa
     where.push("thread_id = ?");
     params.push(opts.thread_id);
   }
+  if (opts.agent !== undefined) {
+    validateName(opts.agent);
+    where.push("(from_agent = ? OR to_agent = ?)");
+    params.push(opts.agent, opts.agent);
+  }
   const rows = db
     .prepare(
       `SELECT * FROM messages${where.length ? ` WHERE ${where.join(" AND ")}` : ""}
@@ -2597,7 +2603,7 @@ export function recentMessages(arg: number | RecentMessagesOptions = 100): Messa
   return rows.reverse().map(toMessage);
 }
 
-export function messagesSince(id: number, limit = 100, project?: string, area?: string, team?: string): Message[] {
+export function messagesSince(id: number, limit = 100, project?: string, area?: string, team?: string, agent?: string): Message[] {
   const boundedLimit = Math.min(Math.max(limit, 1), 1000);
   const where: string[] = ["id > ?"];
   const params: unknown[] = [id];
@@ -2615,6 +2621,11 @@ export function messagesSince(id: number, limit = 100, project?: string, area?: 
     validateTeam(team);
     where.push("team = ?");
     params.push(team);
+  }
+  if (agent !== undefined) {
+    validateName(agent);
+    where.push("(from_agent = ? OR to_agent = ?)");
+    params.push(agent, agent);
   }
 
   const rows = getDb()
