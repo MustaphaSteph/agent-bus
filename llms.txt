@@ -1377,6 +1377,10 @@ Use `send_team` for announcements and lightweight discussion. If you
 want each worker's assignment to show on the team board, use
 `delegate_team`; messages alone do not become board tasks.
 
+To export one exact-scope thread as Markdown, use
+`agent-bus thread-export <thread-id> --project <name>`. Review the file
+before sharing it: bodies can contain secrets.
+
 For a human terminal view of recent traffic, use `agent-bus log` or
 `agent-bus watch`. Add `--agent <name>` to keep only messages sent or
 received by that agent. Add `--json` for machine-readable output:

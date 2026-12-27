@@ -1127,6 +1127,28 @@ selected project/area, or concrete names for specific scopes.
 CLI relay/admin commands (`inject`, `register`) default to null/global
 project and area instead of deriving from cwd.
 
+## Thread export
+
+`thread-export` writes one exact-scope thread as Markdown. `--project` is
+required. Omit `--team` or `--area` only to match SQL NULL. There is no
+wildcard or current-directory scope inference.
+
+```sh
+agent-bus thread-export t_review --project atlas --team core --area local
+agent-bus thread-export t_review --project atlas --team core --out thread.md
+agent-bus thread-export t_review --project atlas --team core --out thread.md --force
+```
+
+The file lists the thread id, scope, and message count, then each message
+in id order. Bodies are fenced so headings, HTML, and backticks stay
+literal. Work summaries and attachment names are included; attachment
+contents and filesystem paths are not. The export keeps the newest 1000
+matching rows. If that cap is hit, the file and stderr say older messages
+may be missing.
+
+`--out` refuses to overwrite an existing file unless `--force` is set.
+Review every export before sharing it. Message bodies can contain secrets.
+
 ## Thread digest
 
 `thread-digest` is a read-only, derived view of one exact thread. Supply a
