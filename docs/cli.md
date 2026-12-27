@@ -278,9 +278,10 @@ stream. Use `kanban`, `team-board`, or `done` when they want tracked
 work status. Sending a team chat message is still normal messaging; it
 does not create a task by itself. When `team-chat` sends a message, it
 prints the delivery summary and exits by default; add `--show-log` or
-`--watch` when you also want the conversation history. `--watch` prints
-the snapshot, then tails later messages. `watch` itself does not filter
-by `--thread`.
+`--watch` when you also want the conversation history. `--watch` captures
+the tail cursor first, prints the snapshot up to that cursor, then tails
+later messages. A message that arrives during the snapshot is shown in
+the tail. `watch` itself does not filter by `--thread`.
 
 Use `--thread` when you only want one conversation, `--since-id` when a
 long chat is too noisy, and `--threads` when you need the latest active

@@ -2545,6 +2545,7 @@ export interface RecentMessagesOptions {
   team?: string;
   thread_id?: string;
   since_id?: number;
+  until_id?: number;
   since?: number;
 }
 
@@ -2558,6 +2559,10 @@ export function recentMessages(arg: number | RecentMessagesOptions = 100): Messa
   if (opts.since_id !== undefined) {
     where.push("id > ?");
     params.push(opts.since_id);
+  }
+  if (opts.until_id !== undefined) {
+    where.push("id <= ?");
+    params.push(opts.until_id);
   }
   if (opts.since !== undefined) {
     where.push("created_at >= ?");

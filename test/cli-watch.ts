@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const dir = mkdtempSync(join(tmpdir(), "agent-bus-cli-watch-"));
+process.env.AGENT_BUS_DIR = dir;
 const env = { ...process.env, AGENT_BUS_DIR: dir, HOME: dir, NO_COLOR: "1" };
 const cli = fileURLToPath(new URL("../src/cli/index.ts", import.meta.url));
 const scope = ["--project", "watchfix", "--area", "all", "--team", "all"];
@@ -126,6 +127,29 @@ try {
     assert.equal(countOccurrences(text, "OTHER_PROJECT_GLOBAL"), 1, text);
   });
 
+  const bus = await import("../src/bus.js");
+  bus.register({ name: "dana", project: "watchfix", team: "red", replace: true });
+  bus.register({ name: "erin", project: "watchfix", team: "red", replace: true });
+  const snapshotBase = bus.send({
+    from: "dana", to: "erin", project: "watchfix", team: "red", content: "CURSOR_BASE",
+  });
+  const cursor = bus.recentMessages({
+    limit: 1, project: "watchfix", team: "red",
+  }).at(-1)!.id;
+  assert.equal(cursor, snapshotBase.id);
+  const afterCursor = bus.send({
+    from: "dana", to: "erin", project: "watchfix", team: "red", content: "AFTER_CURSOR",
+  });
+  const capped = bus.recentMessages({
+    limit: 10, project: "watchfix", team: "red", until_id: cursor,
+  });
+  assert.deepEqual(capped.map((message) => message.content), ["CURSOR_BASE"]);
+  assert.equal(capped.some((message) => message.id === afterCursor.id), false);
+  assert.equal(
+    bus.messagesSince(cursor, 10, "watchfix", undefined, "red").some((message) => message.content === "AFTER_CURSOR"),
+    true,
+  );
+
   run("send", "--from", "dana", "--to", "erin", "--project", "watchfix", "--team", "red", "--message", "TEAM_OLD_SNAPSHOT");
   await withWatch(
     ["team-chat", "--team", "red", "--project", "watchfix", "--area", "all", "--watch", "--interval", "50"],
@@ -145,5 +169,7 @@ try {
 
   console.log("PASS watch tails new messages without replaying history");
 } finally {
+  const { closeDb } = await import("../src/db.js");
+  closeDb();
   rmSync(dir, { recursive: true, force: true });
 }
