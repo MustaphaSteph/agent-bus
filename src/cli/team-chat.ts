@@ -62,8 +62,21 @@ export async function teamChat(messageArg: string | undefined, opts: TeamChatOpt
       ...scope,
       intervalMs: Number(opts.interval),
       strict: true,
+      fromId: watchFromId(scope, opts.sinceId ? Number(opts.sinceId) : undefined),
     });
   }
+}
+
+function watchFromId(scope: ScopeOptions & { team: string }, sinceId?: number): number {
+  // watch() polls the team scope and does not filter by thread. Start after the
+  // newest message that poll would see, and honor --since-id when it is higher.
+  const newest = recentMessages({
+    limit: 1,
+    project: scope.project,
+    area: scope.area,
+    team: scope.team,
+  }).at(-1);
+  return Math.max(newest?.id ?? 0, sinceId ?? 0);
 }
 
 function resolveTeamChatScope(project: string | undefined, area: string | undefined, team: string): ScopeOptions & { team: string } {
