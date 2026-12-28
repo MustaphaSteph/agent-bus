@@ -139,9 +139,9 @@ try {
     const { chromium } = await import(process.env.AGENT_BUS_PLAYWRIGHT_PATH || "playwright");
     const instance = await chromium.launch({ headless: true, channel: process.env.AGENT_BUS_BROWSER_CHANNEL }); browser = instance;
     const page = await instance.newPage(); const errors: string[] = []; page.on("pageerror", (error: Error) => errors.push(error.message));
-    await page.goto(origin); await page.locator('[data-view="knowledge"]').click();
-    const form = page.locator("#ctxForm"); await form.getByLabel("Project", { exact: true }).fill("atlas"); await form.getByLabel("Team", { exact: true }).fill("core");
-    await form.getByLabel("View", { exact: true }).selectOption("decisions"); await form.getByLabel("Area", { exact: true }).fill("api"); await form.getByRole("button", { name: "Apply", exact: true }).click();
+    await page.goto(origin + "/#p=atlas&t=core&v=decisions");
+    const form = page.locator("#ctxForm");
+    await form.getByLabel("Area", { exact: true }).fill("api");
     await page.locator(`[data-decision-id="${mcp.id}"]`).click();
     await page.getByRole("button", { name: "Back to results" }).waitFor();
     assert((await page.locator("#ctxResults").textContent()).includes(wording));
@@ -154,7 +154,7 @@ try {
       await page.screenshot({ path: join(screenshots, `decision-${width}.png`) });
     }
     await page.getByRole("button", { name: "Back to results" }).click();
-    await form.getByLabel("Decision status", { exact: true }).selectOption("all"); await form.getByRole("button", { name: "Apply", exact: true }).click();
+    await form.getByLabel("Decision status", { exact: true }).selectOption("all");
     await page.locator(`[data-decision-id="${first.id}"]`).first().click();
     await page.getByRole("button", { name: `Replaced by #${quoted.id}`, exact: true }).click();
     await page.waitForFunction(() => document.querySelector("#ctxResults")?.textContent?.includes("Keep production unchanged."));
@@ -171,12 +171,14 @@ try {
         received(); await held;
         await route.fulfill({ status: failed ? 403 : 200, contentType: "application/json", body: JSON.stringify(failed ? { error: { message: "OLD_SCOPE_ERROR" } } : { html: "OLD_SCOPE_CONTENT" }) });
       }, { times: 1 });
-      await form.getByRole("button", { name: "Apply", exact: true }).click(); await entered;
+      await form.getByLabel("Area", { exact: true }).press("Enter"); await entered;
       await form.getByLabel("Area", { exact: true }).fill(failed ? "api" : "changed");
       const response = page.waitForResponse((r: { url(): string }) => r.url().includes("/api/context/decisions?"));
       release(); await response;
       await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-      assert.equal(await page.locator("#ctxResults").textContent(), "Apply the selected scope.");
+      assert.doesNotMatch(await page.locator("#ctxResults").textContent(), /OLD_SCOPE_/);
+      await page.waitForFunction(()=>document.querySelector("#ctxStamp")?.textContent?.startsWith("Loaded"));
+      assert.doesNotMatch(await page.locator("#ctxResults").textContent(), /OLD_SCOPE_/);
     }
     assert.deepEqual(errors, []); console.log(`PASS decision browser: scoped log, exact source expansion, inert content, supersession navigation, mobile/desktop; screenshots: ${screenshots}`);
   }

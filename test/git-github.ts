@@ -103,14 +103,14 @@ function observe(checks: unknown, reviews: unknown) {
   const paths: string[] = [];
   const result = collectGitHub("fixture/repo", "main", path => {
     paths.push(path);
-    if (paths.length === 1) return branchRef("main", target);
-    if (paths.length === 2) return [open];
+    if (path.includes("/git/ref/")) return branchRef("main", target);
+    if (path.includes("/pulls?")) return [open];
     const data = paths.length === 3 ? checks : reviews;
     if (data instanceof Error) throw data;
     return data;
   });
   assert.deepEqual(paths.slice(2), [`repos/fixture/repo/commits/${sha}/check-runs?filter=latest&per_page=100`,
-    "repos/fixture/repo/pulls/42/reviews?per_page=100"]);
+    "repos/fixture/repo/pulls/42/reviews?per_page=100", paths[1], paths[0]]);
   return result.pull_requests[0]!;
 }
 const observed = observe(runs(run, { ...run, html_url: "https://github.com/other/repo/runs/12" },
@@ -141,7 +141,17 @@ const bounded = collectGitHub("fixture/repo", "main", path => {
     html_url: "https://github.com/fixture/repo/pull/" + (i + 1), head: { sha: i === 99 ? sha : fork } }));
   return [];
 }, sha);
-assert.equal(boundedCalls.length, 9);
+assert.equal(boundedCalls.length, 11);
 assert.equal(bounded.pull_requests.filter(pr => pr.checks).length, 3);
 assert.equal(bounded.pull_requests[99]?.reviews?.state, "none");
 console.log("PASS bounded head check runs, safe failure links, review events and unknown coverage");
+
+for (const latest of [[], [open,open], [pr], [{...open, head:{sha:fork}}], [{...open, base:{ref:"release"}}], [open]]) {
+  let lists = 0;
+  assert.throws(() => collectGitHub("fixture/repo", "main", path => {
+    if (path.includes("/git/ref/")) return branchRef("main", lists && latest.length === 1 && latest[0] === open ? fork : target);
+    if (path.includes("/pulls?")) return ++lists === 1 ? [open] : latest;
+    return path.includes("/reviews") ? [{ ...review, state:"APPROVED" }] : runs({ ...run, conclusion:"success" });
+  }), /changed during collection/);
+}
+console.log("PASS stale PR head, retarget, closure, ambiguous or missing PR and moving target guard");

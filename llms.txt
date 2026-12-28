@@ -73,7 +73,8 @@ The user can preview agent-bus claude-permissions --target plugin --allow listen
 (local/cloud for direct connections), or opt in during setup. Never self-grant
 access. Hosted sessions have separate settings. See docs/setup.md.
 The Local cockpit opens on a project overview. Select the project and team in
-the header. In exact-team views, No team means unteamed records only.
+the header once. Project panels reload automatically when the selection changes.
+In exact-team views, No team means unteamed records only.
 The source cockpit also offers Agents / Check receiving path as a Local operator
 action with explicit consent; it does not impersonate an authenticated human.
 Source-only receiver_check_start/get diagnose that path with explicit model-turn

@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { collectGit, collectGitHistory, assertGitHubRepository, parseStatus, parseWorktrees } from "../src/git/collect.js";
+import { collectGit, collectGitHistory, assertCurrentGitHeads, assertGitHubRepository, parseStatus, parseWorktrees } from "../src/git/collect.js";
 
 const dir = mkdtempSync(join(tmpdir(), "agent-bus-git-"));
 process.env.AGENT_BUS_DIR = join(dir, "bus");
@@ -20,6 +20,7 @@ try {
   assert.throws(() => collectGitHistory(dir, 101));
   const originalIndex = readFileSync(join(dir, ".git", "index"));
   const initial = collectGit(dir, "refs/heads/main")[0]!;
+  assertCurrentGitHeads(dir, [initial]);
   assert.equal(initial.observation.target_ancestor, true);
   assert.equal(initial.observation.ahead, null);
   assert.equal(initial.observation.consistent, true);
@@ -43,6 +44,9 @@ try {
     assert.equal(collected.length, 2);
     assert.equal(new Set(collected.map(item => item.clone_id)).size, 1);
     assert.equal(new Set(collected.map(item => item.worktree_id)).size, 2);
+    assertCurrentGitHeads(dir, collected);
+    assert.throws(() => assertCurrentGitHeads(dir, collected.map((row,i) => i === 0 ? row :
+      {...row, observation:{...row.observation, head:"f".repeat(40)}})), /Worktree HEAD changed/);
     execFileSync("git", ["-C", worktree, "checkout", "--detach"], { stdio: "pipe" });
     assert.equal(collectGit(worktree, "refs/heads/main")[0]!.observation.branch, null);
   } finally { rmSync(worktree, { recursive: true, force: true }); }
@@ -60,6 +64,7 @@ try {
   for (let i = 0; i < 200; i++) writeFileSync(join(dir, `long-${i}-${"x".repeat(190)}.txt`), "fixture");
   git("add", "--all"); git("commit", "-m", "bounded large file list");
   const large = collectGitHistory(dir, 1)[0]!;
+  assert.throws(() => assertCurrentGitHeads(dir, [initial]), /Worktree HEAD changed/);
   assert.equal(large.paths_truncated, true);
   assert(large.paths.length > 0 && large.paths.length < 200);
   assert(JSON.stringify(large.paths).length <= 16000);

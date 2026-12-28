@@ -8,6 +8,7 @@ import { tsImport } from "tsx/esm/api";
 const { chromium } = await import(process.env.AGENT_BUS_PLAYWRIGHT_PATH || "playwright");
 const dir = mkdtempSync(join(tmpdir(), "agent-bus-project-navigation-"));
 process.env.AGENT_BUS_DIR = dir;
+process.env.AGENT_BUS_MEMORY_MAINTENANCE = "1";
 delete process.env.AGENT_BUS_EMBEDDING_CONFIG;
 
 // Shared team, knowledge keys and Git identities make missing scope filters observable.
@@ -108,10 +109,42 @@ try {
   await onlyLocal(plans, second, "Blueberry plan");
   await plans.locator('a[href*="plan_key"]').filter({ hasText: "Blueberry plan" }).click();
   await onlyLocal(plans, second, "Blueberry verification");
+  await sidebar.getByText("More views",{exact:true}).click();
+  await sidebar.locator('[data-view="jobs"]').click();
+  await plans.getByText("No proposals match these filters.").waitFor();
+  const switchedJobs = page.waitForRequest(req=>new URL(req.url()).pathname==="/memory-jobs" && new URL(req.url()).searchParams.get("team")==="ops");
+  await team.selectOption("ops");
+  assert.equal(new URL((await switchedJobs).url()).searchParams.get("project"), second.project);
+  await team.selectOption(second.team);
+  await plans.getByText("No proposals match these filters.").waitFor();
   for (const [view, expected] of [["git", "feature/Blueberry"], ["knowledge", "Blueberry checklist"],
     ["decisions","Blueberry green light"], ["questions","Blueberry ready to release?"]]) {
     await sidebar.locator(`[data-view="${view}"]`).click();
     await onlyLocal(page.locator("#ctxResults"), second, expected);
+    const form=page.locator("#ctxForm");
+    assert.equal(await form.locator('[name=project]:visible,[name=team]:visible,[type=submit]:visible').count(),0);
+    if(view==="git"){
+      await form.getByRole("button",{name:"Filters"}).click();
+      await form.locator("[name=repo_id]").fill("missing");
+      await page.getByText("No Git updates here yet").waitFor();
+      await form.locator("[name=repo_id]").fill("app");
+      await onlyLocal(page.locator("#ctxResults"),second,expected);
+    } else {
+      const search=form.getByRole("searchbox",{name:"Search",exact:true});
+      await search.fill("never-matches");
+      await page.waitForFunction(()=>document.querySelector("#ctxStamp").innerText.startsWith("Loaded"));
+      assert(!(await page.locator("#ctxResults").innerText()).includes(expected));
+      await search.fill("");
+      await onlyLocal(page.locator("#ctxResults"),second,expected);
+      await search.fill("pending-search");
+    }
+    await team.selectOption("ops");
+    await onlyLocal(page.locator("#ctxResults"),scopes[2],expected.replace("Blueberry","Coconut"));
+    await project.selectOption(first.project);
+    await onlyLocal(page.locator("#ctxResults"),first,expected.replace("Blueberry","Apricot"));
+    await project.selectOption(second.project);
+    await team.selectOption(second.team);
+    await onlyLocal(page.locator("#ctxResults"),second,expected);
   }
   for (const view of ["history", "semantic"]) {
     await sidebar.locator(`[data-view="${view}"]`).click();
@@ -167,6 +200,7 @@ try {
   await mobile.keyboard.press("Escape");
   await nav.waitFor({ state: "hidden" });
   await menu.click();
+  await nav.getByText("More views",{exact:true}).click();
   await nav.locator('[data-view="history"]').click();
   await checkSearch(mobile, "history", first);
   await menu.click();

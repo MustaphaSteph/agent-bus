@@ -39,6 +39,10 @@ function owner(task: Task) {
   return task.claimed_by || task.pending_assignee || "";
 }
 
+function priorityLabel(value: number) {
+  return value === 2 ? "Urgent" : value === 1 ? "High" : value === 0 ? "Normal" : "P" + value;
+}
+
 function State({ state }: { state: string }) {
   const Icon = stateIcons.get(state) ?? Circle;
   return (
@@ -56,6 +60,7 @@ function Updated({ value }: { value?: number }) {
 }
 
 export function Worklist({ tasks, onOpen, onAction }: { tasks: Task[]; onAction?: (id: number) => void; onOpen: (id: number) => void }) {
+  const v2 = typeof document !== "undefined" && document.documentElement.dataset.busV2 === "true";
   const [query, setQuery] = React.useState("");
   const [state, setState] = React.useState("");
   const [assignee, setAssignee] = React.useState("");
@@ -82,11 +87,11 @@ export function Worklist({ tasks, onOpen, onAction }: { tasks: Task[]; onAction?
     {
       id: "owner", header: "Owner", accessorFn: owner, filterFn: "equals",
       cell: ({ row: { original: task } }) => onAction && task.can_manage !== false && !owner(task) && (task.ready || task.state === "backlog") ? (
-        <button className="wl-action" type="button" onClick={() => onAction(task.id)}>
+        <button className="wl-action" type="button" data-state={task.state} onClick={() => onAction(task.id)}>
           {task.state === "backlog" ? "Move to Ready" : "Assign"}
         </button>
       ) : (
-        <span className="wl-owner tw:inline-flex tw:items-center tw:gap-1.5">
+        <span className="wl-owner tw:inline-flex tw:items-center tw:gap-1.5" data-owner={task.claimed_by ? "assigned" : task.pending_assignee ? "pending" : "none"}>
           <UserRound size={14} aria-hidden="true" />
           <span>
             {!task.claimed_by && task.pending_assignee && <span className="wl-pending">Pending: </span>}
@@ -106,13 +111,15 @@ export function Worklist({ tasks, onOpen, onAction }: { tasks: Task[]; onAction?
     },
     {
       accessorKey: "priority", header: "Priority", sortingFn: "basic", sortDescFirst: true, sortUndefined: "last",
-      cell: ({ row }) => row.original.priority == null ? <span>&ndash;</span> : "P" + row.original.priority,
+      cell: ({ row }) => row.original.priority == null ? <span>&ndash;</span> : v2
+        ? <span data-wl-priority={row.original.priority}>{priorityLabel(row.original.priority)}</span>
+        : "P" + row.original.priority,
     },
     {
       accessorKey: "updated_at", header: "Updated", sortingFn: "basic", sortDescFirst: true, sortUndefined: "last",
       cell: ({ row }) => <Updated value={row.original.updated_at} />,
     },
-  ], [onOpen, onAction]);
+  ], [onOpen, onAction, v2]);
 
   const columnFilters = React.useMemo(() => [
     ...(state ? [{ id: "state", value: state }] : []),
@@ -126,6 +133,7 @@ export function Worklist({ tasks, onOpen, onAction }: { tasks: Task[]; onAction?
     globalFilterFn: ({ original: task }, _id, term: string) => [
       "#" + task.id, task.title, task.state, stateLabel(task.state), owner(task) || "Unassigned",
       task.milestone, task.priority == null ? "" : "P" + task.priority,
+      v2 && task.priority != null ? priorityLabel(task.priority) : "",
     ].join(" ").toLowerCase().includes(term),
     autoResetPageIndex: false, // This table has no pagination to reset on each keystroke.
     onSortingChange: setSorting, enableMultiSort: false, enableSortingRemoval: false,
@@ -214,8 +222,9 @@ export function Worklist({ tasks, onOpen, onAction }: { tasks: Task[]; onAction?
       </table>
       {!rows.length && (
         <div className="wl-empty tw:flex tw:flex-col tw:items-center tw:gap-2">
-          <ListFilter size={22} aria-hidden="true" />
-          {filtered ? "No matching tasks" : "No tasks yet"}
+          {v2 && !filtered ? <CircleDashed size={22} aria-hidden="true" /> : <ListFilter size={22} aria-hidden="true" />}
+          {filtered ? "No matching tasks" : v2 ? "No tasks in this view" : "No tasks yet"}
+          {v2 && filtered && <button type="button" className="wl-action" onClick={clearFilters}>Show all tasks in this view</button>}
         </div>
       )}
     </section>

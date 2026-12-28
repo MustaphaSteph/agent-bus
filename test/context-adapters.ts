@@ -24,7 +24,12 @@ printf '%s\\n' "$*" >> "$AGENT_BUS_DIR/gh.calls"
 read -r sha < "$AGENT_BUS_DIR/fixture.sha"
 case "$4" in
   repos/fixture/repo/git/ref/heads/main) printf '{"ref":"refs/heads/main","object":{"type":"commit","sha":"%s"}}' "$sha";;
-  repos/fixture/repo/pulls\?*) printf '[]';;
+  repos/fixture/repo/pulls\?*)
+    if [ -f "$AGENT_BUS_DIR/move-to" ]; then
+      read -r next < "$AGENT_BUS_DIR/move-to"
+      git -C "$AGENT_BUS_DIR/repo" switch --quiet --detach "$next"
+    fi
+    printf '[]';;
   "repos/fixture/repo/compare/$sha...$sha") printf '{"status":"identical","base_commit":{"sha":"%s"},"merge_base_commit":{"sha":"%s"},"ahead_by":0,"behind_by":0}' "$sha" "$sha";;
   *) exit 2;;
 esac
@@ -176,6 +181,22 @@ esac
   assert.deepEqual(finish().attempt.git_observation,cited.git_observation);
   assert(!JSON.stringify(cited).includes(started.lease_token));
   console.log("PASS real stdio and CLI: collected Git HEAD pinned at finish, unchanged after a later commit/report and identical replay");
+  const overview = () => call("git_overview", { ...scope, repo_id:collector.repo_id });
+  const lastId = (await overview()).observations[0].id;
+  writeFileSync(join(tmp,"move-to"), sha + "\n");
+  await assert.rejects(call("git_collect", { ...collector, github:"fixture/repo", github_revision:currentSha }),
+    /Worktree HEAD changed/);
+  assert.equal(git("rev-parse","HEAD"), sha);
+  assert.equal((await overview()).observations[0].id, lastId);
+  writeFileSync(join(tmp,"move-to"), currentSha + "\n");
+  const raced = spawnSync(process.execPath, ["--import", "tsx", "src/cli/index.ts", "git-track",
+    "--project", scope.project, "--team", scope.team, "--repo", collector.repo_id, "--by", collector.by_agent,
+    "--cwd", repo, "--github", "fixture/repo"], { env, encoding:"utf8" });
+  assert.equal(raced.status, 1);
+  assert.match(raced.stderr, /Worktree HEAD changed/);
+  assert.equal(git("rev-parse","HEAD"), currentSha);
+  assert.equal((await overview()).observations[0].id, lastId);
+  console.log("PASS MCP and CLI: HEAD moved during mocked provider reads; neither wrote a stale observation");
   console.log("Context adapters passed: real stdio MCP discovery/calls, CLI interop, CAS errors, scope and bounded briefs/deltas.");
 } finally {
   await client.close();

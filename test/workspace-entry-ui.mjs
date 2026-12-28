@@ -34,7 +34,7 @@ try {
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
   await page.goto(base + "/");
-  await page.locator(".overview").waitFor();
+  await page.locator(".v2-dashboard").waitFor();
   assert.equal(await page.locator("#project-picker").inputValue(), "archive");
   assert.equal(await page.locator("#team-picker").inputValue(), "ops");
   await page.goto(base + "/index.html#p=studio&t=core&v=chat");
@@ -64,9 +64,10 @@ try {
   assert(await menu.evaluate(el => el === document.activeElement));
   await menu.click();
   await page.locator('.viewitem[data-view="overview"]').click();
-  await page.locator(".overview").waitFor();
+  await page.locator(".v2-dashboard").waitFor();
   assert.equal(await menu.getAttribute("aria-expanded"), "false");
-  const recent = (await page.locator(".overview .recent").allTextContents()).join(" ");
+  await page.locator(".v2-filters").getByText("Chat",{exact:true}).click();
+  const recent = (await page.locator('.v2-line[data-kind="chat"]').allTextContents()).join(" ");
   assert(!recent.includes(notice));
   assert(recent.includes(typed));
   assert.equal(await page.locator("#project-picker").inputValue(), scope.project);

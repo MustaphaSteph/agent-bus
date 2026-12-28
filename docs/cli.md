@@ -304,6 +304,8 @@ threads instead of every message.
 Open the local Agent Bus cockpit. Choose a project and team in the header.
 The overview shows who needs help, current tasks and recent conversations.
 Switch projects without restarting the server or leaving the current view.
+Project memory and Git tracking follow the header selection automatically.
+Use **Profile & theme** to change appearance and agent mascots in this browser.
 
 - **Conversations** lets you post as the local operator to a specific team,
   address peers with @mentions, reply and attach up to four files (5 MiB

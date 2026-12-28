@@ -176,9 +176,8 @@ try {
     const { chromium } = await import(process.env.AGENT_BUS_PLAYWRIGHT_PATH || "playwright");
     const instance = await chromium.launch({ headless: true, channel: process.env.AGENT_BUS_BROWSER_CHANNEL }); browser = instance;
     const page = await instance.newPage(); const errors: string[] = []; page.on("pageerror", (err: Error) => errors.push(err.message));
-    await page.goto(origin); await page.locator('[data-view="knowledge"]').click();
+    await page.goto(origin + `/#p=${scope.project}&t=${scope.team}&v=knowledge`);
     const form = page.locator("#ctxForm");
-    await form.getByLabel("Project", { exact: true }).fill(scope.project); await form.getByLabel("Team", { exact: true }).fill(scope.team);
     await form.getByLabel("View", { exact: true }).selectOption("brief");
     await page.locator(`[data-brief-question="${uiQuestion.id}"]`).click();
     await page.getByRole("button", { name: "Back to results", exact: true }).waitFor();
@@ -192,7 +191,7 @@ try {
     }
     await page.getByRole("button", { name: "Back to results", exact: true }).click();
     assert.equal(await form.getByLabel("Area", { exact: true }).inputValue(), scope.area);
-    await form.getByLabel("Question state", { exact: true }).selectOption("answered"); await form.getByRole("button", { name: "Apply", exact: true }).click();
+    await form.getByLabel("Question state", { exact: true }).selectOption("answered");
     await page.locator(`[data-question-id="${id}"]`).click();
     await page.getByText("Recorded answer", { exact: true }).waitFor();
     assert((await page.locator("#ctxResults").textContent()).includes("External quote (unverified)"));
@@ -204,8 +203,8 @@ try {
         fail = () => route.fulfill({ status: 403, contentType: "application/json", body: JSON.stringify({ error: { message: "Old scope denied" } }) }); seen();
       } else await route.continue();
     });
-    await form.getByRole("button", { name: "Apply", exact: true }).click(); await delayed;
-    await form.getByLabel("Project", { exact: true }).fill("other"); await form.getByRole("button", { name: "Apply", exact: true }).click();
+    await form.getByLabel("Area", { exact: true }).press("Enter"); await delayed;
+    await page.goto(origin + "/#p=other&t=core&v=questions");
     await page.getByText("No owner questions match this scope and search.", { exact: true }).waitFor();
     await fail(); await page.waitForTimeout(100);
     assert(!(await page.locator("#ctxResults").textContent()).includes("Old scope denied"));

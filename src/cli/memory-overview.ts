@@ -1,4 +1,4 @@
-import { listDecisions, listQuestions, messagePage, searchKnowledge } from "../bus.js";
+import { listDecisions, listMemories, listQuestions, messagePage, searchKnowledge } from "../bus.js";
 import type { ScopeOptions } from "./project-scope.js";
 
 export function memoryOverview({ project, team }: ScopeOptions) {
@@ -10,7 +10,14 @@ export function memoryOverview({ project, team }: ScopeOptions) {
   const questions = listQuestions({ ...scope, state:"open", limit });
   const decisions = listDecisions({ ...scope, exact_scope:true, status:"active", limit:limit+1, source_preview_chars:0 }).reverse();
   const page = messagePage({ ...scope, unteamed:!team, exact_project:true, limit:50, preview_chars:160 });
+  // listMemories also returns project-global records and, without a team, all teams.
+  const memories = listMemories({ ...scope, limit:100 });
   return {
+    scope,
+    contributions:{
+      items:memories.filter(m => m.project === project && m.team === (team ?? null) && m.area === null),
+      more:memories.length === 100,
+    },
     knowledge:{items:notes.items, more:notes.has_more},
     pins:{items:pins.items},
     questions:{items:questions.items, more:questions.has_more},
@@ -91,12 +98,27 @@ function renderMemoryOverview(data) {
     body.scrollTop = 0;
   }
   BusUI.memory(byId('memory-content'),{data:{...data,digest:memoryThreads(data.messages)},heading:'h2',navigate:(view,item)=>{
+    if (view==='brief') {
+      setView('knowledge');
+      ui.memoryTarget={brief:true};
+      return;
+    }
     if (view==='digest' && item) return setView('digest',item);
     setView(view==='recall'?'semantic':view);
     if(item) ui.memoryTarget=item;
+  },openTask:id=>{openTask(id);},start:{
+    questions:()=>{
+      setView('questions');
+      ui.memoryTarget={newQuestion:true};
+    }
   }});
 }
 function openMemoryTarget(view,item) {
+  if(view==='questions' && item.newQuestion) return contextQuestionOpen('open');
+  if(view==='knowledge' && item.brief) {
+    byId('ctxForm').querySelector('[data-browse="brief"]').click();
+    return;
+  }
   const params = contextParams();
   contextUi.resultScope=params.toString();
   if(view==='questions') contextQuestionDetail(item.id,null,params);

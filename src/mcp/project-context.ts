@@ -4,7 +4,7 @@ import { autonomyTool } from "../core/autonomy-input.js";
 import { writeKnowledge, searchKnowledge, getKnowledge, knowledgeChanges, projectContext, focusedProjectBrief, recordGitObservation, gitOverview, writeGoalStatus, getGoalStatus, getApprovedPlan } from "../bus.js";
 import { goalStatusTools, writeGoalStatusSchema, getGoalStatusSchema } from "../core/goal-status.js";
 import { writeKnowledgeSchema, searchKnowledgeSchema, getKnowledgeSchema, knowledgeChangesSchema, projectContextSchema, recordGitObservationSchema, gitOverviewSchema, parseProjectInput } from "../core/project-context.js";
-import { collectGit, collectGitHistory, assertGitHubRepository } from "../git/collect.js";
+import { collectGit, collectGitHistory, assertGitHubRepository, assertCurrentGitHeads } from "../git/collect.js";
 import { collectGitHub } from "../git/github.js";
 import { checkRunUrl, checkStates, submittedReviewStates } from "../core/project-context.js";
 import { z } from "zod";
@@ -207,6 +207,7 @@ export function dispatchProjectContext(name: string, raw: unknown): unknown {
       if (github_revision && collected.some(row=>row.observation.head!==github_revision))
         throw new Error("Every selected worktree HEAD must match github_revision; select one worktree.");
       const provider = github ? collectGitHub(github, github_target,undefined,github_revision) : undefined;
+      if (provider) assertCurrentGitHeads(cwd, collected);
       return { observations: collected.map(row => recordGitObservation({ ...input, ...row, observation: { ...row.observation, ...(provider ? { provider } : {}) } })) };
     }
     case "git_history_import": {

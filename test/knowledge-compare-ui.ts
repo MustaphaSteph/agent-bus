@@ -15,6 +15,7 @@ const oldContent="Before\n<img src=x onerror=alert(1)>", newContent="After\n"+"u
 const oldRef="https://example.invalid/ref?x=<before>", newRef="https://example.invalid/ref?x=<after>";
 try {
   bus.register({name:"writer",project:scope.project,team:scope.team});
+  bus.register({name:"peer",project:scope.project,team:"other-team"});
   const initial={...scope,key,by_agent:"writer",kind:"lesson" as const,status:"proposed" as const,
     title:"Original",summary:"Same summary",content:oldContent,paths:["old/file.ts"],evidence:[{source:"url" as const,ref:oldRef}]};
   const second={...initial,status:"active" as const,title:"Edited",content:newContent,paths:["new/file.ts"],evidence:[{source:"url" as const,ref:newRef}]};
@@ -101,8 +102,8 @@ try {
           try{
             await Promise.all([page.waitForRequest(r=>new URL(r.url()).pathname===path),compare.click()]);
             await box.getByRole("button",{name:"Back to results"}).click();
-            const form=page.locator("#ctxForm");await form.getByLabel("Team",{exact:true}).fill("other-team");
-            await form.getByRole("button",{name:"Apply"}).click();await box.getByRole("button",{name:"Decoy",exact:true}).click();
+            await page.locator("#team-picker").selectOption("other-team");
+            await box.getByRole("button",{name:"Decoy",exact:true}).click();
             await box.getByRole("heading",{name:"Decoy",exact:true}).waitFor();
           } finally {release();}
           await page.waitForLoadState("networkidle");

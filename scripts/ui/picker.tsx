@@ -121,6 +121,8 @@ function open(field: Field, typed = '', filtering = false) {
     matches = Array.from(source!.querySelectorAll('option')).filter(o =>
       !o.hidden && !o.closest('optgroup[hidden]') && (!editable(field) || !!o.value) &&
       (o.label+' '+o.value).toLowerCase().includes(query));
+    // A free-text field accepts new values; don't cover the next control with an empty menu.
+    if(editable(field)&&filter&&!matches.length)return close();
     let selected = -1;
     const rows = matches.map((o,i) => {
       const row = document.createElement('div');
@@ -166,6 +168,7 @@ function open(field: Field, typed = '', filtering = false) {
   }
   current = {field,panel,close,filter:()=>render(true)};
   render(filtering);
+  if(closed)return;
   observer.observe(source,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['disabled','hidden','label','value','selected']});
   panel.addEventListener('mousedown',e=>{if(e.target!==search)e.preventDefault()},options);
   search.addEventListener('input',()=>render(true),options);

@@ -1,0 +1,61 @@
+html[data-bus-v2=true] #ctxForm.git-summary {
+  grid-template-columns:minmax(0,240px) auto;
+  justify-content:start;
+  align-items:center;
+  padding-block:14px;
+}
+html[data-bus-v2=true] #ctxForm.git-summary label:has([name=mode]) {
+  display:flex;
+  align-items:center;
+  white-space:nowrap;
+  gap:10px;
+}
+html[data-bus-v2=true] #ctxForm button[aria-expanded=true] {
+  background:var(--v2-tint);
+  color:var(--v2-green);
+  border-color:var(--v2-green);
+}
+html[data-bus-v2="true"] :is(.ctx-git, .ctx-recovery-item, .ctx-delivery-stage) {
+  font-family: Manrope, system-ui, sans-serif;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+  padding-block: 16px;
+}
+html[data-bus-v2="true"] .ctx-git .ctx-status {
+  font-weight: 700;
+  color: var(--accent);
+}
+html[data-bus-v2="true"] .ctx-git .ctx-status.ctx-warning {
+  color: var(--amber);
+}
+html[data-bus-v2="true"] :is(.ctx-git, .ctx-recovery-item) summary {
+  padding-block: 8px;
+  color: var(--text);
+  font-weight: 650;
+}
+html[data-bus-v2="true"] .ctx-git .ctx-check-run {
+  color: var(--red);
+  text-decoration: underline;
+}
+html[data-bus-v2="true"] .ctx-recovery-item .git-report-strip[hidden] {
+  display: flex !important;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 14px;
+  margin-block: 10px;
+  padding: 10px 12px;
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+  border-inline-start: 3px solid var(--accent);
+  color: var(--text);
+  font-size: 13px;
+}
+html[data-bus-v2="true"] .git-report-strip span {
+  color: var(--amber);
+  font-weight: 700;
+}
+html[data-bus-v2="true"] .git-report-strip small {
+  flex-basis: 100%;
+  color: var(--muted);
+  font-size: 12px;
+}

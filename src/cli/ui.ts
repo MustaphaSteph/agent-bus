@@ -42,7 +42,7 @@ import { isWorkEvidenceUrl, type MessageWork } from "../core/message-work.js";
 import { workRows, withWorkPreview } from "./message-work.js";
 import { historyPage } from "./history-ui.js";
 import { handleSemanticUi } from "./semantic-ui.js";
-import { memoryJobsPage, memoryReviewConflictPage, parseMemoryPublishRequest, parseMemoryReviewRequest } from "../ui/memory-jobs.js";
+import { memoryJobsClient, memoryJobsPage, memoryReviewConflictPage, parseMemoryPublishRequest, parseMemoryReviewRequest } from "../ui/memory-jobs.js";
 import { threadDigestPage } from "./thread-digest-ui.js";
 import { attemptDrawerScript, taskAttemptPage } from "./work-attempts-ui.js";
 import { assessmentFormPage } from "./knowledge-assessment-ui.js";
@@ -901,7 +901,7 @@ export function classifyTaskMessage(content: string): { isTask: boolean; taskId:
 }
 
 function js(): string {
-  return liveScript + "\n" + CLIENT_JS;
+  return liveScript + "\n" + memoryJobsClient + "\n" + CLIENT_JS;
 }
 
 // Client script served at /app.js. Plain ES5-ish JS using string concatenation
@@ -965,7 +965,8 @@ const CLIENT_JS = [
   document.addEventListener("keydown",e=>{if(e.key==="Escape")planNav(false)});
   document.addEventListener("click",e=>{if(e.target!==planMenu&&!e.target.closest("#cockpit-sidebar,#plan-menu"))planNav(false)});
   function syncPlan(){
-    const active=ui.sel.view==="plans";
+    const jobs=ui.sel.view==="jobs";
+    const active=ui.sel.view==="plans"||jobs;
     const key=active?location.hash:null;
     if(planKey===key)return active;
     planKey=key;
@@ -973,7 +974,12 @@ const CLIENT_JS = [
     if(closePlan)closePlan();
     closePlan=null;
     planPanel.hidden=!active;
+    planPanel.setAttribute("aria-label",jobs?"Memory proposals":"Live plans");
     document.body.classList.toggle("plan-mode",active);
+    if(jobs){
+      closePlan=mountMemoryJobs(planPanel,{params:qScope(),endpoint:"/memory-jobs"});
+      return true;
+    }
     if(active){
       const params=qScope(),hash=new URLSearchParams(location.hash.slice(1));
       if(params.get("project")==="*")params.delete("project");
@@ -1007,9 +1013,17 @@ const CLIENT_JS = [
   "  var taskByThread={};(ui.state&&ui.state.tasks||[]).forEach(function(t){if(t.thread_id)taskByThread[t.thread_id]=t.id;});",
   "  var shown=msgs.filter(visibleConversation);var hiddenCount=msgs.length-shown.length;",
   "  var toggle='<button class=\"chip-toggle '+(ui.hideTaskMsgs?'on':'')+'\" aria-pressed=\"'+ui.hideTaskMsgs+'\" aria-label=\"Hide task updates\" onclick=\"toggleTaskMsgs()\">'+(ui.hideTaskMsgs?'Task updates hidden ('+hiddenCount+')':'Hide task updates')+'</button>';",
-  `  HEAD.innerHTML='<div class="ttl">Conversations</div><div class="meta">'+toggle+'</div>';`,
+  `  if(localComposer.v2()){
+       shown=shown.filter(localComposer.matches);
+       const bar=localComposer.conversationBar(toggle);
+       if(HEAD.dataset.chatBar!==bar||!HEAD.querySelector('.v2c-bar')){
+         const focused=HEAD.contains(document.activeElement);
+         HEAD.innerHTML=bar;HEAD.dataset.chatBar=bar;
+         if(focused)HEAD.querySelector('.chip-toggle').focus();
+       }
+     }else HEAD.innerHTML='<div class="ttl">Conversations</div><div class="meta">'+toggle+'</div>';`,
   "  var html='';if(ui.chat.hasMore)html+='<div class=\"loadmore\"><button onclick=\"loadEarlier()\">↑ Load earlier</button></div>';",
-  "  if(!shown.length)html+='<div class=\"empty\">'+(hiddenCount?'Only task notifications here ('+hiddenCount+' hidden).':'No messages in this scope yet.')+'</div>';",
+  "  if(!shown.length)html+='<div class=\"empty\">'+(localComposer.direct()?'No direct messages with @'+esc(localComposer.direct())+' in the loaded history.':hiddenCount?'Only task notifications here ('+hiddenCount+' hidden).':'No messages in this scope yet.')+'</div>';",
   `  var lastDay=null;
     shown.forEach(function(m){
       const q=m.reply_to!=null?byId[m.reply_to]:null;
@@ -1019,12 +1033,13 @@ const CLIENT_JS = [
   `,
   "    var tcontent=(m.content_preview||'');var tidm=/task #(\\d+)/i.exec(tcontent);var tnotify=TASK_VERB_RE.test(tcontent)||TASK_STATE_RE.test(tcontent);var isTask=!m.work_preview&&(m.kind!=='ask'&&m.kind!=='reply')&&tnotify&&(tidm!=null||taskByThread[m.thread_id]!=null);var taskId=tidm?Number(tidm[1]):taskByThread[m.thread_id];var kc=m.kind==='ask'?'ask':m.kind==='reply'?'reply':(isTask?'task':'msg');html+='<div class=\"bub '+kc+'\">';",
   "    if(q)html+='<div class=\"quote\">↩ replying to <b>'+esc(q.from_agent==='human:local-ui'?'You':q.from_agent)+'</b>: '+esc(q.content_preview.slice(0,64))+'…</div>';",
-  "    var expanded=ui.chat.expanded[m.id];html+='<div class=\"bub-text\">'+md(expanded&&ui.chat.full[m.id]!=null?ui.chat.full[m.id]:m.content_preview)+'</div>';",
+  "    var expanded=ui.chat.expanded[m.id];html+='<div class=\"bub-text\">'+localComposer.format(expanded&&ui.chat.full[m.id]!=null?ui.chat.full[m.id]:m.content_preview)+'</div>';",
   `    html+=workPreviewHtml(m);
       if(m.truncated&&!m.work_preview)html+='<button class="collapsed" onclick="expandMsg('+m.id+')">'+(expanded?'Show less':'Show full message')+'</button>';
       if(m.kind==='ask')html+='<span class="kpill '+(answered[m.id]?'done':'await')+'">'+(answered[m.id]?'Answered':'Awaiting reply')+'</span>';
       if(isTask)html+='<button class="task-chip" onclick="openTask('+taskId+')">Task #'+taskId+'</button>';
       if(m.has_replies)html+='<button class="replies-link" onclick="openThread('+m.id+')">'+m.replies_count+' '+(m.replies_count===1?'reply':'replies')+' · View thread</button>';
+      else if(localComposer.v2()&&Number.isSafeInteger(m.reply_to))html+='<button class="replies-link" onclick="openThread('+m.reply_to+')">View parent thread</button>';
       html+='</div>'+chatExtras(m)+'</div></div>';
     });`,
   "  BODY.innerHTML=html;if(mode==='earlier'){BODY.scrollTop=BODY.scrollHeight-prevH+prevTop;}else if(mode==='reset'||ui.chat.atBottom!==false){BODY.scrollTop=BODY.scrollHeight;ui.chat.atBottom=true;}else{BODY.scrollTop=prevTop;}",
@@ -1131,15 +1146,122 @@ const CLIENT_JS = [
         '<div class="tts"><time datetime="'+date.toISOString()+'">'+date.toLocaleDateString()+' · '+fmtTime(it.at)+'</time>'+
         (scope.length?' · '+esc(scope.join(' / ')):'')+'</div></div></li>';
     }).join('')+'</ol>':'<p class="empty">No activity yet.</p>';
+    window.BusUI?.timeline(body.querySelector('.activity-feed'),chatKey(),items.map(it=>{
+      const row=it.event||it.test_result||it.message||it.decision||it.memory;
+      const entry={type:it.source,at:it.at,author:row?.by_agent||row?.from_agent};
+      if(row?.task_id)return {...entry,link:'Task #'+row.task_id,open:()=>openTask(row.task_id)};
+      if(it.message)return {...entry,link:'Conversation',open:()=>openThread(it.message.id)};
+      if(it.decision||it.memory)return {...entry,link:'Project memory',open:()=>overviewTarget('memory',row)};
+      return entry;
+    }));
     byId('mainFoot').innerHTML='<span class="count">'+items.length+(items.length===1?' event':' events')+'</span><span class="readonly">Read-only</span>';
     if(event)byId(event.id)?.querySelector(active.localName)?.focus({preventScroll:true});
   }`,
   // people
   "var PORDER=['Blocked','Waiting review','Working','Idle','Stale / away','Sleeping'];",
   "function pbucket(a){if(a.presence==='paused')return 'Sleeping';if(a.presence==='stale')return a.status==='sleeping'?'Sleeping':'Stale / away';if(a.status==='blocked')return 'Blocked';if(a.status==='waiting_review')return 'Waiting review';if(a.status==='sleeping')return 'Sleeping';if(a.status==='working')return 'Working';return 'Idle';}",
-  `function renderPeople(){
+  `const inspectorEnabled=()=>document.documentElement.dataset.busV2==='true';
+  function agentLabel(value){
+    return ({waiting_review:'Awaiting review',stale:'Away',claimed:'Assigned'})[value]||
+      value.replaceAll('_',' ').replace(/^./,letter=>letter.toUpperCase());
+  }
+  function directoryFilters(body,agents){
+    const bar=document.createElement('div');
+    bar.className='agent-filters';
+    bar.innerHTML='<input type="search" placeholder="Search by name, team or role" aria-label="Find an agent">'+
+      '<select aria-label="Filter agents"><option value="">All agents</option><option value="online">Online</option>'+
+      '<option value="listening">Listening</option><option value="working">Working</option><option value="blocked">Blocked</option>'+
+      '<option value="paused">Paused</option><option value="stale">Away</option></select><output></output>';
+    const search=bar.querySelector('input'),state=bar.querySelector('select');
+    bar.oninput=()=>{
+      const query=search.value.trim().toLowerCase();
+      const visible=new Set(agents.filter(a=>
+        (!state.value||(state.value==='listening'?a.listening:[a.presence,a.status].includes(state.value)))&&
+        [a.name,a.team,a.project,a.area,a.role].some(s=>s?.toLowerCase().includes(query))).map(a=>a.name));
+      body.querySelectorAll('.person').forEach(row=>row.hidden=!visible.has(row.dataset.agent));
+      body.querySelectorAll('.pgroup').forEach(group=>{
+        const count=group.querySelectorAll('.person:not([hidden])').length;
+        group.hidden=!count;group.querySelector('h3 span').textContent=count;
+      });
+      if(byId('local-inspector')&&!visible.has(byId('local-inspector').agentName))closeAgentInspector(false);
+      bar.querySelector('output').textContent=visible.size?visible.size+' of '+agents.length:'No matches';
+    };
+    return bar;
+  }
+  function inspectorButton(name){
+    return [...byId('mainBody').querySelectorAll('.person[data-agent]')].find(row=>row.dataset.agent===name)?.querySelector('button.pn');
+  }
+  function closeAgentInspector(focus){
+    const panel=byId('local-inspector');
+    if(!panel)return;
+    const button=inspectorButton(panel.agentName);
+    panel.remove();
+    button?.setAttribute('aria-expanded','false');
+    button?.removeAttribute('aria-controls');
+    if(focus)button?.focus();
+  }
+  function inspectAgent(a,focus){
+    const button=inspectorButton(a.name);
+    if(!button)return;
+    const sameScope=r=>['project','team','area'].every(k=>r[k]===a[k]);
+    const tasks=ui.state.tasks.filter(t=>t.claimed_by===a.name&&sameScope(t));
+    const notes=ui.state.memories.filter(m=>m.pinned&&sameScope(m)&&(m.agent===null||m.agent===a.name));
+    const stamp=value=>Number.isSafeInteger(value)&&value>0?new Date(value).toLocaleString():'Not recorded';
+    const sent=ui.state.messages.filter(m=>m.from_agent===a.name&&sameScope(m));
+    const receiving=a.paused?'Paused':a.listening&&a.listening_until>Date.now()?'Listening':'Not listening';
+    const facts=[['Work',agentLabel(a.status)],['Activity',agentLabel(a.presence)],['Receiving',receiving],
+      ['Last check-in',stamp(a.last_seen)],['Last message shown',stamp(Math.max(0,...sent.map(m=>m.created_at)))],
+      ['Listener expiry',stamp(a.listening_until)],['Connection','Local bus'],['Runtime location','Unknown'],
+      ['Skills',a.capabilities.join(', ')||'Not reported'],['Agent Bus version',a.bus_version||'Unknown']];
+    const rows=items=>'<dl>'+items.map(([key,value])=>'<div><dt>'+key+'</dt><dd>'+esc(value)+'</dd></div>').join('')+'</dl>';
+    const saved=a.project&&receiverVisible(a)?receiverSaved(receiverScope(a)):null;
+    facts.push(['Last test in this tab',saved?.check_id?'Check #'+saved.check_id+' (historical)':'No recorded test']);
+    const panel=document.createElement('section');
+    panel.id='local-inspector';panel.agentName=a.name;panel.identity=receiverIdentity(a);
+    panel.setAttribute('aria-labelledby','inspector-name');
+    panel.innerHTML='<header><div><small>'+esc([a.project||'No project',a.team||'No team',a.area||'No area'].join(' / '))+
+      '</small><h3 id="inspector-name" tabindex="-1">'+esc(a.name)+'</h3></div><button type="button" aria-label="Close agent details" title="Close agent details">'+glyph.x+'</button></header>'+
+      rows(facts.slice(0,4))+'<details><summary>Connection and skills</summary>'+rows(facts.slice(4))+'</details>'+
+      '<h4>Assigned work</h4>'+(tasks.map(t=>'<button type="button" class="inspector-task" data-task-id="'+esc(t.id)+'"><span>#'+esc(t.id)+' '+esc(t.title)+
+      '</span><small>'+esc(agentLabel(t.state))+'</small>'+glyph['chevron-right']+'</button>').join('')||'<p>No recent assignments.</p>')+
+      '<h4>Pinned notes</h4>'+(notes.map(m=>'<p><small>'+esc(m.kind)+' / '+esc(m.agent||'Shared')+' / '+stamp(m.updated_at)+'</small>'+esc(m.content)+'</p>').join('')||
+      '<p>No pinned notes to show.</p>');
+    if(focus)panel.classList.add('agent-opening');
+    panel.querySelector('header button').onclick=()=>closeAgentInspector(true);
+    panel.querySelectorAll('[data-task-id]').forEach(link=>link.onclick=()=>openTask(Number(link.dataset.taskId)));
+    panel.onkeydown=e=>{if(e.key==='Escape'){e.stopPropagation();closeAgentInspector(true)}};
+    closeAgentInspector(false);
+    button.closest('.person').after(panel);
+    button.setAttribute('aria-expanded','true');button.setAttribute('aria-controls',panel.id);
+    if(focus)panel.querySelector('h3').focus();
+  }
+  window.openAgentInspector=name=>{
+    if(!inspectorEnabled()||typeof name!=='string'||!name)return false;
+    if(ui.sel.view!=='people')setView('people');
+    if(!ui.state){
+      // The loading node is discarded on navigation, including a change of team.
+      const loading=byId('mainBody').querySelector(':scope > [role=status]');
+      if(!loading)return false;
+      loading.inspectName=name;
+      return true;
+    }
+    const a=ui.state.agents.find(item=>item.name===name);
+    if(!a)return false;
+    if(inspectorButton(name)?.closest('.person').hidden){
+      const bar=byId('mainBody').querySelector('.agent-filters');
+      bar.querySelector('input').value=bar.querySelector('select').value='';bar.oninput();
+    }
+    inspectAgent(a,true);
+    return true;
+  };
+  new MutationObserver(()=>{
+    if(ui.sel.view==='people'&&ui.state){renderPeople();mountPeerControls();receiverCheckSync()}
+  }).observe(document.documentElement,{attributes:true,attributeFilter:['data-bus-v2']});
+  function renderPeople(){
     const head=byId('mainHead'),body=byId('mainBody'),agents=ui.state.agents||[];
     const active=document.activeElement;
+    const v2=inspectorEnabled(),previous=byId('local-inspector'),requested=body.firstElementChild?.inspectName;
+    const oldBar=body.querySelector('.agent-filters');
     // Mention, team and receiver controls are appended synchronously after this render.
     if(active.matches('.roster-actions button,.people .pacts button')){
       const name=active.closest('.person')?.dataset.agent;
@@ -1158,23 +1280,60 @@ const CLIENT_JS = [
     const groups=Map.groupBy(agents,pbucket);
     body.innerHTML=agents.length?'<div class="people">'+PORDER.filter(g=>groups.has(g)).map(g=>{
       const members=groups.get(g);
-      return '<section class="pgroup"><h3>'+g+' <span>'+members.length+'</span></h3>'+members.map(a=>{
+      const heading=v2?({'Waiting review':'Awaiting review','Stale / away':'Away',Sleeping:'Paused or sleeping'}[g]||g):g;
+      return '<section class="pgroup"><h3>'+heading+' <span>'+members.length+'</span></h3>'+members.map(a=>{
         const stale=a.presence==='stale'||a.presence==='paused';
         const seen=a.age_s<60?a.age_s+'s':a.age_s<3600?Math.round(a.age_s/60)+'m':Math.round(a.age_s/3600)+'h';
-        const meta=[project==='*'&&(a.project||'Unscoped'),a.team?'#'+a.team:'No team',a.role,capGroups(a.capabilities||[]),
+        const meta=v2?[project==='*'&&a.project,a.team&&'#'+a.team,a.area,a.role,'Seen '+seen+' ago'].filter(Boolean):
+          [project==='*'&&(a.project||'Unscoped'),a.team?'#'+a.team:'No team',a.role,capGroups(a.capabilities||[]),
           a.bus_version&&'Bus '+a.bus_version,'Seen '+seen+' ago',a.active_task_id&&'Task #'+a.active_task_id].filter(Boolean);
         const version=a.bus_version&&ui.state.version&&a.bus_version!==ui.state.version?
           ' · <span class="vwarn">Version differs from dashboard ('+esc(ui.state.version)+')</span>':'';
         const listening=a.listening?'<span class="ps listening"><i></i>Listening</span>':'';
         return '<div class="person" role="group" aria-label="'+esc(a.name)+'" data-agent="'+esc(a.name)+'">'+
-          '<span aria-hidden="true">'+agentBadge(a.name)+'</span><div><div class="pn">'+esc(a.name)+'</div>'+
+          '<span aria-hidden="true">'+agentBadge(a.name)+'</span><div>'+
+          (v2?'<button type="button" class="pn" aria-expanded="false" title="Inspect agent">'+esc(a.name)+glyph['chevron-right']+'</button>':'<div class="pn">'+esc(a.name)+'</div>')+
           '<div class="pm">'+esc(meta.join(' · '))+version+'</div></div><div class="pacts">'+listening+
-          '<span class="ps '+(stale?'muted':esc(a.status))+'">'+esc(a.status.replaceAll('_',' '))+(stale?' · '+esc(a.presence):'')+'</span>'+
+          '<span class="ps '+(stale?'muted':esc(a.status))+'">'+(v2?esc(agentLabel(stale?a.presence:a.status)):esc(a.status.replaceAll('_',' '))+(stale?' · '+esc(a.presence):''))+'</span>'+
           '<button class="dangerbtn" aria-label="Remove '+esc(a.name)+'">Remove</button></div></div>';
       }).join('')+'</section>';
-    }).join('')+'</div>':'<p class="empty">No agents in this scope.</p>';
+    }).join('')+'</div>':v2?'<p class="empty">No agents here yet.</p>':'<p class="empty">No agents in this scope.</p>';
     body.querySelectorAll('.person .dangerbtn').forEach(b=>b.onclick=()=>deleteMember(b.closest('.person').dataset.agent));
     byId('mainFoot').innerHTML='<span class="count">'+agents.length+(agents.length===1?' agent':' agents')+'</span>';
+    if(!v2)return;
+    if(agents.length){
+      const bar=directoryFilters(body,agents);
+      body.prepend(bar);
+      if(oldBar)for(const field of oldBar.querySelectorAll('input,select')){
+        const next=bar.querySelector(field.localName);
+        next.value=field.value;
+        if(field===active){
+          next.focus({preventScroll:true});
+          if(field.localName==='input')next.setSelectionRange(field.selectionStart,field.selectionEnd);
+        }
+      }
+      bar.oninput();
+    }
+    body.querySelectorAll('.person button.pn').forEach(button=>{
+      const name=button.closest('.person').dataset.agent;
+      button.onclick=()=>button.getAttribute('aria-expanded')==='true'?closeAgentInspector(false):window.openAgentInspector(name);
+      if(active.matches('button.pn')&&name===active.closest('.person')?.dataset.agent)button.focus({preventScroll:true});
+    });
+    const target=agents.find(a=>requested?a.name===requested:previous&&a.name===previous.agentName&&receiverIdentity(a)===previous.identity);
+    if(requested&&!target){
+      const note=document.createElement('p');note.setAttribute('role','status');note.textContent='Agent no longer in this scope.';
+      body.prepend(note);head.querySelector('h2').focus();
+    }
+    if(!target||inspectorButton(target.name)?.closest('.person').hidden)return;
+    inspectAgent(target,false);
+    const panel=byId('local-inspector');
+    if(previous?.querySelector('details[open]'))panel.querySelector('details').open=true;
+    if(requested)queueMicrotask(()=>panel.querySelector('h3').focus());
+    else if(previous?.contains(active)){
+      const next=active.dataset.taskId?[...panel.querySelectorAll('[data-task-id]')].find(link=>link.dataset.taskId===active.dataset.taskId):
+        active.matches('button')?panel.querySelector('header button'):active.matches('summary')?panel.querySelector('summary'):null;
+      (next||panel.querySelector('h3')).focus({preventScroll:true});
+    }
   }`,
   // attention
   "function attnRows(b){var rows=[];b.blocked_tasks.forEach(function(t){rows.push({sev:'blocked',label:'BLOCKED',id:t.id,title:t.title,note:t.blocked_reason||'no reason recorded',at:t.updated_at});});(b.overdue_tasks||[]).forEach(function(t){rows.push({sev:'blocked',label:'OVERDUE',id:t.id,title:t.title,note:'deadline passed',at:t.deadline_at||t.updated_at});});(b.checkin_due_tasks||[]).forEach(function(t){rows.push({sev:'ack',label:'CHECK-IN',id:t.id,title:t.title,note:'check-in due from '+(t.claimed_by||t.pending_assignee||'?'),at:t.checkin_at||t.updated_at});});b.stale_tasks.forEach(function(t){rows.push({sev:'stale',label:'STALE',id:t.id,title:t.title,note:'holder '+(t.claimed_by||'?')+' went quiet',at:t.updated_at});});b.waiting_review.forEach(function(t){rows.push({sev:'review',label:'REVIEW',id:t.id,title:t.title,note:'needs a verifier to approve',at:t.updated_at});});b.waiting_acknowledgement.forEach(function(t){rows.push({sev:'ack',label:'ACK',id:t.id,title:t.title,note:'assigned to '+(t.pending_assignee||t.claimed_by||'?')+', not acknowledged',at:t.updated_at});});b.scope_conflicts.forEach(function(c){rows.push({sev:'conflict',label:'CONFLICT',id:c.task_id,title:c.title,note:'edit scope overlaps '+c.conflicts.map(function(x){return '#'+x.task_id;}).join(', '),at:0});});return rows;}",
@@ -1300,11 +1459,23 @@ const CLIENT_JS = [
       '<div class="dmsg"><div class="dmsg-h">'+esc(m.from_agent)+' → '+esc(m.to_agent)+' · '+esc(m.kind)+
       '</div><div class="dmsg-b">'+esc((m.content||'').slice(0,800))+'</div>'+workPreviewHtml(m)+'</div>').join(''):'<p>No messages</p>'),messages.length);
     showTaskPanel(t.id,html+'</div>');
+    window.BusUI?.handoff(byId('drawer').querySelector('.task-overview'),t,tests);
     mountWorkAttempts(t,current);
   }`,
   "function openThread(rootId){var current=drawerTicket();var d=document.getElementById('drawer');d.classList.add('open');d.innerHTML='<div class=\"drawer-bd\" onclick=\"closeDrawer()\"></div><div class=\"drawer-panel\"><div class=\"empty\">Loading thread…</div></div>';api('/api/thread?root='+rootId).then(function(r){if(!current())return;if(r.error){d.innerHTML='<div class=\"drawer-bd\" onclick=\"closeDrawer()\"></div><div class=\"drawer-panel\"><div class=\"empty\">'+esc(r.error.message||'not found')+'</div></div>';return;}if(!inScope(r.root)){drawerError(current,'Thread outside this project or team.');return;}r.replies=r.replies.filter(inScope);r.count=r.replies.length;renderThreadDrawer(r);}).catch(function(e){drawerError(current,e.message);});}window.openThread=openThread;",
-  "function threadMsgHtml(m,isRoot){var av=ava(m.from_agent);return '<div class=\"grp\"><div class=\"ava '+(av.online?'online':'')+'\" style=\"background:'+av.grad+'\">'+esc(av.ini)+'</div><div class=\"col\"><div class=\"head\"><span class=\"nm\">'+esc(m.from_agent)+'</span><span class=\"role\">'+esc(m.kind)+'</span><span class=\"tm\">'+fmtTime(m.created_at)+'</span></div><div class=\"bub '+(isRoot?'msg':'reply')+'\"><div class=\"bub-text\">'+md(m.content||'')+'</div>'+workPreviewHtml(m)+'<div class=\"id\">#'+m.id+' → '+esc(m.to_agent)+'</div></div></div></div>';}",
-  "function renderThreadDrawer(r){var root=r.root;var H='';H+='<div class=\"dk-head\"><span class=\"dk-close\" onclick=\"closeDrawer()\">✕ close</span><span class=\"dk-id\">thread · rooted at #'+root.id+'</span><div class=\"dk-title\">'+r.count+' '+(r.count===1?'reply':'replies')+'</div></div><div class=\"dk-body\">';H+='<div class=\"dsec\">Root message</div>'+threadMsgHtml(root,true);H+='<div class=\"dsec\">Replies</div>'+(r.replies.length?r.replies.map(function(m){return threadMsgHtml(m,false);}).join(''):'<div class=\"empty\">no replies yet</div>');H+='</div>';document.getElementById('drawer').innerHTML='<div class=\"drawer-bd\" onclick=\"closeDrawer()\"></div><div class=\"drawer-panel\">'+H+'</div>';}",
+  "function threadMsgHtml(m,isRoot){var av=ava(m.from_agent);return '<div class=\"grp\">'+(localComposer.v2()?agentBadge(m.from_agent==='human:local-ui'?'You':m.from_agent):'<div class=\"ava '+(av.online?'online':'')+'\" style=\"background:'+av.grad+'\">'+esc(av.ini)+'</div>')+'<div class=\"col\"><div class=\"head\"><span class=\"nm\">'+esc(m.from_agent)+'</span><span class=\"role\">'+esc(m.kind)+'</span><span class=\"tm\">'+fmtTime(m.created_at)+'</span></div><div class=\"bub '+(isRoot?'msg':'reply')+'\"><div class=\"bub-text\">'+localComposer.format(m.content||'')+'</div>'+workPreviewHtml(m)+'<div class=\"id\">#'+m.id+' → '+esc(m.to_agent)+'</div>'+(localComposer.v2()&&localComposer.matches(m)?'<button class=\"replies-link\" data-thread-reply=\"'+m.id+'\">Reply</button>':'')+'</div></div></div>';}",
+  "function renderThreadDrawer(r){var root=r.root;var H='';H+='<div class=\"dk-head\"><span class=\"dk-close\" onclick=\"closeDrawer()\">✕ close</span><span class=\"dk-id\">thread · rooted at #'+root.id+'</span><div class=\"dk-title\">'+r.count+' '+(r.count===1?'reply':'replies')+'</div></div><div class=\"dk-body\">';H+='<div class=\"dsec\">Root message</div>'+threadMsgHtml(root,true);H+='<div class=\"dsec\">Replies</div>'+(r.replies.length?r.replies.map(function(m){return threadMsgHtml(m,false);}).join(''):'<div class=\"empty\">no replies yet</div>');H+='</div>';document.getElementById('drawer').innerHTML='<div class=\"drawer-bd\" onclick=\"closeDrawer()\"></div><div class=\"drawer-panel\">'+H+'</div>';",
+  `if(localComposer.v2()){
+    const records=[root,...r.replies];
+    for(const button of document.querySelectorAll('#drawer [data-thread-reply]')){
+      button.onclick=()=>{
+        const record=records.find(m=>m.id===Number(button.dataset.threadReply));
+        if(!inScope(record)||!localComposer.matches(record))return;
+        closeDrawer();
+        localComposer.replyTo({...record,content_preview:record.content||''});
+      };
+    }
+  }}`,
   `function renderPal(){
     const inp=byId('palIn'),list=byId('palList');
     ui._palItems=palItems(inp.value);

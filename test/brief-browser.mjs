@@ -106,11 +106,13 @@ try {
     assert.match((await (await delayed.response()).json()).html, /&lt;img/);
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     assert(await client.isVisible());
-    for (const label of ["Team", "Project"]) {
-      await search.fill("Release");
-      await form.getByLabel(label, { exact: true }).fill("other");
+    for (const [picker, value] of [["team", "design"], ["project", "other"]]) {
+      await search.fill("Release now");
+      await page.locator("#" + picker + "-picker").selectOption(value);
+      await overview.waitFor();
+      assert.equal(await form.locator("[name=mode]").inputValue(), "brief");
       assert.equal(await search.inputValue(), "");
-      assert.equal(await results.getByRole("article").count(), 0);
+      assert.equal(await client.count(), 0);
     }
     assert.deepEqual(errors, []);
     await page.close();

@@ -24,6 +24,7 @@ const unrelated=()=>JSON.stringify(Object.fromEntries(["knowledge_revisions","ag
   .map(table=>[table,getDb().prepare(`SELECT * FROM ${table} ORDER BY rowid`).all()])));
 try {
   for(const name of ["author","peer"])bus.register({name,project:scope.project,team:scope.team});
+  bus.register({name:"other-writer",project:scope.project,team:"other-team"});
   const source={...scope,key:target.key,by_agent:"author",expected_version:0,kind:"lesson",status:"active",
     title:"Assessment subject",summary:"Assessment source summary",content:"Original source"};
   bus.writeKnowledge(source);
@@ -184,8 +185,7 @@ try {
         };
         const switchScope=async()=>{
           await box.getByRole("button",{name:"Back to results"}).click();
-          await page.locator("#ctxForm").getByLabel("Team",{exact:true}).fill("other-team");
-          await page.locator("#ctxForm").getByRole("button",{name:"Apply",exact:true}).click();
+          await page.locator("#team-picker").selectOption("other-team");
           await box.getByRole("button",{name:"Foreign subject",exact:true}).click();
           await panel.getByRole("heading",{name:"Assessments of knowledge v1"}).waitFor();
         };

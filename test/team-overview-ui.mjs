@@ -26,6 +26,9 @@ try {
   const root=page.locator(".overview");
   const open=()=>page.goto(base+"/#p=studio&t=core&v=overview");
   await open();
+  const dashboard=page.locator("#v2-overview");
+  await dashboard.getByText("Add agent").waitFor();
+  await page.getByText("Switch to classic").click();
   await root.getByText("Set up team").click();
   await page.locator("#setup-name").waitFor();
   function seed(project,team,by_agent){
@@ -43,6 +46,87 @@ try {
   seed("studio","core","Robin");
   seed("studio","ops","Amber");
   seed("tools","core","Indigo");
+  await page.goto(base+"/?ui=v2#p=studio&t=core&v=overview");
+  await dashboard.locator(".v2-face .bus-mark").first().waitFor();
+  await dashboard.getByText("View all",{exact:true}).click();
+  await page.locator(".attention-list").getByText("Robin approve release?").waitFor();
+  assert.doesNotMatch(await page.locator(".attention-list").innerText(),/Amber|Indigo|Nothing needs attention/);
+  await page.locator('.v2-rail [data-view="overview"]').click();
+  await dashboard.locator(".v2-face .bus-mark").first().waitFor();
+  const profile=page.getByRole("button",{name:"Profile and agent icons"});
+  const dialog=page.locator(".v2-profile-dialog");
+  await profile.click();
+  await page.emulateMedia({colorScheme:"light"});
+  const appearance=page.getByRole("group",{name:"Color theme"});
+  const colors=()=>page.evaluate(()=>[".sidebar",".v2-profile-dialog"].map(s=>getComputedStyle(document.querySelector(s)).backgroundColor));
+  await appearance.getByText("Dark",{exact:true}).click();
+  const dark=await colors();
+  assert.equal(await page.evaluate(()=>localStorage.getItem("agent-bus.theme")),"dark");
+  await page.emulateMedia({colorScheme:"dark"});
+  await appearance.getByText("Light",{exact:true}).click();
+  const light=await colors();
+  assert.ok(light.every((c,i)=>c!==dark[i]),"Both the sidebar and profile follow the explicit theme");
+  await appearance.getByText("System",{exact:true}).click();
+  assert.deepEqual(await colors(),dark);
+  assert.equal(await page.evaluate(()=>localStorage.getItem("agent-bus.theme")),null);
+  await page.emulateMedia({colorScheme:"light"});
+  await dialog.locator("select").first().selectOption("Robin");
+  const family=dialog.getByLabel("Mascot family");
+  for(const id of ['claude','codex','dot','muse','grokbot','openai','gemini','cursor','antigravity','bus']){
+    await family.selectOption(id);
+    const tiles=dialog.locator('.v2-mark-grid [data-mark^="pal-'+id+'-"]');
+    assert.equal(await tiles.count(),6);
+    assert(await tiles.evaluateAll((nodes,id)=>new Set(nodes.map(n=>{
+      const style=getComputedStyle(n,'::before');
+      if(!style.backgroundImage.includes("data:image/svg") ||
+         (id!=="bus" && !getComputedStyle(n,'::after').backgroundImage.includes("data:image/svg")))throw Error(id);
+      return style.backgroundPositionX;
+    })).size===6,id));
+  }
+  await family.selectOption('codex');
+  await dialog.getByText("Headset",{exact:true}).click();
+  await page.setViewportSize({width:375,height:720});
+  assert(await dialog.evaluate(el=>el.clientWidth>0 && el.scrollWidth<=el.clientWidth));
+  await dialog.getByText("Save",{exact:true}).click();
+  await page.setViewportSize({width:1360,height:870});
+  const mark=dashboard.locator('.v2-face [data-mark="pal-codex-1"]');
+  await mark.waitFor();
+  await page.reload();
+  await mark.waitFor();
+  assert.match(await mark.evaluate(el=>getComputedStyle(el,"::before").backgroundImage),/data:image\/svg/);
+  await profile.click();
+  await dialog.locator("select").first().selectOption("Robin");
+  await dialog.getByText("Classic icons").click();
+  await dialog.getByRole('button',{name:"Claude",exact:true}).click();
+  await dialog.getByText("Save",{exact:true}).click();
+  await page.reload();
+  await dashboard.locator('.v2-face [data-mark=claude]').waitFor();
+  await profile.click();
+  await dialog.locator('input[type=file]').setInputFiles({name:"portrait.png",mimeType:"image/png",buffer:await page.screenshot()});
+  await dialog.locator('.bus-photo').waitFor();
+  await dialog.getByText("Save",{exact:true}).click();
+  await page.reload();
+  await page.locator('.v2-profile img.bus-photo').waitFor();
+  for(const width of [1360,375]){
+    await page.setViewportSize({width,height:870});
+    await dashboard.getByText("Robin approve release?").waitFor();
+    assert.doesNotMatch(await dashboard.innerText(),/Amber|Indigo/);
+    assert.ok(await dashboard.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    await dashboard.getByText("Tests",{exact:true}).click();
+    assert.match(await dashboard.innerText(),/Reported: passed/);
+    if(process.env.TEAM_SHOTS)await page.screenshot({path:join(process.env.TEAM_SHOTS,"local-v2-"+width+".png")});
+    await dashboard.getByText("New task").click();
+    await page.locator("#edit-title").waitFor();
+    await page.keyboard.press("Escape");
+    await dashboard.locator(".v2-line").filter({hasText:"Robin checks"}).first().click();
+    await page.locator(".drawer-panel").getByText("Robin feature",{exact:false}).first().waitFor();
+    await page.locator(".v2-handoff summary").click();
+    assert.match(await page.locator(".v2-handoff pre").innerText(),/Robin checks/);
+    await page.keyboard.press("Escape");
+  }
+  await dashboard.locator("button.v2-peer").first().click();
+  await page.locator("#local-inspector").waitFor();
+  await page.goto(base+"/?ui=v1#p=studio&t=core&v=overview");
   for(const width of [1360,375]){
     await page.setViewportSize({width,height:870});
     await open();

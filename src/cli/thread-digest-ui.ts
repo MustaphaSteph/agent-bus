@@ -29,6 +29,7 @@ li p{margin-top:4px}
 #recent .people svg{color:var(--muted);margin:0}
 #picker{margin-top:14px}
 #picker .query-row{grid-template-columns:1fr minmax(120px,180px)}
+#picker .query-row:has(>label:only-child){grid-template-columns:1fr}
 #picker select{min-height:36px}
 #digest-results .actions,.scope{gap:6px 12px}
 .follow-up{border-inline-start:2px solid var(--warn);padding-inline-start:12px;margin-block:16px;font-size:13px}
@@ -55,7 +56,10 @@ function taskLabel(task: Task) {
 
 function discovery(p: URLSearchParams) {
   const project = p.get("project")!, team = p.get("team") || null;
-  const page = messagePage({project,exact_project:true,team:team ?? undefined,unteamed:!team,limit:100,preview_chars:160});
+  const embedded = p.get("embed") === "1";
+  const fixedArea = embedded && !!p.get("area");
+  const page = messagePage({project,exact_project:true,team:team ?? undefined,unteamed:!team,
+    area:fixedArea ? p.get("area")! : undefined,limit:100,preview_chars:160});
   const tasks = tasksFor(project,team);
   const groups = new Map<string,MessagePagePreview[]>();
   const areas = new Set<string>();
@@ -84,8 +88,8 @@ function discovery(p: URLSearchParams) {
   }).join("");
   return `<section id="picker">
     <div class="query-row"><label>Find a thread<input type="search" placeholder="Title, person or recent text" autocomplete="off"></label>
-    <label>Area<select aria-label="Area"><option value="*">All areas</option>${[...areas].sort().map(a=>`<option value="${e(a)}">${e(a || "No area")}</option>`).join("")}</select></label></div>
-    <div class="row result-head"><h2 class="preview-heading">Recent threads</h2><span class="meta">${e(project)} / ${e(team || "Unteamed")}${p.get("area") ? " / "+e(p.get("area")) : ""}</span></div>
+    ${fixedArea ? "" : `<label>Area<select aria-label="Area"><option value="*">All areas</option>${[...areas].sort().map(a=>`<option value="${e(a)}">${e(a || "No area")}</option>`).join("")}</select></label>`}</div>
+    <div class="row result-head"><h2 class="preview-heading">Recent threads</h2><span class="meta">${embedded ? "" : e(project)+" / "+e(team || "Unteamed")}${p.get("area") ? (embedded ? "Area: " : " / ")+e(p.get("area")) : ""}</span></div>
     <p class="meta" role="status"></p><div id="recent">${rows}</div></section>
     <script>
     (()=>{
@@ -95,14 +99,16 @@ function discovery(p: URLSearchParams) {
         const term=query.value.trim().toLowerCase();
         let count=0;
         for(const row of rows){
-          row.hidden=(area.value!=='*'&&row.dataset.area!==area.value)||!row.textContent.toLowerCase().includes(term);
+          row.hidden=(area!==null&&area.value!=='*'&&row.dataset.area!==area.value)||!row.textContent.toLowerCase().includes(term);
           if(!row.hidden)count++;
         }
         picker.querySelector('[role=status]').textContent=count
           ? count+(count===1?' thread':' threads')+' in the latest ${page.messages.length} message${page.messages.length===1?"":"s"}'
           : rows.length?'No recent threads match these filters.':'No threads in the latest messages for this scope.';
       }
-      picker.addEventListener('input',filter);filter();
+      picker.addEventListener('input',filter);
+      area?.addEventListener('change',filter);
+      filter();
     })();
     </script>`;
 }
@@ -144,7 +150,8 @@ ${body}</main></body></html>`;
     return {status:400,html:shell('<p role="alert">Choose an exact project and, optionally, a team in the cockpit.</p>')};
   }
   const home = url.pathname === base;
-  const recentUrl = base + "?" + new URLSearchParams([...p].filter(([k])=>["embed","project","team"].includes(k)));
+  const recentUrl = base + "?" + new URLSearchParams([...p].filter(([k,v])=>
+    ["embed","project","team"].includes(k) || (embedded && k==="area" && !!v)));
   const recent = !home ? `<p><a href="${e(recentUrl)}">Back to recent threads</a></p>` : "";
   const manual = embedded ? "" : form(p);
   const picker = recent + manual;
@@ -168,8 +175,10 @@ ${body}</main></body></html>`;
     if ((url.pathname === base + "/source") !== (message_id !== undefined) || (message_id === undefined && (decision_id !== undefined || before_decision_id !== undefined)))
       throw new Error("Choose a source message on the digest page.");
     const result = digestView(input,{message_id,decision_id,before_decision_id});
-    const scope = '<div class="scope">' + [["Project",input.project],["Team",input.team ?? "Unteamed"],["Area",input.area ?? "No area"]]
-      .map(([label,value]) => `<span>${label} <strong>${e(value)}</strong></span>`).join("") + '</div>';
+    const scope = embedded
+      ? (input.area ? `<p class="meta">Area: ${e(input.area)}</p>` : "")
+      : '<div class="scope">' + [["Project",input.project],["Team",input.team ?? "Unteamed"],["Area",input.area ?? "No area"]]
+        .map(([label,value]) => `<span>${label} <strong>${e(value)}</strong></span>`).join("") + '</div>';
     const back = '<p><a href="' + pageUrl("page") + '">Back to digest page</a></p>';
     const decisionLink = (id:number, msg:number, before?:number) => pageUrl("source",{message_id:msg,decision_id:id,...(before === undefined ? {} : {before_decision_id:before})});
     const decisionRow = (d:{id:number;excerpt:string;verification:string;status:string},msg:number,before?:number) =>

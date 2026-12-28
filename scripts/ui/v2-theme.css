@@ -1,0 +1,37 @@
+html[data-bus-v2=true] {
+  & .v2-profile-dialog .v2-appearance {
+    display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px;
+    padding:3px;border-radius:8px;background:var(--panel-2);margin:6px 0 18px;
+    & button {min-width:0;justify-content:center;padding:5px;gap:6px;background:transparent;border-color:transparent;color:var(--muted)}
+    & button:hover {color:var(--text)}
+    & button[aria-pressed=true] {color:var(--v2-green);border-color:var(--line);background:var(--surface);font-weight:650;box-shadow:0 1px 3px #0001}
+  }
+  & .v2-other h3 {margin:16px 12px 5px;color:var(--muted);font-size:12px;font-weight:650}
+  & .v2-dashboard section.v2-start {
+    max-width:620px;margin:clamp(12px,7vh,80px) auto 0;
+    & h2 {font-size:19px;margin:0 0 16px}
+    & button {width:100%;display:flex;align-items:center;padding:18px 8px;gap:16px;font-weight:650;
+      border-top:1px solid var(--line);text-align:left;border-radius:0;line-height:1.5}
+    & button:hover {background:var(--v2-fill)}
+    & button>svg:first-child {flex:none;color:var(--v2-green);background:var(--v2-tint);padding:9px;width:40px;height:40px;border-radius:8px}
+    & button>svg:last-child {flex:none;margin-left:auto;width:16px;color:var(--muted)}
+    & small {display:block;color:var(--muted);font-size:13px;font-weight:450}
+  }
+  & .v2-task-focus {scroll-margin-top:16px}
+  & .v2-dashboard button.v2-metric:disabled {opacity:1;cursor:default;background:transparent}
+  & :is(.v2-dashboard,.v2-rail,.v2-profile-dialog,.bus-version) :is(button,summary,a):focus-visible,
+  & .v2-task-focus:focus-visible {outline:2px solid var(--focus-line);outline-offset:2px}
+  @media(max-width:380px){
+    & .v2-profile-dialog .v2-appearance button {flex-direction:column;gap:2px}
+  }
+  @media(prefers-reduced-motion:no-preference){
+    & :is(.v2-dashboard,.sidebar,.v2-profile-dialog,.bus-version) :is(a,button,summary) {
+      transition:color .14s,background-color .14s,border-color .14s;
+    }
+    & :is(.v2-other summary,.v2-more,.v2-start button,.v2-peer)>svg:last-child {transition:transform .16s}
+    & :is(.v2-more,.v2-start button,.v2-peer):hover>svg:last-child {transform:translateX(3px)}
+    & .v2-progress span {transition:flex-grow .3s}
+    & dialog[open]:not(:has(dialog[open])) {animation:v2-appear .16s ease-out}
+  }
+}
+@keyframes v2-appear {from{opacity:0;translate:0 5px}to{opacity:1;translate:0 0}}

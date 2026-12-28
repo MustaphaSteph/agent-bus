@@ -1,0 +1,28 @@
+html[data-bus-v2=true] {
+  & .git-empty {border-block:1px solid var(--line);margin:16px 0;padding:26px 4px;line-height:1.6}
+  & .git-empty strong {font-size:16px;color:var(--text)}
+  & .git-empty p {max-width:64ch;color:var(--muted);margin:5px 0}
+  & .au-bar {border:1px solid var(--line);border-radius:8px;background:var(--v2-fill);padding:16px;gap:12px 24px}
+  & .au-bar strong {font-size:16px;margin-top:3px}
+  & .au-bar .au-meter {width:100%;min-width:96px;margin-top:7px}
+  & .au .au-head small {padding:1px 7px;background:var(--panel-2);border-radius:12px;font-size:12px}
+  & .au .au-head {padding-bottom:9px;border-bottom:1px solid var(--line);margin-bottom:0}
+  & .au-grid>div {min-width:0}
+  & .au-grid .au-line {padding-block:10px}
+  & :is(#ap-head,#current) details summary {padding-block:8px;font-weight:600;color:var(--v2-green)}
+  & :is(#ap-head,#current) p {max-width:76ch;line-height:1.6}
+  & :is(#ap-scope-form,#scope.fields) {padding-block:12px}
+  & :is(#planList,#ap-plan-list) button {border-radius:6px;line-height:1.45;text-align:left}
+  & :is(#planList,#ap-plan-list) button:hover {background:var(--v2-tint)}
+  & :is(#ap-head,#ap-source,#ap-plans,#workspace>section:has(#sourceForm),#effectsSection,#plans:has(#planList)){
+    border-top:1px solid var(--line);padding-block:18px 4px;
+    & h2 {font-size:16px;margin:0 0 10px}
+  }
+  & :is(#ap-scope-form,#ap-source-form,#sourceForm,#effectsForm,#scope.fields) :is(input,select){
+    min-height:38px;border-radius:6px;background:var(--panel);border:1px solid var(--line-strong);color:var(--text)
+  }
+  & :is(#ap-scope-form,#ap-source-form,#sourceForm,#effectsForm,#scope.fields) :is(input,select):focus {
+    outline:2px solid var(--v2-green);outline-offset:1px;
+  }
+  & :is(#ap-head,#current) .warning {color:var(--muted);border-color:var(--amber);padding:6px 12px}
+}

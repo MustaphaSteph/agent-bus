@@ -114,14 +114,17 @@ export function collectGitHub(repository: string, targetBranch = "main", read: (
   const requested = revision?.toLowerCase();
   const base = "repos/" + repository;
   const branchPath = targetBranch.split("/").map(encodeURIComponent).join("/");
-  const target = read(base + "/git/ref/heads/" + branchPath) as { ref?: unknown; object?: { type?: unknown; sha?: unknown } } | null;
+  const observed_at = Date.now();
+  const readTarget = () => read(base + "/git/ref/heads/" + branchPath) as { ref?: unknown; object?: { type?: unknown; sha?: unknown } } | null;
+  const target = readTarget();
   if (target?.ref !== "refs/heads/" + targetBranch || target.object?.type !== "commit")
     throw new Error("GitHub returned an invalid target branch ref");
   const sha = target.object.sha;
   if (!fullSha(sha) || (requested !== undefined && requested.length !== sha.length))
     throw new Error("GitHub returned an invalid target revision");
   const targetSha = sha.toLowerCase();
-  const raw = read(base + "/pulls?state=all&sort=updated&direction=desc&per_page=100") as unknown;
+  const readPulls = () => read(base + "/pulls?state=all&sort=updated&direction=desc&per_page=100");
+  const raw = readPulls();
   if (!Array.isArray(raw) || raw.length > 100) throw new Error("Invalid GitHub pull request response");
   const pull_requests: PullRequest[] = raw.map((value: unknown) => {
     const pr = value as { number: number; html_url: string; state: "open" | "closed"; head?: { sha?: string }; base?: { ref?: string }; merged_at: string | null; merge_commit_sha: string | null };
@@ -143,10 +146,24 @@ export function collectGitHub(repository: string, targetBranch = "main", read: (
   };
   const open = pull_requests.filter(pr => pr.state === "open");
   if (requested) open.sort((a, b) => Number(b.head_sha === requested) - Number(a.head_sha === requested));
-  for (const pr of open.slice(0, 3)) {
+  const enriched = open.slice(0, 3);
+  for (const pr of enriched) {
     pr.checks = checkRuns(optional(`/commits/${pr.head_sha}/check-runs?filter=latest&per_page=100`), repository, pr.head_sha);
     pr.reviews = reviewEvents(optional(`/pulls/${pr.number}/reviews?per_page=100`), pr.head_sha);
   }
-  return { source: "github_api", repository, observed_at: Date.now(), target_branch: targetBranch, target_sha: targetSha,
+  // A push, retarget or merge can race the check/review reads. Recheck the
+  // bounded page once per batch, not once per PR. Never publish a mixed sample.
+  if (enriched.length) {
+    const latest = readPulls();
+    const tip = readTarget();
+    if (tip?.ref !== target.ref || tip.object?.type !== "commit" || tip.object.sha !== sha ||
+        !Array.isArray(latest) || latest.length > 100 || enriched.some(pr => {
+          const matches = latest.filter(row => row?.number === pr.number);
+          const row = matches[0];
+          return matches.length !== 1 || row.state !== "open" || row.html_url !== pr.url ||
+            row.base?.ref !== pr.base_ref || !fullSha(row.head?.sha) || row.head.sha.toLowerCase() !== pr.head_sha;
+        })) throw new Error("GitHub PR head, state or target changed during collection; retry the snapshot.");
+  }
+  return { source: "github_api", repository, observed_at, target_branch: targetBranch, target_sha: targetSha,
     pull_requests, truncated: raw.length === 100, ...(comparison ? { revision_comparison: comparison } : {}) };
 }

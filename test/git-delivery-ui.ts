@@ -24,6 +24,7 @@ const snapshot = (revision: string, s: Scope = scope, tree = "checkout") => bus.
 });
 try {
   bus.register({ name: actor, project: scope.project, team: scope.team });
+  bus.register({ name: "other-agent", project: scope.project, team: "other" });
   const source = snapshot(head.toUpperCase());
   const odd = "http:reports.example.test/run", canonical = "http://reports.example.test/run";
   const inert = ["//reports.example.test/run", "./reports/run", "https://user:pass@example.invalid/", "javascript:alert(1)"];
@@ -149,8 +150,7 @@ try {
           try {
             await Promise.all([page.waitForRequest(r=>new URL(r.url()).pathname===path),open.click()]);
             await panel.getByText("Loading delivery evidence...").waitFor();
-            const form=page.locator("#ctxForm");await form.getByLabel("Team",{exact:true}).fill("other");
-            await form.getByRole("button",{name:"Apply"}).click();
+            await page.locator("#team-picker").selectOption("other");
             await box.getByRole("button",{name:"Delivery evidence"}).click();await box.getByText("OTHER-TEAM",{exact:true}).waitFor();
           } finally {release();}
           await page.waitForLoadState("networkidle");assert.doesNotMatch(await box.innerText(),/prior-success|staging report|late fixture error/);

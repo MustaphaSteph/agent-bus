@@ -46,23 +46,40 @@ try {
     const hub=page.locator("#memory-content");
     const row=view=>hub.locator('[data-mem-row="'+view+'"]').first();
     const shot=async name=>{
-      const frame=await page.evaluate(()=>{
+      const dashboard=name==="page-overview" && await page.locator("html").getAttribute("data-bus-v2")==="true";
+      if(dashboard) await page.locator("#v2-overview .v2-tools h1").waitFor();
+      const chat=name==="page-chat" && await page.locator("html").getAttribute("data-bus-v2")==="true";
+      const frame=await page.evaluate(({dashboard,chat})=>{
+        if(chat){
+          const header=document.querySelector("#mainHead");
+          const title=header.querySelector(".v2c-title strong");
+          const bar=header.querySelector(".v2c-bar");
+          const rect=header.getBoundingClientRect();
+          const feed=document.querySelector("#mainBody").getBoundingClientRect();
+          return {inset:Math.round(bar.getBoundingClientRect().left-rect.left),size:getComputedStyle(title).fontSize,
+            narrow:header.closest(".chat-card").clientWidth<=540,height:rect.height,
+            full:Math.abs(rect.left-feed.left)<=1 && Math.abs(rect.width-feed.width)<=1,
+            contentFits:title.clientWidth>0 && bar.scrollWidth<=bar.clientWidth+1};
+        }
         const plans=document.querySelector("#plan-panel");
         const embedded=document.querySelector("#embedded iframe")?.contentDocument;
         const panel=plans.offsetWidth?plans:document.querySelector(embedded?"#embedded":".center");
         const doc=embedded||panel.shadowRoot||panel;
-        const title=doc.querySelector("#home,main > h1,main > header h1,#mainHead h2,#mainHead .ttl,.mem-head h2");
-        const header=title.closest("header,#mainHead,.mem-head")||title;
-        const content=doc.querySelector("#body,main,.mem-hub,.overview,.attention-list,.team-setup,.activity-feed,.people,#task-table,#ctxResults");
+        const title=doc.querySelector(dashboard?"#v2-overview .v2-tools h1":"#home,main > h1,main > header h1,#mainHead h2,#mainHead .ttl,.mem-head h2");
+        const header=dashboard?title.closest(".v2-tools"):title.closest("header,#mainHead,.mem-head")||title;
+        const content=doc.querySelector(dashboard?"#v2-overview":"#body,main,.mem-hub,.overview,.attention-list,.team-setup,.activity-feed,.people,#task-table,#ctxResults");
         const rect=header.getBoundingClientRect();
         const x=title.getBoundingClientRect().left+parseFloat(getComputedStyle(title).paddingLeft);
         const origin=embedded?0:panel.getBoundingClientRect().left;
-        return {inset:Math.round(x-origin),size:getComputedStyle(title).fontSize,
-          full:Math.abs(rect.width-panel.clientWidth)<=1,height:rect.height,
+        const container=dashboard?title.closest(".v2-dashboard"):panel;
+        return {inset:Math.round(x-origin),size:getComputedStyle(title).fontSize,narrow:container.clientWidth<=720,
+          full:Math.abs(rect.width-container.clientWidth)<=1,height:rect.height,
           contentFits:!content||!content.offsetWidth||content.offsetWidth===content.parentElement.clientWidth};
-      });
-      assert.equal(frame.inset,width>1040?24:16,name+" title alignment");
-      assert.equal(frame.size,width>1040?"20px":"18px",name+" heading");
+      },{dashboard,chat});
+      const inset=chat?(frame.narrow?10:26):dashboard?(width<=1059?16:Math.round(Math.min(46,Math.max(24,width*.03)))):(width>1040?24:16);
+      const size=chat?"17px":dashboard?(frame.narrow?"21px":"26px"):(width>1040?"20px":"18px");
+      assert.equal(frame.inset,inset,name+" title alignment");
+      assert.equal(frame.size,size,name+" heading");
       assert(frame.full && frame.height>=64 && frame.contentFits,name+" layout "+JSON.stringify(frame));
       const overflow=await page.evaluate(()=>["#mainBody","body","#embedded"].filter(id=>{
         const node=document.querySelector(id);
@@ -72,8 +89,9 @@ try {
       if(shots)await page.screenshot({path:join(shots,"local-"+width+"-"+name+".png")});
     };
     await page.goto(base.replace("v=memory","v=decisions"));
-    const project=page.locator('#ctxForm [name=project]');
-    const team=page.locator('#ctxForm [name=team]');
+    const project=page.locator('#project-picker');
+    const team=page.locator('#team-picker');
+    assert.equal(await page.locator('#ctxForm [name=project]:visible,#ctxForm [name=team]:visible,#ctxForm [type=submit]:visible').count(),0);
     const picker=page.locator('.bus-picker');
     const press=el=>width===375?el.tap():el.click();
     const guide=page.getByRole("button",{name:"Help: Decision log"});
@@ -85,21 +103,17 @@ try {
     assert(await guide.evaluate(el=>document.activeElement===el));
     await press(project);
     await picker.getByRole("option",{name:"harbor"}).waitFor();
-    assert.equal(await project.getAttribute("list"),null);
     assert.equal(await picker.getByRole("option",{selected:true}).innerText(),"atlas");
     await shot("project-picker");
     await page.keyboard.press("Escape");
-    await team.fill("ops");
-    await team.press("Escape");
     await press(project);
-    await project.fill("har");
+    await picker.locator("input").fill("har");
     assert.equal(await picker.getByRole("option").count(),1);
-    await project.press("ArrowDown");
-    await project.press("Enter");
+    await press(picker.getByRole("option",{name:"harbor"}));
     assert.equal(await project.inputValue(),"harbor");
-    assert.equal(await team.inputValue(),"");
+    assert.equal(await team.inputValue(),"core");
     await press(team);
-    assert.deepEqual(await picker.getByRole("option").allInnerTexts(),["core"]);
+    assert.deepEqual(await picker.getByRole("option").allInnerTexts(),["No team","core"]);
     await page.keyboard.press("Escape");
     const status=page.getByLabel("Decision status");
     await press(status);
@@ -166,7 +180,7 @@ try {
       await page.waitForFunction(v=>{
         if(document.body.dataset.view!==v)return false;
         if(v==="plans")return !!document.querySelector("#plan-panel").shadowRoot?.querySelector("#body")?.innerText;
-        if(v==="approved")return !!document.querySelector("#embedded iframe")?.contentDocument?.body?.innerText;
+        if(v==="approved")return !!document.querySelector("#embedded iframe")?.contentDocument?.querySelector("main > header h1")?.offsetWidth;
         const text=document.querySelector("#mainBody").innerText.trim();
         return !!text&&!text.startsWith("Loading project");
       },view);

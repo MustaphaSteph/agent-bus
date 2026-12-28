@@ -50,6 +50,7 @@ try {
   await el("setup-wake").fill("writer");
   assert(await el("setup-copy").isDisabled());
   await el("setup-wake").fill("lead");
+  assert.equal(await page.locator(".bus-picker:visible").count(),0,"New sender names leave the reply option unobstructed");
   const wake = await page.getByLabel("Join prompt",{exact:true}).inputValue();
   assert.match(wake,/agent-bus register --name writer --project studio --team core --area ios --auto-wake-from lead/);
   assert.doesNotMatch(wake,/Call register\(/);
@@ -162,7 +163,9 @@ try {
 
   await page.setViewportSize({width:375,height:812});
   await page.goto(base + "/#p=studio&t=core&v=overview");
-  await page.locator(".roster").filter({hasText:"writer"}).click();
+  const roster = page.locator(".roster").filter({hasText:"writer"});
+  const allAgents = page.getByRole("button",{name:"All agents",exact:true});
+  await roster.or(allAgents).first().click();
   await page.getByRole("button",{name:"Set up team"}).click();
   await el("setup-roles").waitFor();
   await shot("mobile");

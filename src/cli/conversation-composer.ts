@@ -59,6 +59,191 @@ export const composerClient = String.raw`
 const localComposer=(()=>{
   const human='human:local-ui', drafts=new Map();
   let active=null;
+  const v2=()=>document.documentElement?.dataset?.busV2==='true';
+  const direct=()=>v2()?ui.chat.direct||'':'';
+  const otherParty=m=>m.from_agent===human?m.to_agent:m.from_agent;
+  const draftKey=key=>direct()?key+':'+direct():key;
+  const tags=text=>Array.from(text.matchAll(/(?:^|[\s([{,])@([a-zA-Z0-9_.-]+)/g),m=>m[1].replace(/\.+$/,''));
+
+  // Parse plain text once. Generated markup is never fed through a second replacement.
+  function richChat(value) {
+    function inline(line) {
+      const tokens = /\x60([^\x60]+)\x60|\*\*([^*]+)\*\*|\[([^\]\[]{1,240})\]\((https?:\/\/[^\s<>"'()]+)\)|https?:\/\/[^\s<>"'()\[\]]+|(?:^|[\s(])@[\w.-]+/gi;
+      let result = "", offset = 0;
+      for (const match of line.matchAll(tokens)) {
+        const [token, code, bold, label, href] = match;
+        result += esc(line.slice(offset, match.index));
+        offset = match.index + token.length;
+        if (code) result += "<code>" + esc(code) + "</code>";
+        else if (bold) result += "<strong>" + esc(bold) + "</strong>";
+        else if (/^(?:[\s(])?@/.test(token)) {
+          result += esc(token.slice(0, token.indexOf("@"))) + '<span class="v2c-tag">' + esc(token.trim().replace(/^\(/,"")) + "</span>";
+        } else {
+          const raw = href || token.replace(/[.,;:!?]$/, "");
+          try {
+            const url = new URL(raw);
+            if (!/^https?:$/.test(url.protocol) || !url.hostname || url.username || url.password || /[\\\x00-\x1f]/.test(raw)) throw Error();
+            result += '<a target="_blank" rel="noopener noreferrer" href="' + esc(url.href) + '" title="' + esc(url.hostname) + '">' +
+              esc(label || raw) + '</a>' + (href ? "" : esc(token.slice(raw.length)));
+          } catch { result += esc(token); }
+        }
+      }
+      return result + esc(line.slice(offset));
+    }
+    const blocks = [];
+    let fence = null, list = "";
+    function endList() {
+      if (list) blocks.push("</" + list + ">");
+      list = "";
+    }
+    for (const line of String(value ?? "").split(/\r?\n/)) {
+      if (/^\s*\x60{3}/.test(line)) {
+        endList();
+        if (fence) { blocks.push("<pre><code>" + esc(fence.join("\n")) + "</code></pre>"); fence = null; }
+        else fence = [];
+        continue;
+      }
+      if (fence) { fence.push(line); continue; }
+      const item = /^\s*([-*+]|\d+[.)])\s+(.+)/.exec(line);
+      const kind = item ? (/^\d/.test(item[1]) ? "ol" : "ul") : "";
+      if (kind !== list) {
+        endList();
+        list = kind;
+        if (list) blocks.push("<" + list + ">");
+      }
+      const title = /^#{1,6}\s+(.+)/.exec(line);
+      if (item) blocks.push("<li>" + inline(item[2]) + "</li>");
+      else if (title) blocks.push("<h3>" + inline(title[1]) + "</h3>");
+      else if (line.startsWith("> ")) blocks.push("<blockquote>" + inline(line.slice(2)) + "</blockquote>");
+      else blocks.push("<p>" + inline(line) + "</p>");
+    }
+    endList();
+    if (fence) blocks.push("<pre><code>" + esc(fence.join("\n")) + "</code></pre>");
+    return '<div class="v2c-rich">' + blocks.join("") + "</div>";
+  }
+
+  function previewable(file) {
+    return /\.(md|markdown|txt)$/i.test(file.name) || /^image\/(png|jpeg|gif|webp)$/i.test(file.type);
+  }
+  function previewDraft(file) {
+    const dialog = document.createElement("dialog");
+    dialog.className = "v2c-preview";
+    dialog.setAttribute("aria-label", "File preview");
+    dialog.innerHTML = '<form method="dialog"><strong>' + esc(file.name) + '</strong><button>Close</button></form>';
+    const body = document.createElement("div");
+    dialog.append(body);
+    document.body.append(dialog);
+    let url;
+    dialog.onclose = () => {
+      if (url) URL.revokeObjectURL(url);
+      dialog.remove();
+    };
+    dialog.showModal();
+    if (/\.(md|markdown|txt)$/i.test(file.name)) {
+      file.slice(0, 32768).text().then(text => {
+        if (dialog.open) body.innerHTML = richChat(text) + (file.size > 32768 ? "<small>First 32 KiB shown</small>" : "");
+      }).catch(() => { body.textContent = "Preview unavailable."; });
+    } else {
+      const image = new Image();
+      image.alt = file.name;
+      image.onerror = () => { body.textContent = "Preview unavailable."; };
+      url = URL.createObjectURL(file);
+      image.src = url;
+      body.append(image);
+    }
+  }
+  const members=()=>ui.state.agents.filter(a=>inScope(a)&&a.name!==human);
+  const channelName=team=>team==='__null__'?'No team':team||'All teams';
+  function conversationBar(toggle) {
+    const agents=members(),name=direct();
+    const stack=agents.slice(0,3).map(a=>agentBadge(a.name)).join('');
+    return '<div class="v2c-bar"><button type="button" class="v2c-switch" aria-controls="v2c-rail" aria-label="Choose conversation">'+glyph.menu+'</button>'+
+      (name?agentBadge(name):'<span class="v2c-hash">#</span>')+
+      '<div class="v2c-title"><strong>'+esc(name||channelName(ui.sel.team))+'</strong><small>'+esc(projDisplay(ui.sel.project))+' · Visible to the workspace</small></div>'+
+      '<span class="v2c-stack" title="'+agents.length+' agents in scope">'+stack+glyph.users+agents.length+'</span>'+toggle+'</div>';
+  }
+  function mountRail(card,on,signal) {
+    const rail=document.createElement('nav');
+    rail.id='v2c-rail';rail.className='v2c-rail';
+    rail.setAttribute('aria-label','Chat conversations');
+    card.prepend(rail);
+    const head=byId('mainHead');
+    function refreshRail() {
+      if(!ui.state||signal.aborted)return;
+      const {project,team}=ui.sel;
+      const projects=project==='*'?ui.scopes.projects:[selectedProject()].filter(Boolean);
+      const channels=projects.flatMap(p=>(p.teams||[]).map(t=>[projKey(p.project),projKey(t.team)]));
+      if(!team||project==='*')channels.unshift([project,team]);
+      if(!channels.some(([p,t])=>p===project&&t===team))channels.push([project,team]);
+      const rows=channels.map(([p,t])=>{
+        const label=(project==='*'&&p!=='*'?projDisplay(p)+' / ':'')+channelName(t);
+        return '<button type="button" class="v2c-choice" data-channel="'+esc(JSON.stringify([p,t]))+'" aria-current="'+
+          (!direct()&&project===p&&team===t)+'"><span class="v2c-hash">#</span><bdi>'+esc(label)+'</bdi></button>';
+      }).join('');
+      const agents=members().map(a=>{
+        const state=a.listening?'listening':a.presence||'unknown';
+        const name=esc(a.name);
+        return '<div class="v2c-peer"><button type="button" class="v2c-choice" data-direct="'+name+'" aria-current="'+(direct()===a.name)+'" title="'+name+' · '+esc(state)+' · Workspace visible">'+
+          '<span class="v2c-face" data-presence="'+esc(state)+'">'+agentBadge(a.name)+'</span><bdi>'+name+'</bdi></button>'+
+          '<button type="button" class="v2c-mention" data-tag="'+name+'" title="Mention @'+name+'" aria-label="Mention @'+name+'">@</button></div>';
+      }).join('');
+      const html='<div class="v2c-heading">Chat<button type="button" class="v2c-switch" aria-label="Close conversations">'+glyph.x+'</button></div>'+
+        '<h3>Channels</h3>'+rows+'<h3>Direct messages</h3>'+(agents||'<p>No agents here yet</p>');
+      if(html!==rail.dataset.paint){
+        const buttons=Array.from(rail.querySelectorAll('button'));
+        const focused=buttons.indexOf(document.activeElement);
+        rail.innerHTML=html;rail.dataset.paint=html;
+        if(focused>=0)rail.querySelectorAll('button')[focused]?.focus({preventScroll:true});
+      }
+    }
+    function closeRail() {
+      rail.classList.remove('v2c-open');
+      head.querySelector('.v2c-switch')?.focus();
+    }
+    on(head,'click',e=>{
+      if(!e.target.closest('.v2c-switch'))return;
+      refreshRail();rail.classList.add('v2c-open');
+      rail.querySelector('[aria-current=true],.v2c-choice')?.focus();
+    });
+    on(rail,'keydown',e=>{if(e.key==='Escape')closeRail()});
+    on(rail,'click',e=>{
+      const button=e.target.closest('button');
+      if(!button)return;
+      closeRail();
+      const {channel,direct:name,tag}=button.dataset;
+      if(channel){
+        const [p,t]=JSON.parse(channel);
+        if(p===ui.sel.project&&t===ui.sel.team)switchDirect('');
+        else pickTeam(p,t);
+      }else if(tag)mention(tag);
+      else if(name){
+        const agent=members().find(a=>a.name===name);
+        if(!agent)return;
+        const p=projKey(agent.project),t=projKey(agent.team);
+        if(p!==ui.sel.project||t!==ui.sel.team){
+          pickTeam(p,t);
+          ui.chat.direct=name;
+        }else switchDirect(name);
+      }
+    });
+    refreshRail();
+    // A roster-only heartbeat does not repaint the message log.
+    const timer=setInterval(refreshRail,4000);
+    signal.addEventListener('abort',()=>{clearInterval(timer);rail.remove()});
+  }
+  function matches(m) {
+    return !direct() || (m.from_agent===human || m.to_agent===human) && otherParty(m)===direct();
+  }
+  function format(raw) { return v2()?richChat(raw):md(raw); }
+  function switchDirect(name) {
+    ui.chat.direct=name;
+    reset();
+    renderChat('reset');
+    byId('mainFoot').querySelector('textarea')?.focus();
+  }
+  if(typeof MutationObserver!=='undefined')new MutationObserver(()=>{
+    if(ui.sel.view==='chat'&&ui.state){reset();renderChat('reset')}
+  }).observe(document.documentElement,{attributes:true,attributeFilter:['data-bus-v2']});
 
   // Lucide static paths, as in the workspace icon subset.
   const icon=paths=>'<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+paths+'</svg>';
@@ -122,7 +307,9 @@ const localComposer=(()=>{
   function prefill(record,mention){
     if(!inScope(record))return;
     const project=projKey(record.project),team=projKey(record.team);
-    const key=JSON.stringify([project,team]),d=draft(key);
+    const key=JSON.stringify([project,team]);
+    if(direct()&&(key!==chatKey()||mention&&record.name!==direct()))ui.chat.direct='';
+    const d=draft(draftKey(key));
     if(!d.busy){
       if(mention||d.reply?.id!==record.id){
         edited(d);
@@ -135,7 +322,8 @@ const localComposer=(()=>{
     if(ui.sel.view!=='chat'||chatKey()!==key){
       ui.sel.project=project;ui.sel.team=team;
       setView('chat');
-    }else if(active?.key===key)active.refresh();
+    }else if(active?.key===key&&active.draft===d)active.refresh();
+    else if(active?.key===key){reset();renderChat('reset')}
     else mount();
   }
   function mention(name){
@@ -166,9 +354,11 @@ const localComposer=(()=>{
     foot.replaceChildren(root);
     on(body,'click',e=>{if(current())messageAction(e,signal)});
     const card=foot.parentElement;
+    if(v2())mountRail(card,on,signal);
     const {project,team}=ui.sel;
     const exact=project&&project!=='*'&&team&&team!=='*';
-    const d=exact?draft(key):null;
+    const d=exact?draft(draftKey(key)):null;
+    active.draft=d;
     on(card,'dragover',e=>{
       if(!e.dataTransfer.types.includes('Files'))return;
       e.preventDefault();
@@ -185,7 +375,7 @@ const localComposer=(()=>{
     });
     if(!exact){
       root.className='cc-guard';
-      root.textContent='Select a project and a specific team or No team to send messages.';
+      root.textContent=v2()?'Choose a channel or agent to send a message.':'Select a project and a specific team or No team to send messages.';
       return;
     }
     root.innerHTML='<div class="cc-meta"><span>'+glyph['user-round']+'You</span><span role="status" aria-live="polite"></span><span class="cc-count"></span></div>'+
@@ -196,11 +386,16 @@ const localComposer=(()=>{
       '<button type="button" data-attach title="Attach files" aria-label="Attach files">'+clip+'</button>'+
       '<button type="button" data-mention title="Mention agent" aria-label="Mention agent">@</button>'+
       '<label class="cc-target">To<select aria-label="Recipient"></select></label>'+
-      '<button type="button" class="cc-send"></button></div></div>';
+      '<button type="button" class="cc-send"></button></div></div>'+
+      (v2()?'<div class="v2c-info"><span id="v2c-target" data-audience aria-live="polite"></span><span data-file-limit></span></div>':'');
     const find=s=>root.querySelector(s);
     const input=find('textarea'),menu=find('.cc-menu'),picker=find('input'),target=find('select');
     const status=find('[role=status]'),submit=find('.cc-send');
-    const roster=()=>ui.state.agents.filter(a=>inScope(a)&&a.name!==human);
+    if(v2()){
+      input.setAttribute('aria-describedby','v2c-target');
+      find('[data-attach]').title='Attach up to 4 files, 5 MiB in total';
+    }
+    const roster=()=>ui.state.agents.filter(a=>inScope(a)&&a.name!==human&&(!direct()||direct()===a.name));
     function pin(){
       if(ui.chat.atBottom!==false)body.scrollTop=body.scrollHeight;
     }
@@ -220,15 +415,32 @@ const localComposer=(()=>{
       submit.setAttribute('aria-label',label);
       submit.innerHTML=(d.request&&!d.busy?glyph['refresh-cw']:send)+'<span>'+label+'</span>';
       submit.disabled=d.busy||(!d.text.trim()&&!d.files.length);
+      if(v2()){
+        const names=new Set(tags(d.text));
+        const conflict=direct()&&Array.from(names).some(name=>name!==direct());
+        const to=direct()||(d.reply?otherParty(d.reply):d.target);
+        if(to)names.add(to);
+        const audience=find('[data-audience]');
+        const label=conflict?'Remove other mentions or open the team channel.':
+          to==='*'?'To all agents in '+channelName(team):names.size?'To '+Array.from(names,n=>'@'+n).join(', '):'Choose an agent or type @';
+        if(audience.textContent!==label)audience.textContent=label;
+        audience.classList.toggle('v2c-warning',!!conflict);
+        if(conflict)submit.disabled=true;
+        find('[data-file-limit]').textContent=d.files.length
+          ? d.files.length+' of 4 files · '+size(d.files.reduce((total,f)=>total+f.size,0))+' of 5 MiB · Shared when sent'
+          : 'Up to 4 files · 5 MiB total';
+        find('[data-attach]').disabled=d.busy||d.files.length>=4;
+        input.placeholder=d.reply?'Reply to @'+otherParty(d.reply):to==='*'?'Message the whole team':to?'Message @'+to:'Write a message or type @ to choose an agent';
+      }
     }
     function syncRoster(){
       const names=roster().map(a=>a.name).sort();
-      const other=d.reply&&(d.reply.from_agent===human?d.reply.to_agent:d.reply.from_agent);
-      const rows=other?[['','@'+other]]:[['','Mentions'],...names.map(n=>[n,'@'+n]),['*','Everyone']];
+      const other=direct()||(d.reply&&otherParty(d.reply));
+      const rows=other?[['','@'+other]]:[['',v2()?'@mentions':'Mentions'],...names.map(n=>[n,'@'+n]),['*',v2()?'All agents':'Everyone']];
       if(d.target&&d.target!=='*'&&!names.includes(d.target))rows.push([d.target,'@'+d.target+' (unavailable)']);
       options(target,rows,d.target);
       target.classList.toggle('cc-broadcast',d.target==='*');
-      target.disabled=d.busy||!!d.reply;
+      target.disabled=d.busy||!!d.reply||!!direct();
       return other;
     }
     function refresh(){
@@ -238,7 +450,8 @@ const localComposer=(()=>{
       if(input.value!==d.text)input.value=d.text;
       find('.cc-reply').innerHTML=d.reply?reply+'<span>Reply to <bdi>@'+esc(other)+'</bdi> &middot; '+esc(d.reply.content_preview.slice(0,120))+'</span>'+
         '<button type="button" title="Cancel reply" aria-label="Cancel reply" data-cancel>'+glyph.x+'</button>':'';
-      find('.cc-files').innerHTML=d.files.map((f,i)=>'<span class="cc-chip">'+glyph['file-text']+fileLabel(f)+
+      find('.cc-files').innerHTML=d.files.map((f,i)=>'<span class="cc-chip">'+
+        (v2()&&previewable(f)?'<button type="button" data-preview="'+i+'" title="Preview file">'+glyph['file-text']+fileLabel(f)+' Preview</button>':glyph['file-text']+fileLabel(f))+
         '<button type="button" data-remove="'+i+'" title="Remove '+esc(f.name)+'" aria-label="Remove '+esc(f.name)+'">'+glyph.x+'</button></span>').join('');
       for(const button of root.querySelectorAll('button:not(.cc-send)'))button.disabled=d.busy;
       feedback();
@@ -350,6 +563,7 @@ const localComposer=(()=>{
       if('option' in data)return complete(Number(data.option));
       if(button===submit)return post();
       if('attach' in data)return picker.click();
+      if('preview' in data)return previewDraft(d.files[Number(data.preview)]);
       if('mention' in data){
         input.focus();
         const before=input.value.slice(0,input.selectionStart);
@@ -370,7 +584,13 @@ const localComposer=(()=>{
     async function post(){
       if(!current()||d.busy||submit.disabled)return;
       closeMenu();
-      if(!d.target&&!d.reply&&!/(?:^|[\s([{,])@[\w.-]+/.test(d.text)){
+      const to=direct()||d.target;
+      if(direct()&&tags(d.text).some(n=>n!==direct())){
+        d.error='Open the team channel to include other agents.';
+        feedback();
+        return;
+      }
+      if(!to&&!d.reply&&!/(?:^|[\s([{,])@[\w.-]+/.test(d.text)){
         d.error='Choose a recipient or @mention an agent.';
         feedback();
         target.focus();
@@ -384,8 +604,8 @@ const localComposer=(()=>{
         if(!d.request){
           const payload={project:project==='__null__'?null:project,team:team==='__null__'?null:team,
             request_id:crypto.randomUUID(),content:d.text};
-          if(d.target==='*')payload.broadcast=true;
-          else if(d.target)payload.to=[d.target];
+          if(to==='*')payload.broadcast=true;
+          else if(to&&!d.reply)payload.to=[to];
           if(d.reply)payload.reply_to=d.reply.id;
           if(d.files.length)payload.attachments=await Promise.all(d.files.map(encode));
           d.request=payload;
@@ -397,7 +617,7 @@ const localComposer=(()=>{
         d.error=error.message||'Message could not be sent.';
       }finally{
         d.busy=false;
-        if(active?.key===key&&chatKey()===key){
+        if(active?.draft===d&&chatKey()===key){
           if(!d.error)ui.chat.atBottom=true;
           active.refresh();
           if(!d.error)tick();
@@ -413,7 +633,7 @@ const localComposer=(()=>{
     count();
     refresh();
   }
-  return {mount,reset,extras,mention};
+  return {mount,reset,extras,mention,v2,conversationBar,matches,format,direct,replyTo:m=>prefill(m,false)};
 })();
 function mountComposer(){localComposer.mount()}
 function resetComposer(){localComposer.reset()}

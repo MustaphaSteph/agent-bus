@@ -106,6 +106,7 @@ function afterSel(){
   route();
 }
 function route(){
+  window.BusUI?.clear(byId('v2-overview'));
   for(const id of ['bus-pulse','task-table','memory-content'])window.BusUI?.clear(byId(id));
   ui.memoryTarget=null;
   ui.overviewQuestion=null;
@@ -121,6 +122,9 @@ function route(){
   if(byId('workDialog').open)byId('workDialog').close();
   ui.chat={msgs:[],expanded:{},full:{},atBottom:true};
   ui.state=null;ui._kanbanSig=null;ui._lastPaint=null;
+  // On a header switch, retain the section, never the previous scope's filters or draft.
+  contextUi.resumeMode=document.documentElement.dataset.busV2==='true'&&document.body.dataset.view===ui.sel.view
+    ? byId('ctxForm')?.elements.mode.value : null;
   contextUi.request++;contextUi.key=null;
   contextUi.questionDraft=contextUi.goalDraft=null;
   for(const id of ['mainHead','mainBody','mainFoot','embedded'])byId(id).replaceChildren();
@@ -128,7 +132,7 @@ function route(){
   document.body.dataset.view=v;
   document.body.classList.toggle('context-view',['knowledge','decisions','questions','git'].includes(v));
   byId('embedded').hidden=!embedded;
-  document.querySelector('.center').hidden=embedded||v==='plans';
+  document.querySelector('.center').hidden=embedded||v==='plans'||v==='jobs';
   renderSidebar();
   byId('cockpit-sidebar').querySelector('.active')?.scrollIntoView({block:'nearest'});
   syncPlan();
@@ -157,7 +161,7 @@ function route(){
     mountAutonomy();
   }else if(v==='setup'){
     mountTeamSetup();
-  }else if(v!=='plans'){
+  }else if(v!=='plans'&&v!=='jobs'){
     byId('mainBody').innerHTML='<div class="empty" role="status">Loading project…</div>';
   }
   tick();
@@ -175,7 +179,9 @@ function filterState(st){
     b.scope_conflicts=b.scope_conflicts.filter(c=>c.conflicts.length);
   }
   st.stats.online=st.agents.filter(a=>a.presence==='online').length;
-  st.stats.attention=attnRows(b).length;
+  const alerts=attnRows(b);
+  st.stats.attention=document.documentElement.dataset.busV2==='true'
+    ?new Set(alerts.map(row=>row.id)).size+(st.overview?.questions.length||0):alerts.length;
   return st;
 }
 function messageQuery(){
@@ -201,7 +207,7 @@ async function tick(force=false){
   fetching=id;
   try{
     const query=qScope();
-    if(view==='overview'){
+    if(view==='overview'||(view==='attention'&&document.documentElement.dataset.busV2==='true')){
       query.set('overview','1');
       if(ui.sel.project==='__null__')query.set('unscoped','1');
       if(ui.sel.team==='__null__')query.set('unteamed','1');
@@ -218,6 +224,7 @@ async function tick(force=false){
     ui.metrics=metrics;
     ui.scopes=sc;
     ui.state=filterState(st);
+    window.BusUI?.setAvatarRoster?.(ui.state.agents);
     window.BusUI?.pulse(byId('bus-pulse'),{scope,tasks:ui.state.tasks,onOpen:openTask});
     document.querySelector('dialog.team-desk')?.syncRoster?.(st.roleRosters);
     if(page){
@@ -232,12 +239,12 @@ async function tick(force=false){
     }else if(view==='setup'){
       syncTeamSetup(false);
       receiverCheckSync();
-    }else if(!frames.has(view)&&view!=='plans'&&view!=='autonomy'){
+    }else if(!frames.has(view)&&view!=='plans'&&view!=='jobs'&&view!=='autonomy'){
       // Do not tear down keyboard focus, text selection, or a scrolled list on
       // each heartbeat when nothing displayed in this view has changed.
       const data=view==='chat'?[ui.chat.msgs,ui.state.tasks.map(t=>[t.id,t.thread_id])]:
         view==='activity'?[ui.state.activity,metrics.messages,metrics.task_events,metrics.daily.tasks_created]:view==='people'?ui.state.agents:
-        view==='attention'?attnRows(ui.state.cockpit.board):null;
+        view==='attention'?[attnRows(ui.state.cockpit.board),st.overview?.questions]:null;
       const signature=data&&JSON.stringify(data);
       if(!signature||signature!==ui._lastPaint){
         renderMain();
@@ -320,7 +327,7 @@ async function bootWorkspace(){
     hash.set('v','approved');hash.delete('plan_key');
     location.hash=hash;
   });
-  for(const item of views)if(item.dataset.view!=='jobs')item.onclick=e=>{
+  for(const item of views)if(item.dataset.view!=='jobs'||document.documentElement.dataset.busV2==='true')item.onclick=e=>{
     if(e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;
     e.preventDefault();setView(item.dataset.view);
   };
@@ -365,11 +372,18 @@ function attentionList(rows){
 }
 function renderAttention(){
   const rows=attnRows(ui.state.cockpit.board);
-  byId('mainHead').innerHTML='<h2>Needs attention</h2><span class="vsub">'+rows.length+' items</span>';
-  byId('mainBody').innerHTML='<div class="attention-list">'+attentionList(rows)+'</div>';
+  const v2=document.documentElement.dataset.busV2==='true';
+  const questions=ui.state.overview?.questions||[];
+  const total=v2?new Set(rows.map(row=>row.id)).size+questions.length:rows.length;
+  byId('mainHead').innerHTML='<h2>Needs attention</h2><span class="vsub">'+total+(total===1?' item':' items')+'</span>';
+  byId('mainBody').innerHTML=v2?'<div class="attention-list overview">'+overviewAttention(rows,questions,rows.length)+'</div>':
+    '<div class="attention-list">'+attentionList(rows)+'</div>';
   byId('mainFoot').replaceChildren();
 }
 function agentBadge(name){
+  const mark=window.BusUI?.avatarMark?.(name,name==='You');
+  if(document.documentElement.dataset.busV2==='true'&&name==='You')return '<span class="agent-icon" data-self-avatar="Y">'+(mark||'Y')+'</span>';
+  if(mark)return '<span class="agent-icon">'+mark+'</span>';
   return '<span class="agent-icon" style="--h:'+hue(name)+'">'+esc(initials(name))+'</span>';
 }
 function peerGroups(){
@@ -422,6 +436,37 @@ function mountPeerControls(){
 function renderOverview(){
   const st=ui.state,tasks=st.tasks,agents=st.agents,rows=attnRows(st.cockpit.board);
   const {questions,evidence,runtime}=st.overview;
+  if(document.documentElement.dataset.busV2==='true' && window.BusUI?.overview){
+    let host=byId('v2-overview');
+    if(!host){
+      byId('mainHead').innerHTML='<h2>Project overview</h2>';
+      host=document.createElement('div');host.id='v2-overview';
+      byId('mainBody').replaceChildren(host);
+    }
+    const activity=st.activity.flatMap(({event,memory,at})=>event?[{
+      at,kind:'task',title:'#'+event.task_id+' '+event.event_type.replaceAll('_',' '),
+      actor:overviewName(event.by_agent),detail:event.message,open:()=>openTask(event.task_id)
+    }]:memory?[{at,kind:'memory',title:memory.content,actor:overviewName(memory.by_agent),open:()=>setView('memory')}]:[]);
+    for(const m of st.messages.filter(visibleConversation))activity.push({
+      kind:'chat',at:m.created_at,title:m.content_preview||'Attachment',actor:overviewName(m.from_agent),open:()=>openThread(m.id)
+    });
+    for(const e of evidence)activity.push({kind:'test',at:e.created_at,title:e.command,actor:overviewName(e.by_agent),
+      detail:'Reported: '+e.status,open:()=>e.task_id?openTask(e.task_id):setView('activity')});
+    BusUI.overview(host,{
+      scope:chatKey(),activity,create:()=>editWork(null,null,'Todo'),open:openTask,
+      ready:tasks.filter(readyForPickup).length,onReady:()=>{setView('kanban');ui.taskQueue='ready';},
+      navigate:page=>setView(({tasks:'kanban',agents:'people'})[page]||page),
+      inspect:name=>window.openAgentInspector(name),
+      notes:[...st.decisions.slice(0,3).map(d=>({label:'Decision',title:d.decision,open:()=>overviewTarget('decisions',d)})),
+        ...st.memories.filter(m=>m.pinned).slice(0,2).map(m=>({label:'Pinned',title:m.content,open:()=>overviewTarget('knowledge',m)}))],
+      questions:questions.map(q=>({title:q.question,open:()=>overviewTarget('questions',q)})),
+      agents:agents.map(a=>({name:a.name,status:a.listening?'Listening':a.presence==='online'?a.status.replaceAll('_',' '):a.presence,
+        live:a.presence==='online',last:a.last_seen,role:a.role,connection:'Local bus'})),
+      tasks:tasks.map(t=>({id:t.id,title:t.title,lane:kanbanColumn(t),owner:t.claimed_by||t.pending_assignee,at:t.updated_at,
+        closed:['completed','failed','canceled'].includes(t.state),flags:rows.filter(r=>r.id===t.id).map(r=>r.label)}))
+    });
+    return;
+  }
   const activity=overviewActivity(st);
   const outcomes=tasks.filter(t=>['completed','failed','canceled'].includes(t.state)).sort((a,b)=>b.updated_at-a.updated_at).slice(0,4);
   const active=tasks.filter(t=>['working','claimed','blocked'].includes(t.state));

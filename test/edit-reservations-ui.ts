@@ -85,11 +85,10 @@ try {
           });
           await page.goto(base + "/#p=editing&t=reviewers&v=git");
           const form = page.locator("#ctxForm"), box = page.locator("#ctxResults");
-          const apply = form.getByRole("button", { name: "Apply" });
           const repo = form.getByLabel("Repository", { exact: true });
           await form.getByLabel("Git view").selectOption("edit-reservations");
           await box.getByText(/Select a repository/).waitFor(); assert.equal(reads.length, 0);
-          await repo.fill(scope.repo_id); await apply.click();
+          await repo.fill(scope.repo_id);
           await box.getByText(hostile, { exact: true }).waitFor(); assert.equal(await box.locator("img,script").count(), 0);
           assert.deepEqual(Object.fromEntries(reads[0]!.searchParams), { ...scope, state: "active" });
           await box.getByText("1 more path", { exact: true }).click();
@@ -103,7 +102,7 @@ try {
           assert.equal(reads.at(-1)!.searchParams.get("before_id"), cursor);
           const state = form.getByLabel("Reservation state");
           for (const value of ["expired", "released"]) {
-            await state.selectOption(value); await apply.click();
+            await state.selectOption(value);
             await box.getByText(value + "-only", { exact: true }).waitFor();
             assert.equal(await box.locator(".ctx-reservation").count(), 1);
             assert(!reads.at(-1)!.searchParams.has("before_id"));
@@ -118,12 +117,13 @@ try {
             else await route.fulfill({ response });
           }, { times: 1 });
           try {
-            await state.selectOption("active");
-            await Promise.all([page.waitForRequest(r => new URL(r.url()).pathname === path), apply.click()]);
+            await Promise.all([page.waitForRequest(r => new URL(r.url()).pathname === path), state.selectOption("active")]);
             await box.getByText("Loading...").waitFor();
-            if (width === 390) await form.getByLabel("Team", { exact: true }).fill("foreign-team");
-            else await repo.fill("other");
-            await apply.click();
+            if (width === 390) {
+              await page.locator("#team-picker").selectOption("foreign-team");
+              await box.getByText("Select a repository to view edit reservations.").waitFor();
+              await repo.fill(scope.repo_id);
+            } else await repo.fill("other");
             await box.getByText(width === 390 ? "foreign-team-only" : "foreign-repo-only", { exact: true }).waitFor();
           } finally { release(); }
           await page.waitForLoadState("networkidle");

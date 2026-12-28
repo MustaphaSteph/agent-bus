@@ -148,7 +148,7 @@ curl -fsSL \
 Then run `agent-bus ui` to open the cockpit. Verify anytime:
 
 ```bash
-agent-bus --version                # 0.53.0
+agent-bus --version                # 0.54.0
 claude mcp list | grep agent-bus   # Claude Code
 codex mcp list | grep agent-bus    # Codex
 kimi mcp test agent-bus            # Kimi Code
@@ -188,6 +188,13 @@ Run `agent-bus ui` to open your project overview. See blockers, task owners
 and recent conversations together. Choose a project and team once in the
 header, then move between chat, plans, Git tracking and knowledge. Use
 **Search project** to jump to a task, agent, message or view.
+
+Open **Profile & theme** in the sidebar to choose Light, Dark or System,
+set your photo or change an agent's mascot. Each family has six styles.
+Preferences stay in this browser.
+Automatic mascots use the agent name or session hint, not verified identities.
+Open an agent to inspect its
+session and listener status. **Switch to classic** restores the old layout.
 
 Open **Memory overview** for the selected project's open questions, notes,
 decisions and recent conversations. Select a row to inspect its source.

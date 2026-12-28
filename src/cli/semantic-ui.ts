@@ -126,6 +126,15 @@ const js = String.raw`'use strict';
   const token=document.querySelector('meta[name=semantic-token]').content;
   let generation=0,controller=null;
   const field=name=>form.elements.namedItem(name);
+  // Each cockpit selection opens a new frame. Keep searches and expansions
+  // bound to its validated URL, independent of restored form values.
+  const initial=new URLSearchParams(location.search);
+  const headerScope=initial.get('embed')==='1'
+    ? {project:initial.get('project'),team:initial.get('team')||null} : null;
+  if(headerScope){
+    field('project').closest('label').hidden=true;
+    field('team').closest('.scope-field').hidden=true;
+  }
   const setMode=(state,label)=>{mode.dataset.state=state;mode.textContent=label;};
   const heading=document.getElementById('result-head');
   function invalidate(){document.getElementById('suggestions')?.remove();heading.hidden=true;count.textContent='Results';generation++;controller?.abort();controller=null;results.replaceChildren();results.setAttribute('aria-busy','false');summary.textContent='';error.textContent='';error.hidden=true;searchButton.disabled=false;setMode('idle','');}
@@ -133,7 +142,11 @@ const js = String.raw`'use strict';
     const query=field('query');query.value=button.dataset.query;invalidate();query.focus();
   }));
   function sync(){for(const [select,input] of [['team_mode','team'],['repo_mode','repo_id'],['prefix_mode','key_prefix']]){const named=field(select).value==='named';const el=field(input);el.disabled=!named;el.required=named;el.closest('label').hidden=!named&&!el.readOnly;}}
-  function scope(){return {project:field('project').value,team:field('team_mode').value==='named'?field('team').value:null,repo_id:field('repo_mode').value==='named'?field('repo_id').value:null,key_prefix:field('prefix_mode').value==='named'?field('key_prefix').value:null};}
+  function scope(){
+    const selected=headerScope || {project:field('project').value,team:field('team_mode').value==='named'?field('team').value:null};
+    return {...selected,repo_id:field('repo_mode').value==='named'?field('repo_id').value:null,
+      key_prefix:field('prefix_mode').value==='named'?field('key_prefix').value:null};
+  }
   const sameScope=(a,b)=>a&&['project','team','repo_id','key_prefix'].every(k=>Object.hasOwn(a,k)&&a[k]===b[k]);
   const sameCitation=(a,b)=>a&&a.scope&&['kind','source_id','version','source_hash','projection_hash'].every(k=>a[k]===b[k])&&['namespace','project','team','area','repo_id'].every(k=>a.scope[k]===b.scope[k]);
   async function request(action,input,signal){const response=await fetch('/api/semantic/'+action,{method:'POST',headers:{'content-type':'application/json','x-agent-bus-ui':token},body:JSON.stringify(input),cache:'no-store',signal});const data=await response.json();if(!response.ok||data.error)throw Error(data.error?.message||'Request failed.');return data;}

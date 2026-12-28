@@ -1,0 +1,58 @@
+html[data-bus-v2=true] {
+  & .v2-spread{display:flex;align-items:center;justify-content:space-between}
+  & .v2-events{display:flex;gap:8px;align-items:center;flex-wrap:wrap;border-bottom:1px solid var(--line);padding-block:12px}
+  & #mainBody>.v2-events{margin-inline:var(--page-inset)}
+  & .v2-events input{flex:1 1 170px;min-width:0;width:100%;max-width:390px;font:inherit;color:var(--text);border:1px solid var(--line);min-height:36px;border-radius:6px;background:var(--v2-fill);padding:6px 10px}
+  & .v2-events>div{display:flex;flex-wrap:wrap;gap:3px}
+  & .v2-events output{font-size:12px;color:var(--muted);margin-left:auto}
+  & .v2-events .v2-no-events:not([hidden]){
+    flex:1 0 100%;display:flex;flex-wrap:wrap;align-items:center;justify-content:center;
+    padding:20px 4px;gap:6px;color:var(--muted);font-size:14px;margin:0
+  }
+  & .v2-events .v2-no-events button{color:var(--ui-accent);text-decoration:underline;text-underline-offset:3px}
+  & :is(.v2-events,.v2-handoff) :is(button,input,summary):focus-visible,& .v2-event-link:focus-visible{
+    outline:2px solid var(--ui-accent);outline-offset:2px
+  }
+  & :is(.v2-events button,.v2-event-link,.v2-handoff button){
+    font:inherit;font-size:13px;font-weight:600;padding:7px 9px;min-height:34px;cursor:pointer;
+    color:var(--muted);background:none;border:0;border-radius:6px
+  }
+  & :is(.v2-events [aria-pressed=true],.v2-handoff button){color:var(--ui-accent);background:var(--v2-tint)}
+  & .v2-event-link{color:var(--ui-accent);padding-inline:0}
+  & .v2-events button:hover{background:var(--v2-fill);color:var(--text)}
+  & :is(.v2-event-link,.v2-handoff button):hover{text-decoration:underline}
+  & :is(.activity-feed,#activity) li[hidden]{display:none}
+  & :is(.activity-feed,#activity) li[data-date]{position:relative;margin-top:40px}
+  & :is(.activity-feed,#activity) li[data-date]::after{
+    position:absolute;top:-27px;left:0;content:attr(data-date);font-size:12px;font-weight:650;color:var(--muted)
+  }
+  & .v2-handoff{padding:0;border:1px solid var(--line);border-radius:7px;background:var(--v2-fill);margin-block:14px;font-size:13px}
+  & .v2-handoff summary{display:flex;align-items:center;flex-wrap:wrap;gap:5px 10px;padding:12px;cursor:pointer;font-size:14px;color:var(--text);font-weight:700}
+  & .v2-handoff summary::before{content:"";width:7px;height:7px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(-45deg)}
+  & .v2-handoff[open] summary::before{transform:rotate(45deg)}
+  & .v2-handoff summary strong{font-size:12px;color:var(--ui-accent);margin-inline-start:auto;font-weight:650}
+  & .v2-handoff summary:hover{background:var(--v2-tint)}
+  & .v2-handoff>div{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:12px}
+  & .v2-handoff output{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+  & .v2-handoff pre{font:inherit;font-size:13px;line-height:1.65;white-space:pre-wrap;overflow-wrap:anywhere;margin:0 12px;color:var(--text)}
+  & .v2-handoff button{margin:0}
+  & :is(#kanban:not(.is-list) .column,#task-results .columns .bcol){background:var(--v2-fill);border:1px solid var(--v2-hair);border-radius:8px}
+  & :is(#kanban:not(.is-list) .task-card,#task-results .columns .board-action,#task-results .columns .bbody>.tcard){
+    background:var(--bg);border:1px solid var(--line);border-radius:7px;box-shadow:0 1px 2px #08132608
+  }
+  & :is(#kanban .task-card.has-risk,#task-results .columns .tcard:has(.flag)){border-left:3px solid var(--amber)}
+  & :is(#kanban .task-card,#task-results .columns .tcard):hover{border-color:var(--ui-accent);box-shadow:0 3px 9px #0813260b}
+  & :is(#task-results .columns .tcard .ttitle,#kanban .task-open){font-weight:650;line-height:1.5;font-size:14px}
+  & :is(#task-results .columns .bhead,#kanban .column-head){padding-inline:10px}
+  & :is(#task-results .columns .tcard .tid,#kanban .task-id){font-weight:600;font-size:12px;line-height:1.5;color:var(--muted)}
+  & :is(#kanban,#task-results) :is(.inline-assignment,.task-controls){background:transparent}
+  & :is(#kanban,#task-results) :is(.inline-assignment,.task-controls) button[type=submit]{background:var(--v2-tint);color:var(--ui-accent);border:1px solid transparent}
+}
+@media(prefers-reduced-motion:no-preference){
+  html[data-bus-v2=true] .v2-handoff summary::before{transition:transform .16s ease}
+  html[data-bus-v2=true] :is(.v2-events button,.v2-handoff summary,.v2-handoff button){transition:background-color .15s ease,color .15s ease}
+}
+@media(max-width:700px){
+  html[data-bus-v2=true] .v2-events input{font-size:16px}
+  html[data-bus-v2=true] :is(.v2-events button,.v2-event-link,.v2-handoff button){min-height:42px}
+}

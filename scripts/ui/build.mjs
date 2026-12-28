@@ -4,6 +4,7 @@ import { Scanner } from '@tailwindcss/oxide';
 import { readFile, readdir, writeFile, rename, rm } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
+import { mascotStyles } from './mascots.mjs';
 
 const base = fileURLToPath(new URL('.', import.meta.url));
 const out = join(base, '../../src/ui-assets.generated.ts');
@@ -11,6 +12,23 @@ const files = (await readdir(base)).filter(name => name.endsWith('.css')).sort()
 const styles = ['@import "tailwindcss/theme.css" prefix(tw);',
   '@import "tailwindcss/utilities.css" prefix(tw);'];
 for (const file of files) styles.push(await readFile(join(base, file), 'utf8'));
+styles.push(mascotStyles());
+const badges = {codex:['openai','dot'], terminal:['codex'], claude:['claude'],
+  antigravity:['antigravity'], gemini:['gemini'], cursor:['cursor'], muse:['muse'], grokbot:['grokbot']};
+// Bundle only the provider marks used in the app. Never fetch icons at runtime.
+for (const [provider, file, ink] of [
+  ['codex','openai','#236afa'], ['claude','claude-color'], ['antigravity','antigravity-color'],
+  ['cursor','cursor','#fff'], ['gemini','gemini-color'], ['terminal','codex-color'], ['pixel','claudecode-color'],
+  ['muse','muse-color'], ['grokbot','grokbot','#101010'],
+]) {
+  const svg = await readFile('node_modules/@lobehub/icons-static-svg/icons/' + file + '.svg','utf8');
+  const data = Buffer.from(svg.replaceAll('currentColor', ink || '#202934')).toString('base64');
+  const selectors = ['.bus-mark[data-mark|="'+provider+'"]::before'];
+  for (const family of badges[provider] || []) selectors.push('.bus-mark[data-mark^="pal-'+family+'-"]::after');
+  styles.push(selectors.join(',')+'{background-image:url("data:image/svg+xml;base64,'+data+'")}');
+}
+const font = await readFile('node_modules/@fontsource-variable/manrope/files/manrope-latin-wght-normal.woff2');
+styles.push('@font-face{font-family:Manrope;font-weight:200 800;font-display:swap;src:url("data:font/woff2;base64,'+font.toString('base64')+'") format("woff2")}');
 const compiler = await compile(styles.join('\n'), { base, onDependency() {} });
 const scanner = new Scanner({sources:[{base,pattern:'*.tsx',negated:false}]});
 const css = await transform(compiler.build(scanner.scan()), {loader:'css', minify:true, target:'es2022'});
@@ -20,7 +38,7 @@ const js = await build({
   legalComments:'eof', jsx:'automatic', define:{'process.env.NODE_ENV':'"production"'},
 });
 // Distribute notices with the actual browser bundle, including transitive imports.
-const packages = new Set(['node_modules/tailwindcss']);
+const packages = new Set(['node_modules/tailwindcss','node_modules/@fontsource-variable/manrope']);
 for (const input of Object.keys(js.metafile.inputs)) {
   const dir = input.match(/^.*node_modules\/(?:@[^/]+\/)?[^/]+/);
   if (dir) packages.add(dir[0]);

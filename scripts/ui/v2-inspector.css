@@ -1,0 +1,38 @@
+html[data-bus-v2="true"] .people button.pn {
+  display:flex; align-items:center; gap:6px; color:var(--text); max-width:100%;
+  text-align:left; min-height:32px; font:inherit; font-weight:700; cursor:pointer;
+  border:0; background:none; padding:0; white-space:normal; overflow-wrap:anywhere;
+}
+html[data-bus-v2="true"] .people button.pn:is(:hover,[aria-expanded=true]) { color:var(--ui-accent) }
+html[data-bus-v2="true"] .people button.pn[aria-expanded=true] svg { transform:rotate(90deg) }
+html[data-bus-v2="true"] #local-inspector {
+  margin:0 0 14px; padding:16px; font:inherit; font-size:13px; color:var(--text);
+  border-inline-start:3px solid var(--v2-green); background:var(--v2-fill);
+  overflow-wrap:anywhere; line-height:1.5;
+}
+html[data-bus-v2="true"] #local-inspector header { display:flex; align-items:center; justify-content:space-between; gap:10px }
+html[data-bus-v2="true"] #local-inspector h3 { display:block; font-size:17px; margin:2px 0 }
+html[data-bus-v2="true"] #local-inspector h4 { font-size:14px; margin:20px 0 6px; font-weight:700 }
+html[data-bus-v2="true"] #local-inspector summary { cursor:pointer; color:var(--v2-green); font-weight:650; padding-block:8px }
+html[data-bus-v2="true"] #local-inspector header button { border-radius:6px; flex:none }
+html[data-bus-v2="true"] #local-inspector header > div { min-width:0 }
+html[data-bus-v2="true"] #local-inspector dl {
+  display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));
+  gap:12px 20px; border-block:1px solid var(--line); margin:12px 0; padding:14px 0;
+}
+html[data-bus-v2="true"] #local-inspector :is(dt,small) { display:block; font-size:12px; color:var(--muted) }
+html[data-bus-v2="true"] #local-inspector dd { margin:2px 0; font-weight:600 }
+html[data-bus-v2="true"] #local-inspector p { margin:6px 0; white-space:pre-wrap }
+html[data-bus-v2="true"] #local-inspector button {
+  cursor:pointer; font:inherit; color:inherit; background:none; border:0; min-height:36px; min-width:36px;
+  display:flex; align-items:center; justify-content:center; gap:8px; white-space:normal;
+}
+html[data-bus-v2="true"] #local-inspector button:hover { background:var(--ui-hover) }
+html[data-bus-v2="true"] #local-inspector .inspector-task { width:100%; text-align:left; padding:10px 0; border-top:1px solid var(--v2-hair) }
+html[data-bus-v2="true"] #local-inspector .inspector-task span { flex:1; min-width:0 }
+html[data-bus-v2="true"] #local-inspector .inspector-task small { max-width:35% }
+@media(prefers-reduced-motion:no-preference){
+  html[data-bus-v2="true"] .people button.pn svg { transition:transform .16s }
+  html[data-bus-v2="true"] #local-inspector.agent-opening { animation:agent-reveal .18s ease-out }
+  @keyframes agent-reveal { from { opacity:0; transform:translateY(-4px) } }
+}

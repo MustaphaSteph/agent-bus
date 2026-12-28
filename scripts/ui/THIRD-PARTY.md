@@ -6,6 +6,9 @@ MIT License
 
 Copyright (c) 2023 shadcn
 
+Provider icons: @lobehub/icons-static-svg (https://github.com/lobehub/lobe-icons)
+Copyright (c) 2023 LobeHub, MIT License. Trademarks belong to their owners.
+
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
 in the Software without restriction, including without limitation the rights

@@ -1,4 +1,8 @@
 import './picker';
+import './v2-shell';
+export { avatarMark, setAvatarRoster } from './v2-identity';
+export { timeline, handoff } from './v2-work';
+import { Overview, type OverviewProps } from './v2-overview';
 import './help';
 import { createRoot, type Root } from 'react-dom/client';
 import { type ReactNode, useState } from 'react';
@@ -77,4 +81,7 @@ export function table(host:HTMLElement,props:ScopeProps) {
 }
 export function memory(host:HTMLElement,props:MemoryProps) {
   mount(host,<Memory {...props}/>);
+}
+export function overview(host:HTMLElement,props:OverviewProps) {
+  mount(host,<Overview key={props.scope} {...props}/>);
 }

@@ -1,0 +1,86 @@
+html[data-bus-v2=true] {
+  & :is(.queue-bar,.ab-worklist,#work-timeline.work-drawer,#drawer .task-detail,.v2-events,.v2-handoff) {
+    font-family:Manrope,system-ui,sans-serif;
+    letter-spacing:0;
+    min-width:0;
+  }
+  & .queue-bar {padding-block:12px;gap:10px 16px}
+  & .queue-tabs button {color:var(--muted);font-weight:620}
+  & .queue-tabs button span {font-family:inherit;font-size:12px}
+  & .queue-tabs button[aria-pressed=true],& .ab-worklist .wl-action {
+    color:var(--ui-accent);background:var(--v2-tint);font-weight:700
+  }
+  & .queue-tabs button[aria-pressed=true] span {background:var(--accent-fill);color:var(--on-accent)}
+  & .queue-group #task-group,& .ab-worklist :is(.wl-search,select) {
+    font-family:inherit;border:1px solid var(--line);background-color:var(--bg);color:var(--text)
+  }
+  & :is(#task-results,#kanban) :is(.bempty,.lane-empty) {
+    margin:0;padding:18px 10px;color:var(--muted);border:1px dashed var(--line);
+    background:transparent;text-align:center;overflow-wrap:anywhere
+  }
+  & :is(#task-results,#kanban) :is(.owner,.task-owner) {
+    gap:7px;font-size:13px;line-height:1.5;overflow-wrap:anywhere;min-width:0
+  }
+  & :is(.task-byline strong,#work-owner,.task-owner.is-owned,.wl-owner[data-owner=assigned]) {
+    color:var(--text);font-weight:650
+  }
+  & .ab-worklist .wl-owner {min-width:0;overflow-wrap:anywhere}
+  & .ab-worklist .wl-owner[data-owner=none] {color:var(--muted)}
+  & .ab-worklist :is(.wl-pending,[data-wl-priority="1"]) {color:var(--amber)}
+  & .ab-worklist :is(.wl-state[data-state=failed],.wl-state[data-state=blocked],[data-wl-priority="2"]) {color:var(--red)}
+  & .ab-worklist :is(.wl-state[data-state=claimed],.wl-state[data-state=working]) {color:var(--ui-accent)}
+  & .ab-worklist .wl-state[data-state=completed] {color:var(--green)}
+  & .ab-worklist .wl-state {font-weight:620}
+  & .ab-worklist .wl-empty {gap:12px;font-size:14px;line-height:1.5;text-align:center}
+  & .ab-worklist .wl-empty svg {color:var(--ui-accent)}
+  & .ab-worklist .wl-action {white-space:normal;justify-content:center;max-width:100%}
+  & .ab-worklist .wl-action:hover {background:var(--accent-fill);color:var(--on-accent)}
+  & .ab-worklist tbody tr:focus-within {background:var(--v2-tint)}
+  & :is(#kanban,#task-results) :is(.task-controls,.inline-assignment) :is(button,select) {
+    min-height:36px;height:auto;max-width:100%;border-radius:6px;font:600 13px/1.45 Manrope,system-ui,sans-serif
+  }
+  & :is(#kanban,#task-results) :is(.task-controls,.inline-assignment) button:not(:disabled):hover,
+  & #task-results .inline-assignment button[type=submit]:only-child:not(:disabled),
+  & #kanban .task-controls [data-promote-task]:not(:disabled),
+  & #drawer .task-actions .primary:not(:disabled) {
+    background:var(--accent-fill);color:var(--on-accent);border-color:transparent
+  }
+  & :is(.queue-bar,#kanban,#task-results,#drawer .task-detail,#work-timeline.work-drawer) :is(button,summary,select):focus-visible {
+    outline:2px solid var(--ui-accent);outline-offset:2px
+  }
+  & :is(#work-timeline.work-drawer,#drawer .task-detail) {
+    background-color:var(--bg);color:var(--text);overflow-wrap:anywhere
+  }
+  & :is(#work-timeline #work-title,#drawer .task-detail .dk-title) {font-weight:720;line-height:1.35;text-wrap:pretty}
+  & :is(#work-timeline .work-fold,#drawer .task-sections>details)>summary {
+    min-height:44px;line-height:1.45;color:var(--text);font-weight:650
+  }
+  & :is(#work-timeline .work-fold,#drawer .task-sections>details)[open]>summary {color:var(--ui-accent)}
+  & :is(#drawer .task-warning,#work-blocker:not(:empty)) {
+    border-inline-start:3px solid var(--amber);background:color-mix(in srgb,var(--amber) 8%,transparent);
+    padding:12px;color:var(--text);line-height:1.6
+  }
+  & :is(#work-timeline .work-brief blockquote,#drawer .task-brief blockquote) {
+    background:var(--v2-fill);color:var(--text);border-inline-start:3px solid var(--ui-accent)
+  }
+}
+@media(prefers-reduced-motion:no-preference) {
+  html[data-bus-v2=true] {
+    & :is(.queue-tabs button,.wl-action,.ab-worklist tbody tr,#kanban .task-card,#task-results .tcard) {
+      transition:background-color .16s ease,border-color .16s ease,box-shadow .16s ease,color .16s ease
+    }
+    & :is(#work-timeline .work-chevron,#drawer .task-sections summary>svg) {transition:transform .16s ease}
+    & .v2-handoff[open]>pre {animation:bus-handoff-open .16s ease-out}
+  }
+}
+@keyframes bus-handoff-open {from{opacity:.5;transform:translateY(-3px)}}
+@media(max-width:700px) {
+  html[data-bus-v2=true] {
+    & .queue-bar {gap:5px}
+    & .queue-tabs button {min-height:42px}
+    & :is(#kanban,#task-results) :is(.task-controls,.inline-assignment) :is(button,select),
+    & .ab-worklist .wl-action {min-height:42px}
+    & :is(#kanban,#task-results) :is(.task-controls,.inline-assignment) select {font-size:16px}
+    & #drawer .task-detail .task-byline>span {min-width:0;flex-wrap:wrap;margin-inline:0}
+  }
+}

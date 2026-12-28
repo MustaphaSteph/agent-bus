@@ -1,0 +1,61 @@
+html[data-bus-v2=true] {
+  & .agent-filters:not([hidden]) {
+    display:flex; align-items:center; flex-wrap:wrap; gap:10px;
+    padding:14px 0; border-bottom:1px solid var(--line);
+  }
+  & .agent-filters :is(input,select), & .v2-events input[type=search] {
+    font:inherit; font-size:14px; color:var(--text); padding:8px 12px; min-height:40px;
+    max-width:100%; min-width:0; border:1px solid var(--line); border-radius:7px; background:var(--v2-fill);
+  }
+  & .agent-filters input { flex:1 1 210px; max-width:430px }
+  & .agent-filters select { flex:0 1 158px; cursor:pointer }
+  & .agent-filters output { margin-left:auto; font-size:13px; font-weight:600; color:var(--muted) }
+  & :is(.agent-filters,.v2-events) :is(input,select):focus {
+    border-color:var(--v2-green); outline:3px solid var(--v2-tint); outline-offset:0;
+  }
+  & .v2-events [role=group] button { min-height:36px; font-weight:600; padding:7px 10px }
+  & .v2-events [role=group] button[aria-pressed=true] { color:var(--v2-green); background:var(--v2-tint); font-weight:750 }
+  & .v2-events [role=group] button:hover { color:var(--text); background:var(--v2-fill) }
+  & .v2-events + ol > li[data-date]::after, & .v2-events + ul > li[data-date]::after {
+    color:var(--text); font-size:13px; font-weight:700; line-height:20px; letter-spacing:0;
+  }
+  & .v2-events + :is(ol,ul) .v2-event-link {
+    font-size:13px; color:var(--v2-green); font-weight:650; padding:4px 0; min-height:32px;
+  }
+  @media(max-width:560px){
+    & .agent-filters input { flex-basis:100%; max-width:none }
+    & .v2-events [role=group] button { padding:6px 8px }
+  }
+  @media(prefers-reduced-motion:no-preference){
+    & :is(.v2-events,.agent-filters) :is(button,input,select) { transition:background-color .16s,color .16s,border-color .16s }
+  }
+  & #mainBody > .agent-filters { margin-inline:var(--gutter) }
+  & .people :is(.person,.pgroup)[hidden] { display:none }
+  & .people .pgroup { margin:10px 0 24px }
+  & .people .pgroup > h3 { font-size:13px; font-weight:700; margin-bottom:6px }
+  & .people .pgroup > h3 span { color:var(--muted); background:var(--v2-fill); padding:2px 7px; border-radius:6px }
+  & .people .person { border-block:0; border-top:1px solid var(--v2-hair); gap:10px; padding:12px 4px }
+  & .people .person:has(.pn[aria-expanded=true]) { background:var(--v2-tint) }
+  & .people .person .pm { font-size:13px; color:var(--muted); line-height:1.5 }
+  & .people .person .pacts { gap:8px; min-width:0 }
+  & .people .person .ps {
+    font-size:12px; font-weight:650; border:0; padding:4px 8px; border-radius:6px;
+    background:var(--v2-fill); color:var(--text); text-transform:none;
+  }
+  & .people .person .ps:is(.listening,.working) { background:var(--v2-tint); color:var(--v2-green) }
+  & .people .person .ps.blocked { color:var(--red); background:color-mix(in srgb,var(--red) 9%,transparent) }
+  & .people .person .dangerbtn { order:5; background:none; border-color:transparent }
+  & .people .person .dangerbtn:hover { background:color-mix(in srgb,var(--red) 9%,transparent) }
+  & .activity-feed .tlitem { padding-block:14px; border-color:var(--v2-hair); gap:14px }
+  & .activity-feed .tlitem .tx { color:var(--text); font-size:14px; line-height:1.6 }
+  & .activity-feed .tlitem .tx .src {
+    display:block; font-size:12px; font-weight:700; color:var(--v2-green);
+    text-transform:capitalize; letter-spacing:0; margin-bottom:3px;
+  }
+  & .activity-feed .tlitem .tts { color:var(--muted); font-size:12px; margin-top:4px }
+  & .activity-feed details summary { cursor:pointer; color:var(--v2-green); font-weight:600 }
+  @media(max-width:980px){
+    & .people .person { grid-template-columns:34px minmax(0,1fr) }
+    & .people .person .pacts { grid-column:2; justify-content:flex-start; max-width:none; flex-wrap:wrap }
+  }
+}

@@ -5,7 +5,7 @@ import { WorkAttemptRead, WorkAttemptUpdate } from "../core/work-attempt.js";
 import { threadDigestSchema } from "../core/thread-digest.js";
 import { historySearchSchema } from "../core/history-search.js";
 import { messageWorkSchema } from "../core/message-work.js";
-import { collectGit, collectGitHistory, assertGitHubRepository } from "../git/collect.js";
+import { collectGit, collectGitHistory, assertGitHubRepository, assertCurrentGitHeads } from "../git/collect.js";
 import { collectGitHub } from "../git/github.js";
 const fullRevision = /^(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})$/;
 
@@ -346,6 +346,7 @@ export function registerCloudContextCommands(cloud: Command, host: () => string,
             if (revision!==undefined && (!snapshots.length || snapshots.some(s=>s.observation.head?.toLowerCase()!==revision)))
               throw new Error("Selected revision must match every collected worktree HEAD; no observations sent.");
             const provider = opts.github ? collectGitHub(opts.github, opts.githubTarget, undefined, revision) : undefined;
+            if (provider) assertCurrentGitHeads(opts.cwd, snapshots);
             for (const snapshot of snapshots) {
               if (controller.signal.aborted) break;
               const result = await call(host(), workspace, token, "git_observe", {

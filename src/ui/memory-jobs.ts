@@ -221,18 +221,115 @@ export async function memoryJobsPage(url: URL, read: Read, back: string, scopeNa
     return page(body+content+'</article>',back,scopeName);
   }
   const data=record(await read("memory_jobs",{...scope,limit:20,...(state?{state}:{}),...(review?{review}:{}),...(params.has("before_id")?{before_id:Number(params.get("before_id"))}:{})}));
-  if(data.enabled===false)return page('<p>Memory maintenance is off.</p>',back,scopeName);
+  if(data.enabled===false)return page('<p id="proposal-disabled">Memory maintenance is off.</p>',back,scopeName);
   if(data.enabled!==true || !Array.isArray(data.jobs) || data.jobs.length>20 || !data.jobs.every(raw=>{
     const j=record(raw);
     return matches(j) && (!state || state===j.state) && (!review || (j.state==="proposed" &&
       (review==="unreviewed"?!j.review:record(j.review).decision===review)));
   }))return unavailable();
-  const form='<form method="get">'+Object.entries(labels).map(([k,l])=>'<label>'+l+'<input name="'+k+'" value="'+esc(scope[k])+'"></label>').join('')+
+  const form='<form method="get" id="proposal-filters">'+Object.entries(labels).map(([k,l])=>'<label>'+l+'<input name="'+k+'" value="'+esc(scope[k])+'"></label>').join('')+
     '<label>State<select name="state"><option value="">All states</option>'+states.map(s=>'<option'+(s===state?' selected':'')+'>'+s+'</option>').join('')+'</select></label>'+
     '<label>Review<select name="review"><option value="">All reviews</option>'+Object.entries(reviewOptions).map(([k,l])=>'<option value="'+k+'"'+(k===review?' selected':'')+'>'+l+'</option>').join('')+'</select></label><button>Filter</button></form>';
   const jobs=Array.isArray(data.jobs)?data.jobs.map(record):[];
-  return page(form+'<p>Exact scope. A blank scope field matches unscoped work only.</p>'+(jobs.length?'<ul>'+jobs.map(j=>'<li><a href="'+
+  return page(form+'<p>Exact scope. A blank scope field matches unscoped work only.</p>'+(jobs.length?'<ul>'+jobs.map(j=>'<li data-proposal="'+esc(j.id)+'"><a href="'+
     urlFor({job_id:String(j.id)},["before_id"])+'">Job #'+esc(j.id)+'</a> · '+milestone(j.milestone)+'<div>Task #'+esc(j.task_id)+' · Event #'+esc(j.source_event_id)+' · '+
     (j.review?reviewLabel(record(j.review).decision):esc(j.state))+'</div>'+time(j.source_event_at)+'</li>').join('')+'</ul>':'<p>No jobs in this scope.</p>')+
-    (Number.isSafeInteger(data.next_before_id)?'<a href="'+urlFor({before_id:String(data.next_before_id)},["job_id"])+'">Older jobs</a>':''),back,scopeName);
+    (positive(data.next_before_id)?'<a data-older="'+data.next_before_id+'" href="'+urlFor({before_id:String(data.next_before_id)},["job_id"])+'">Older jobs</a>':''),back,scopeName);
 }
+
+// The standalone review page deliberately cannot be framed. Keep its forms,
+// tokens and draft lifecycle out of the dashboard. Read only the queue's text.
+export const memoryJobsClient = String.raw`
+function mountMemoryJobs(panel,{endpoint,params}) {
+  const root=panel.shadowRoot||panel.attachShadow({mode:"open"});
+  root.innerHTML='<style>'+
+    ':host{display:block;color:var(--text);background:var(--bg);font:inherit;overflow:auto}'+
+    ':host([hidden]),[hidden]{display:none!important}*{box-sizing:border-box;overflow-wrap:anywhere}'+
+    'header,.filters{display:flex;align-items:center;flex-wrap:wrap;gap:12px;padding:12px var(--page-inset,20px);border-bottom:1px solid var(--line)}'+
+    'header{min-height:var(--page-head,64px)}h1{font-size:var(--page-title,20px);margin:0 auto 0 0}'+
+    'label{display:grid;gap:4px;font-size:13px;color:var(--muted);min-width:0;flex:1 1 145px;max-width:260px}'+
+    'button,select{font:inherit;background:var(--bg);color:var(--text);padding:6px 10px;border:1px solid var(--line);border-radius:7px;min-height:38px;min-width:0;cursor:pointer}'+
+    'button:hover,select:hover{border-color:var(--ui-accent)}a{color:var(--ui-accent);font-weight:650;text-underline-offset:3px}'+
+    'main{padding:16px var(--page-inset,20px)}ul{list-style:none;padding:0;margin:0}li{border-bottom:1px solid var(--line);padding:15px 0}'+
+    'p{margin:6px 0 0;font-size:13px;line-height:1.6;color:var(--muted)}footer{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}'+
+    ':focus-visible{outline:2px solid var(--ui-accent);outline-offset:2px}'+
+    '</style><header><slot></slot><h1>Memory proposals</h1><button type="button">Refresh</button></header>'+
+    '<div class="filters"></div><main aria-live="polite"></main>';
+  const results=root.querySelector("main"),filters=root.querySelector(".filters"),refresh=root.querySelector("button");
+  const base=new URL(endpoint,location.origin);
+  base.search="";base.hash="";
+  const keys=["project","team","area"];
+  const source=params instanceof URLSearchParams ? params :
+    new URLSearchParams(Object.entries(params||{}).filter(([,v])=>v!=null));
+  if(base.origin!==location.origin || !base.pathname.endsWith("/memory-jobs") ||
+      !source.get("project")?.trim() || keys.some(k=>source.getAll(k).length>1 || ["*","__null__"].includes(source.get(k)))) {
+    results.textContent="Choose a project in the workspace header to view proposals.";
+    filters.hidden=refresh.hidden=true;
+    return ()=>root.replaceChildren();
+  }
+  for(const k of keys)if(source.get(k))base.searchParams.set(k,source.get(k));
+  function filter(label,options){
+    const field=document.createElement("label"),select=document.createElement("select");
+    field.append(label,select);filters.append(field);
+    for(const [value,text] of Object.entries(options))select.add(new Option(text,value));
+    select.onchange=()=>{pages.length=1;load()};
+    return select;
+  }
+  const pages=[null];
+  const state=filter("State",{"":"All states",pending:"Pending",claimed:"In progress",proposed:"Proposed"});
+  const review=filter("Review",{"":"All reviews",...${JSON.stringify(reviewOptions)}});
+  let controller;
+  async function load(){
+    controller?.abort();
+    controller=new AbortController();
+    const signal=controller.signal;
+    const url=new URL(base);
+    if(state.value)url.searchParams.set("state",state.value);
+    if(review.value)url.searchParams.set("review",review.value);
+    if(pages.at(-1))url.searchParams.set("before_id",pages.at(-1));
+    results.textContent="Loading proposals…";
+    try{
+      const response=await fetch(url,{signal,cache:"no-store",mode:"same-origin",redirect:"error"});
+      if(!response.ok)throw Error();
+      const html=await response.text();
+      if(signal.aborted)return;
+      const doc=new DOMParser().parseFromString(html,"text/html");
+      if(doc.querySelector("#proposal-disabled")){
+        results.textContent="Memory maintenance is off.";
+        return;
+      }
+      const form=doc.querySelector("#proposal-filters");
+      if(!form || [...keys,"state","review"].some(k=>form.elements.namedItem(k)?.value!==(url.searchParams.get(k)||"")))throw Error();
+      const list=document.createElement("ul");
+      for(const row of doc.querySelectorAll("[data-proposal]")){
+        const id=row.dataset.proposal;
+        if(!/^[1-9]\d*$/.test(id))throw Error();
+        const detail=new URL(url);
+        detail.searchParams.delete("before_id");
+        detail.searchParams.set("job_id",id);
+        const li=document.createElement("li"),link=document.createElement("a"),meta=document.createElement("p");
+        link.href=detail.href;link.target="_blank";link.rel="noopener";
+        link.textContent=row.querySelector("a").textContent;
+        link.setAttribute("aria-label",link.textContent+" (opens in a new tab)");
+        meta.textContent=[row.querySelector("div").textContent,row.querySelector("time")?.textContent].filter(Boolean).join(" · ");
+        li.append(link,meta);list.append(li);
+      }
+      const controls=document.createElement("footer");
+      function page(label,change){
+        const button=document.createElement("button");
+        button.type="button";button.textContent=label;button.onclick=()=>{change();load()};
+        controls.append(button);
+      }
+      if(pages.length>1)page("Newer proposals",()=>pages.pop());
+      const before=doc.querySelector("[data-older]")?.dataset.older;
+      if(before && /^[1-9]\d*$/.test(before))page("Older proposals",()=>pages.push(before));
+      results.replaceChildren(list.childElementCount?list:"No proposals match these filters.",controls);
+    }catch{
+      if(!signal.aborted)results.textContent="Could not load proposals. Try refreshing.";
+    }
+  }
+  refresh.onclick=load;
+  load();
+  return ()=>{controller?.abort();root.replaceChildren()};
+}
+`;

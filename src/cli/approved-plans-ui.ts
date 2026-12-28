@@ -184,15 +184,15 @@ export const approvedPlansHtml = `<!doctype html><html lang="en"><head><meta cha
 <p id="status" role="status" aria-live="polite"></p><p id="error" role="alert"></p>
 <div id="workspace" hidden><section><h2>Current approval</h2><div id="current"></div></section>
 <section id="plans" hidden><h2>Plans in this scope</h2><p id="plansNote" role="status"></p><ul id="planList" class="plan-list"></ul></section>
-<section><h2>Approve a revision</h2><form id="sourceForm" class="fields"><label>Plan knowledge key<input name="key" required maxlength="128"></label>
-<label>Expected knowledge version<input name="expected_knowledge_version" required type="number" min="1" step="1"></label>
-<label>Expected approval head ID<input name="expected_approval_id" required type="number" min="0" step="1"></label><button>Inspect full revision</button></form>
+<section><h2>Review a plan</h2><form id="sourceForm" class="fields"><label>Plan key<input name="key" required maxlength="128"></label>
+<label>Plan version<input name="expected_knowledge_version" required type="number" min="1" step="1"></label>
+<label>Current approval ID<input name="expected_approval_id" required type="number" min="0" step="1"></label><button>Inspect full revision</button></form>
 <div id="source"></div><form id="approvalForm" hidden><fieldset id="taskPicker"><legend>Tasks in this scope</legend><p id="pickerNote" role="status"></p><ul id="taskOptions" class="task-options"></ul></fieldset>
 <label>Declared task IDs (comma-separated or "none")<input name="task_ids" required maxlength="500" aria-describedby="idsError"></label><p id="idsError" role="alert" hidden></p>
 <label>Approval reason<textarea name="reason" required maxlength="1000"></textarea></label>
 <label class="check"><input name="reviewed" type="checkbox" required>I inspected the full exact revision and declare these affected tasks.</label><button class="primary">Preview approval</button></form></section>
-<section><h2>Task effects and reconciliation</h2><form id="effectsForm" class="fields"><label>Task ID<input name="task_id" required type="number" min="1" step="1"></label>
-<label>Expected approval head ID<input name="expected_approval_id" required type="number" min="1" step="1"></label><button>Inspect prior effects</button></form><div id="effects"></div>
+<section id="effectsSection" hidden><h2>Check work on an approved task</h2><form id="effectsForm" class="fields"><label>Task ID<input name="task_id" required type="number" min="1" step="1"></label>
+<label>Current approval ID<input name="expected_approval_id" required type="number" min="1" step="1"></label><button>Inspect prior effects</button></form><div id="effects"></div>
 <form id="reconcileForm" hidden><label>Effects inspection and reconciliation reason<textarea name="reason" required maxlength="1000"></textarea></label>
 <label class="check"><input name="reviewed" type="checkbox" required>I inspected prior effects and separately reconciled uncertain attempts.</label><button class="primary">Preview reconciliation</button></form></section>
 <section id="previewSection" hidden tabindex="-1"><h2>Change preview</h2><div id="preview"></div><form id="confirmForm"><label class="check"><input name="confirmed" type="checkbox" required>I confirm this exact change.</label><div class="actions"><button class="primary" id="confirm">Confirm change</button><button type="button" id="cancel">Cancel preview</button></div></form></section></div>
@@ -220,6 +220,7 @@ pre{white-space:pre-wrap;font:13px/1.6 ui-monospace,monospace;overflow-wrap:anyw
 [hidden]{display:none!important}
 @media(max-width:600px){main{padding:16px}header{gap:10px;margin-bottom:16px}button{width:100%;min-height:44px}input,textarea{font-size:16px}.check,.task-options label,summary{min-height:44px}}
 .fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) auto;gap:12px;align-items:end}
+#scope.embedded.header-scope{grid-template-columns:minmax(0,26rem)}
 #effectsForm{grid-template-columns:repeat(2,minmax(0,1fr)) auto}
 input::placeholder{color:var(--muted)}
 input[readonly]{border-color:transparent;background:none;color:var(--text);padding-inline:0;font-weight:600;text-overflow:ellipsis}
@@ -289,7 +290,8 @@ export const approvedPlansJs = String.raw`(() => {
     root.append(text('p',p.effect,'warning'));json(root,'Exact preview record',p);
   }
   function showCurrent(data){if(!sameScope(data.scope)||typeof data.write_token!=='string'||!/^[a-f0-9]{64}$/.test(data.write_token)||!Array.isArray(data.tasks))throw Error('Invalid scoped approval response.');token=data.write_token;const root=$('current');root.replaceChildren();
-    if(!data.current)root.append(text('p','No approval in this exact scope. Expected approval head: 0.'));
+    $('effectsSection').hidden=!data.current;
+    if(!data.current)root.append(text('p','No plan approved yet. Select a plan below or enter its key and version. The first approval starts from ID 0.'));
     else{const c=data.current,p=c.approval.plan;if(!sameScope(p))throw Error('Approval scope mismatch.');root.append(text('p','Approval #'+c.id+' / '+p.key+' v'+p.version+' / revision #'+p.revision_id),text('p',c.reason));json(root,'Exact approval and operator provenance',c);
       for(const gate of data.tasks){const row=text('p','Task #'+gate.task_id+' / '+(gate.needs_reconciliation?'Reconciliation required':'Reconciled')+(gate.reason?' / '+gate.reason:''));root.append(row);const button=text('button','Inspect effects for task #'+gate.task_id);button.type='button';button.onclick=()=>{field('effectsForm','task_id').value=gate.task_id;field('effectsForm','expected_approval_id').value=c.id;$('effectsForm').requestSubmit();};root.append(button);}
       if(data.approved_source){const details=document.createElement('details');details.append(text('summary','Approved full source revision'));showSource(details,data.approved_source);root.append(details);}}
@@ -359,9 +361,17 @@ export const approvedPlansJs = String.raw`(() => {
       $('pickerNote').textContent=!all.length?'No tasks in this exact project and team. Type none to approve without tasks.':total>shown.length?'Showing '+shown.length+' of '+total+' tasks. Type other IDs below.':'Select the tasks this plan affects. Declared tasks stay selected.';
     }catch(e){if(scope===ticket&&sourceRead===read)$('pickerNote').textContent=(e.message||'Tasks could not be listed.')+' Type task IDs below instead.';}
   }
-  $('scope').addEventListener('input',invalidate);
   const initial=new URLSearchParams(location.search),embedded=initial.get('embed')==='1';
+  const headerScope=embedded && parent!==window && parent.document.documentElement.dataset.busV2==='true';
   function scopeValue(key){return embedded && key!=='repo_id' ? initial.get(key) : field('scope',key).value;}
+  $('scope').addEventListener('input',event=>{
+    invalidate();
+    if(!headerScope || event.target!==field('scope','repo_id') || event.isComposing)return;
+    // An edit immediately retires any approval preview. Only the latest
+    // repository filter can trigger a read, never a preview or confirmation.
+    const ticket=generation;
+    setTimeout(()=>{if(ticket===generation)$('scope').requestSubmit();},300);
+  });
   $('scope').onsubmit=e=>{
     e.preventDefault();invalidate();
     scope={project:scopeValue('project'),team:scopeValue('team')||null,repo_id:scopeValue('repo_id')||null};
@@ -413,8 +423,14 @@ export const approvedPlansJs = String.raw`(() => {
   }
   if(embedded){
     $('scope').classList.add('embedded');
-    if(!scopeValue('project')||['project','team'].some(key=>initial.getAll(key).length>1||/[*\r\n]/.test(initial.get(key)||''))){
+    if(!scopeValue('project')||['project','team','repo_id'].some(key=>initial.getAll(key).length>1||
+      initial.get(key)==='__null__'||/[*\r\n]/.test(initial.get(key)||''))){
       $('scope').hidden=true;$('error').textContent='Choose an exact project and, optionally, a team in the cockpit.';return;
+    }
+    if(headerScope){
+      $('scope').classList.add('header-scope');
+      for(const key of ['project','team'])field('scope',key).closest('label').hidden=true;
+      $('scope').querySelector('button').hidden=true;
     }
   }
   if(field('scope','project').value)$('scope').requestSubmit();

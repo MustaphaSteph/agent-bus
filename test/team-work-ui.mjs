@@ -56,6 +56,16 @@ try {
     await draft.waitFor();
     assert.equal(await draft.inputValue(),"@"+one+" ");
     await draft.fill("@"+one+" Verify the release notes");
+    if(width===1440){
+      await page.getByRole("button",{name:"Profile and agent icons"}).click();
+      const dialog=el(".v2-profile-dialog");
+      await dialog.locator("select").first().selectOption(one);
+      await dialog.getByLabel('Mascot family').selectOption('codex');
+      await dialog.getByText("Coder",{exact:true}).click();
+      await dialog.getByText("Save",{exact:true}).click();
+      assert.equal(await draft.inputValue(),"@"+one+" Verify the release notes");
+      await el('#mainHead .bus-mark[data-mark="pal-codex-2"],.v2c-face .bus-mark[data-mark="pal-codex-2"]').first().waitFor();
+    }
     const file = {name:"release.md",mimeType:"text/markdown",buffer:Buffer.from("# Release checklist")};
     await el("#mainFoot input[type=file]").setInputFiles(file);
     await el("#mainFoot [data-remove]").waitFor();
@@ -85,8 +95,8 @@ try {
     await page.getByText("Check release notes",{exact:true}).first().waitFor();
     await shot("board");
     await goto("overview");
-    await el(".work-line .line-owner").filter({hasText:two}).waitFor();
-    await el(".scores button").filter({hasText:"Ready"}).click();
+    await el(".v2-line").filter({hasText:"Check release notes"}).filter({hasText:two}).first().waitFor();
+    await el(".v2-more").filter({hasText:"Ready"}).click();
     await page.getByText("No ready tasks.",{exact:true}).waitFor();
     const queue = name => el('[data-task-queue="'+name+'"]');
     await queue("backlog").click();

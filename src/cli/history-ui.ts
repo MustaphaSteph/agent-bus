@@ -75,6 +75,8 @@ dd{margin:0;font-size:13px}
 `;
 
 const css = searchCss + `
+.history.embed form>.fields{grid-template-columns:repeat(2,minmax(0,1fr))}
+.history.embed [data-search-state]:not(:empty){margin-top:12px;color:var(--muted)}
 .query-row{grid-template-columns:150px 1fr auto}
 .filters{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px;font-size:12px}
 .filters details{flex:1}
@@ -110,6 +112,7 @@ function scopeParams(p: URLSearchParams) {
 }
 
 function scopeLine(p: URLSearchParams) {
+  if (p.get("embed") === "1") return p.get("area") ? `<span class="meta">Area: ${e(p.get("area"))}</span>` : "";
   return `<div class="scope"><span>Project <strong>${e(p.get("project"))}</strong></span><span>Team <strong>${e(p.get("team") || "Unteamed")}</strong></span><span>Area <strong>${e(p.get("area") || "No area")}</strong></span></div>`;
 }
 
@@ -128,11 +131,13 @@ function form(p: URLSearchParams, initial = false) {
   const select = (name: string, label: string, values: string[]) => `<label>${label}<select name="${name}" aria-label="${label}">${values.map(v => `<option value="${v}"${p.get(name) === v ? " selected" : ""}>${v}</option>`).join("")}</select></label>`;
   const advanced = ["thread_id","file_path","commit","goal_id","task_id","since_ms","until_ms","since_utc","until_utc","status","limit"].some(k => p.get(k) && !(k === "since_ms" && p.get(k) === "0"));
   const embed = p.get("embed") === "1";
-  const lock = embed ? "readonly" : "";
+  const scope = embed
+    ? ["project","team"].map(key => `<input type="hidden" name="${key}" value="${e(p.get(key) ?? "")}">`).join("")
+    : input("project","Exact project","required") + input("team","Team",'placeholder="Unteamed only"');
   return `<form action="/history/search" method="get" autocomplete="off">
     ${embed ? '<input type="hidden" name="embed" value="1">' : ""}
     <div class="query-row">${select("kind","Source",["message","decision"])}${input("query","Search",'type="search" maxlength="300" placeholder="Words or a phrase" aria-label="Literal text"')}<button class="primary">${icons.search}Search history</button></div>
-    <div class="fields">${input("project","Exact project","required "+lock)}${input("team","Team",'placeholder="Unteamed only" '+lock)}${input("area","Area",'placeholder="No area only"')}${input("agent","Agent",'placeholder="Any agent"')}</div>
+    <div class="fields">${scope}${input("area","Area",'placeholder="No area only"')}${input("agent","Agent",'placeholder="Any agent"')}</div>
     <div class="filters"><details ${advanced ? "open" : ""}><summary>More filters</summary><div class="fields">${input("thread_id","Thread ID")}${select("status","Decision status",["active","superseded","all"])}
     ${input("file_path","Cited file path",'maxlength="1024"')}${input("commit","Cited commit",'maxlength="64"')}
     ${input("task_id","Linked task ID",'type="number" min="1" step="1"')}${input("goal_id","Linked goal ID")}${dateInput("since","From (UTC, inclusive)")}${dateInput("until","Before (UTC, exclusive)")}
@@ -160,9 +165,69 @@ function form(p: URLSearchParams, initial = false) {
       document.getElementById('clear').href=url;
     }
     f.addEventListener('invalid',event=>{const details=event.target.closest('details');if(details)details.open=true;},true);
-    f.addEventListener('input',invalidate);
-    f.addEventListener('change',invalidate);</script>`;
+    if(!f.elements.embed){
+      f.addEventListener('input',invalidate);
+      f.addEventListener('change',invalidate);
+    }</script>${embed ? liveHistory : ""}`;
 }
+
+// The parent replaces the frame on a header switch. Never discover a fallback
+// project or team here; an omitted team means only records with no team.
+const liveHistory = `
+  <p role="status" data-search-state></p>
+  <script>
+  (()=>{
+    const state=document.querySelector('[data-search-state]');
+    const scope=new URLSearchParams(location.search);
+    let timer, pending, lastFilters;
+    function cancel(){
+      clearTimeout(timer);
+      pending?.abort();
+    }
+    async function search(){
+      const request=pending=new AbortController();
+      state.textContent='Searching…';
+      const url=new URL(f.action);
+      url.search=new URLSearchParams(new FormData(f));
+      url.searchParams.set('project',scope.get('project'));
+      url.searchParams.set('team',scope.get('team')||'');
+      try{
+        const response=await fetch(url,{signal:request.signal,cache:'no-store',redirect:'error'});
+        const html=await response.text();
+        if(request.signal.aborted)return;
+        const doc=new DOMParser().parseFromString(html,'text/html');
+        const result=doc.getElementById('historyResults');
+        if(!response.ok||!result){
+          state.textContent=doc.querySelector('[role=alert]')?.textContent||'Check your filters and try again.';
+          return;
+        }
+        history.replaceState(null,'',url);
+        state.after(result);
+        state.textContent='';
+      }catch{
+        if(!request.signal.aborted)state.textContent='Could not load results. Search again to retry.';
+      }
+    }
+    function schedule(event){
+      // On blur a text input emits change after input. Removing the results a
+      // second time here would swallow a click on the very link being opened.
+      mode();
+      const filters=new URLSearchParams(new FormData(f)).toString();
+      if(!event.isComposing&&filters===lastFilters)return;
+      lastFilters=event.isComposing?undefined:filters;
+      cancel();
+      invalidate();
+      document.querySelector('main > [role=alert]')?.remove();
+      state.textContent='';
+      if(event.isComposing||!f.matches(':valid'))return;
+      timer=setTimeout(search,300);
+    }
+    f.addEventListener('input',schedule);
+    f.addEventListener('change',schedule);
+    f.addEventListener('submit',cancel);
+    window.addEventListener('pagehide',cancel);
+  })();
+  </script>`;
 
 function excerpt(text: string, query: string | null) {
   if (!query) return e(text);

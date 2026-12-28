@@ -20,6 +20,7 @@ const next = (html:string)=>/data-context-cursor="([^"]+)"/.exec(html)?.[1];
 
 try {
   bus.register({name:"writer", ...scope});
+  bus.register({name:"other-writer",project:"other",team:scope.team});
   for (const [i,key] of keys.entries()) bus.writeKnowledge({...row,key,title:key,pinned:i===20});
   for (const [key,patch] of Object.entries({other:{project:"other"},unteamed:{team:undefined},repo:{repo_id:"elsewhere"},
     path:{paths:["src/other.ts"]},kind:{kind:"plan" as const},status:{status:"archived" as const},
@@ -70,18 +71,18 @@ try {
           await page.goto(base+"/#p=rank-ui&t=editors&v=knowledge");
           const form=page.locator("#ctxForm"),box=page.locator("#ctxResults"),order=form.getByLabel("Search order");
           await form.getByText("More filters",{exact:true}).click();
-          const q=form.getByLabel("Search",{exact:true}),project=form.getByLabel("Project",{exact:true});
-          const apply=form.getByRole("button",{name:"Apply"}),more=box.getByRole("button",{name:"Next results"});
+          const q=form.getByLabel("Search",{exact:true}),project=page.locator("#project-picker");
+          const more=box.getByRole("button",{name:"Next results"});
           const keysOnPage=()=>box.locator("[data-knowledge-key]").evaluateAll(nodes=>nodes.map(n=>n.getAttribute("data-knowledge-key")));
           const item=(key:string)=>box.locator('[data-knowledge-key="'+key+'"]');
           await more.waitFor();assert.equal(await order.inputValue(),"recent");assert(!requests.at(-1)!.has("order"));
           await order.selectOption("relevance");await q.fill("  ");
-          const count=requests.length;await apply.click();
+          const count=requests.length;await q.press("Enter");
           assert.equal(await q.evaluate(el=>el.checkValidity()),false);assert.equal(requests.length,count);
           await q.fill(filters.query);await form.getByLabel("Repository").fill(scope.repo_id);
           await form.getByLabel("Cited commit").fill(filters.commit);await form.getByLabel("Path",{exact:true}).fill(filters.path);
           await form.getByLabel("Kind").selectOption(filters.kind);await form.getByLabel("Status",{exact:true}).selectOption(filters.status);
-          await apply.click();await box.getByText(label,{exact:true}).waitFor();await more.waitFor();
+          await box.getByText(label,{exact:true}).waitFor();await more.waitFor();
           let batch=await keysOnPage();const browserKeys=[...batch];
           while(await more.count()){
             const cursor=await more.getAttribute("data-context-cursor");
@@ -91,16 +92,17 @@ try {
             batch=await keysOnPage();assert(batch.length && batch.every(k=>!browserKeys.includes(k)));browserKeys.push(...batch);
           }
           assert.deepEqual(browserKeys.sort(),[...keys].sort());
-          await apply.click();await more.waitFor();
+          await q.press("Enter");await more.waitFor();
           // Editing a result from the current window makes the outstanding cursor stale.
           const old=bus.getKnowledge({...scope,key:"entry-20"})!;
           bus.writeKnowledge({...row,key:old.key,title:old.title,pinned:true,expected_version:old.version});
           await more.click();await box.getByText(/stale|restart/i).waitFor();assert(!/No knowledge entries/.test(await box.innerText()));
-          await apply.click();await more.waitFor();assert(!requests.at(-1)!.has("rank_cursor"));
-          // Even a silent form edit (e.g. autofill) must not pair another scope with the previous cursor.
-          await project.evaluate(el=>{el.value="other";});await more.click();await item("other").waitFor();
+          await q.press("Enter");await more.waitFor();assert(!requests.at(-1)!.has("rank_cursor"));
+          // A silent filter edit (e.g. autofill) must not reuse the previous cursor.
+          const pathFilter=form.getByLabel("Path",{exact:true});
+          await pathFilter.evaluate(el=>{el.value="src/other.ts";});await more.click();await item("path").waitFor();
           assert(!requests.at(-1)!.has("rank_cursor"));assert.equal(await more.count(),0);
-          await project.fill(scope.project);await apply.click();await more.waitFor();
+          await pathFilter.fill(filters.path);await more.waitFor();
           let release!:()=>void;const hold=new Promise<void>(resolve=>{release=resolve;});
           const paging=(url:string)=>new URL(url).pathname===path && new URL(url).searchParams.has("rank_cursor");
           await page.route("**/api/context/knowledge?**",async route=>{
@@ -110,7 +112,7 @@ try {
           });
           try {
             await Promise.all([page.waitForRequest(r=>paging(r.url())),more.click()]);
-            await project.fill("other");await apply.click();await item("other").waitFor();
+            await project.selectOption("other");await item("other").waitFor();
           } finally {release();}
           await page.waitForLoadState("networkidle");assert.deepEqual(await keysOnPage(),["other"]);
           assert(!(await box.innerText()).includes("stale error sentinel"));

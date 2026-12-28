@@ -29,6 +29,7 @@ const query=(fields:object)=>new URLSearchParams(Object.entries(fields).filter((
 const nextParams=(html:string)=>Object.fromEntries(new URLSearchParams(html.match(/data-recovery-page="([^"]+)"/)![1]!.replaceAll("&amp;","&")));
 try{
   bus.register({name:"worker",project:scope.project,team:scope.team,area:"work",session_id:"fixture-session"});
+  bus.register({name:"other-agent",project:scope.project,team:"other"});
   const task=bus.createTask({project:scope.project,team:scope.team,area:"work",requested_by:"worker",title:"PRIVATE-TASK-TITLE "+hostile});
   bus.assignTask({task_id:task.id,to_agent:"worker"});
   const work={project:scope.project,team:scope.team,area:"work",task_id:task.id,agent:"worker",session_id:"fixture-session"};
@@ -73,6 +74,8 @@ try{
     reservation:{id:124,version:1,holder:"worker",expires_at:Number.MAX_SAFE_INTEGER,path_count:1},
     delivery:{pushed:{id:125,version:1,observation_id:1,outcome:"unknown",observed_at:Number.MAX_SAFE_INTEGER,result_revision:null,integration_method:null},integrated:null}}]};
   const rendered=renderGitAttention(extreme,query(input));
+  assert.match(rendered,/class="git-report-strip" hidden/);
+  assert.match(rendered,/Reported: push unknown \/ integration unknown/);
   assert.match(rendered,/Read at Unknown/);assert.match(rendered,/Freshness at read<\/dt><dd>Unknown/);
   assert.match(rendered,/Finished<\/dt><dd>Unknown/);assert.match(rendered,/Expired at<\/dt><dd>Unknown/);
   assert.match(rendered,/Observed<\/dt><dd>Unknown/);
@@ -90,6 +93,8 @@ try{
     assert.equal(r.headers.get("cache-control"),"no-store");return (await r.json()).html as string;
   };
   const html=await read();
+  assert.match(html,/Stale at read/);
+  assert.match(html,/Uncommitted changes/);
   for(const text of ["Inventory is incomplete","Candidates inspected on this page","not a live filesystem","not clearance",
     "Snapshot reported local changes","Ahead of the cached upstream","Stale / current state unknown","detached HEAD","Evidence for the selected target is unknown"])
     assert(html.includes(text),text);
@@ -138,14 +143,14 @@ try{
           const r=route.request(),u=new URL(r.url());assert.equal(u.origin,base,"never fetch evidence URLs");
           assert.equal(r.method(),"GET","recovery and attempts must be strictly read-only");reads.push(u);return route.continue();
         });
-        const form=page.locator("#ctxForm"),box=page.locator("#ctxResults"),apply=form.getByRole("button",{name:"Apply",exact:true});
+        const form=page.locator("#ctxForm"),box=page.locator("#ctxResults");
         const section=form.getByLabel("Review section",{exact:true}),repo=form.getByLabel("Repository",{exact:true}),targetInput=form.getByLabel("Target ref",{exact:true});
         const mode=form.getByLabel("Git view",{exact:true});
         try{
           await page.goto(base+"/#p=recovery&t=dev&v=git");
           await mode.selectOption("git-attention");await box.getByText(/Select an exact repository and target/).waitFor();
           assert.equal(reads.filter(u=>u.pathname===path).length,0);
-          await repo.fill(scope.repo_id);await targetInput.fill(target);await apply.focus();await page.keyboard.press("Enter");
+          await repo.fill(scope.repo_id);await targetInput.fill(target);await targetInput.press("Enter");
           await box.getByRole("heading",{name:"Recovery review / Worktrees",exact:true}).waitFor();
           assert.equal(await box.locator("img,script").count(),0);assert(!/PRIVATE-|FOREIGN-/.test(await box.innerText()));
           assert(await form.evaluate(el=>el.scrollWidth<=el.clientWidth+1&&el.getBoundingClientRect().right<=innerWidth+1));
@@ -158,12 +163,12 @@ try{
           const worktreeRequest=reads.filter(u=>u.pathname==="/api/context/git"&&u.searchParams.has("clone_id")).at(-1)!;
           assert.equal(worktreeRequest.searchParams.get("repo_id"),scope.repo_id);assert.equal(worktreeRequest.searchParams.get("worktree_id"),"clean");
           await cleanRow.getByRole("button",{name:"Inspect worktree",exact:true}).click();
-          await form.getByLabel("Page budget (characters)",{exact:true}).fill("512");await apply.click();
+          await form.getByLabel("Page budget (characters)",{exact:true}).fill("512");
           await box.getByText(/Next record exceeds this page budget/).waitFor();
           await box.getByRole("button",{name:/Load next record/}).click();await box.locator(".ctx-recovery-item").first().waitFor();
           assert.equal(reads.filter(u=>u.pathname===path).at(-1)!.searchParams.has("before_cursor"),false);
           await form.getByLabel("Page budget (characters)",{exact:true}).fill("12000");
-          await section.selectOption("expired_reservations");await apply.click();await box.getByText(/No qualifying records in this candidate window/).waitFor();
+          await section.selectOption("expired_reservations");await box.getByText(/No qualifying records in this candidate window/).waitFor();
           const pattern="**/api/context/git-attention?**";
           await page.route(pattern,route=>route.fulfill({status:500,json:{error:{message:"Temporary recovery read failure"}}}),{times:1});
           await box.getByRole("button",{name:"Continue recovery review",exact:true}).click();
@@ -173,7 +178,7 @@ try{
           await box.getByRole("heading",{name:"Expired reservation #"+expired!.id,exact:true}).waitFor();
           await box.getByRole("button",{name:"Inspect reservation",exact:true}).click();
           await box.getByText("src/"+hostile+".ts",{exact:true}).waitFor();assert.equal(await box.locator("img").count(),0);
-          await section.selectOption("completed_tasks");await apply.click();
+          await section.selectOption("completed_tasks");
           const taskRow=box.locator(".ctx-recovery-item").filter({has:page.getByRole("heading",{name:"Task recorded completed #"+task.id,exact:true})});
           await taskRow.getByText(head,{exact:true}).waitFor();assert.equal(await taskRow.getByText(later,{exact:true}).count(),2,"only cached upstream/target, not substituted finish HEAD");
           await taskRow.getByRole("button",{name:"Inspect delivery evidence",exact:true}).click();
@@ -199,13 +204,18 @@ try{
             await page.route(pattern,async route=>{const response=await route.fetch();entered();await hold;
               await route.fulfill(width===375?{status:500,json:{error:{message:"STALE RECOVERY FAILURE"}}}:{response});},{times:1});
             try{
-              await apply.click();await begun;
+              await targetInput.press("Enter");await begun;
               if(filter==="section")await section.selectOption("worktrees");
-              else await form.locator(`[name=${filter}]`).fill(filter==="target_ref"?"refs/heads/unobserved":filter==="repo_id"?"other":"other");
-              await box.getByText("Apply the selected scope.",{exact:true}).waitFor();
+              else if(filter==="team"){
+                await page.locator("#team-picker").selectOption("other");
+                await mode.selectOption("git-attention");
+                await repo.fill(scope.repo_id);await targetInput.fill(target);
+              }else await form.locator(`[name=${filter}]`).fill(filter==="target_ref"?"refs/heads/unobserved":"other");
+              await box.getByRole("region",{name:"Recovery review",exact:true}).waitFor();
             }finally{release();}
-            await page.waitForLoadState("networkidle");assert.equal(await box.innerText(),"Apply the selected scope.");
-            await apply.click();await box.getByRole("region",{name:"Recovery review",exact:true}).waitFor();
+            await page.waitForLoadState("networkidle");
+            assert.doesNotMatch(await box.innerText(),/STALE RECOVERY FAILURE/);
+            await box.getByRole("region",{name:"Recovery review",exact:true}).waitFor();
             assert(!reads.filter(u=>u.pathname===path).at(-1)!.searchParams.has("before_cursor"));
           }
           assert.deepEqual(errors,[]);console.log(`PASS Chrome ${width}px: keyboard, sparse/budget/error paging, exact read-only inspect links, stale filter success/error and responsive wrapping`);

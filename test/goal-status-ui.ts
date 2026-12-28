@@ -164,9 +164,8 @@ try {
     await editor.getByRole("button", { name: "Save goal", exact: true }).click(); await editor.waitFor({ state: "detached" });
     assert.equal(bus.getGoalStatus({ ...scope, goal_id: "browser-created" }).record?.version, 1);
     const changeScope = async (project: string, team: string) => {
-      await page.locator('.viewitem[data-view="git"]').click(); await page.locator('.viewitem[data-view="knowledge"]').click();
-      const filters = page.locator("#ctxForm"); await filters.locator('[name="project"]').fill(project); await filters.locator('[name="team"]').fill(team);
-      await filters.getByRole("button", { name: "Apply", exact: true }).click();
+      await page.goto(origin + `/#p=${project}&t=${team||"__null__"}&v=knowledge`);
+      await page.waitForFunction((name:string) => document.querySelector<HTMLInputElement>("#ctxForm [name=project]")?.value===name,project);
     };
     const fillDraft = async (id: string) => {
       await page.getByRole("button", { name: "New goal", exact: true }).click(); await editor.waitFor();
@@ -196,7 +195,7 @@ try {
     await changeScope("atlas", "engineering");
     // A repository-scoped goal remains editable when discovered through an all-repositories view.
     bus.writeLocalGoalStatus({ ...human, ...scope, repo_id: "specific-repo", goal_id: "repo-goal", title: "Repository goal" });
-    await page.locator("#ctxForm").getByRole("button", { name: "Apply", exact: true }).click();
+    await page.locator("#ctxForm [name=query]").press("Enter");
     await page.getByRole("button", { name: "Repository goal", exact: true }).click();
     await page.getByRole("button", { name: "Edit goal", exact: true }).click();
     await editor.getByLabel("Current summary", { exact: true }).fill("Exact repo preserved");
@@ -251,7 +250,7 @@ try {
     assert.equal(await olderD.count(), 0);
     const decision = rows("decision").first();
     await decision.locator("summary").click();
-    await decision.getByText("Detailed rationale 7", { exact: true }).waitFor();
+    await decision.getByText("Why: Detailed rationale 7", { exact: true }).waitFor();
     await decision.getByRole("button", { name: "Supersedes #" + prior.id }).click();
     await decision.getByRole("heading", { name: "Original review policy" }).waitFor();
     releasePage(); await rows("question").nth(9).waitFor();

@@ -15,6 +15,7 @@ const filter = { ...scope, query: "needle", path: "src/a.ts", kind: "lesson", st
 
 try {
   bus.register({ name: "writer", project: scope.project, team: scope.team });
+  bus.register({ name: "other-writer", project: "other", team: scope.team });
   const entry = { ...scope, by_agent: "writer", expected_version: 0, kind: "lesson" as const, status: "active" as const,
     summary: "needle", content: "Reported ref " + short, paths: [filter.path], evidence: [{source: "commit" as const, ref: short}] };
   const write = (key: string, patch: Partial<Parameters<typeof bus.writeKnowledge>[0]> = {}) =>
@@ -68,7 +69,6 @@ try {
       const form = page.locator("#ctxForm"), results = page.locator("#ctxResults");
       await form.getByText("More filters", {exact: true}).click();
       const cited = form.getByLabel("Cited commit", {exact: true});
-      const apply = form.getByRole("button", {name: "Apply", exact: true});
       const item = (key: string) => results.locator('[data-knowledge-key="' + key + '"]');
       await form.getByLabel("Repository").fill(scope.repo_id);
       await form.getByLabel("Search", {exact:true}).fill(filter.query);
@@ -78,18 +78,18 @@ try {
       for (const invalid of ["abcdef", long+"a", "abcdefg"]) {
         await cited.fill(invalid);
         const count = requests.length;
-        await apply.click(); assert.equal(await cited.evaluate(el => el.validity.patternMismatch), true);
+        await cited.press("Enter"); assert.equal(await cited.evaluate(el => el.validity.patternMismatch), true);
         assert.equal(requests.length, count);
       }
-      await cited.fill(filter.commit); await apply.click(); await item("hit-31").waitFor();
+      await cited.fill(filter.commit); await item("hit-31").waitFor();
       await results.getByRole("button",{name:"Next results"}).click(); await item("hit-0").waitFor();
       const next = requests.at(-1)!.searchParams;
       for (const [k,v] of Object.entries(filter)) assert.equal(next.get(k),v);
       assert(next.has("before_cursor"));
-      await cited.fill(long); await apply.click(); await item("long-only").waitFor();
+      await cited.fill(long); await item("long-only").waitFor();
       assert(!requests.at(-1)!.searchParams.has("before_cursor"));
       assert.equal(await results.locator("[data-knowledge-key]").count(),1);
-      await cited.fill(""); await apply.click(); await item("text-only").waitFor();
+      await cited.fill(""); await item("text-only").waitFor();
       assert(!requests.at(-1)!.searchParams.has("commit"));
       await cited.fill(short);
       await form.getByLabel("View").selectOption("changes");
@@ -111,9 +111,8 @@ try {
         const response = await route.fetch(); await held; await route.fulfill({response});
       });
       try {
-        await cited.fill(short);
-        await Promise.all([page.waitForRequest(r => isOldRequest(r.url())),apply.click()]);
-        await form.getByLabel("Project",{exact:true}).fill("other"); await apply.click();
+        await Promise.all([page.waitForRequest(r => isOldRequest(r.url())),cited.fill(short)]);
+        await page.locator("#project-picker").selectOption("other");
         await item("other-project").waitFor();
       } finally { release(); }
       await page.waitForLoadState("networkidle");

@@ -192,13 +192,9 @@ try {
     assert.equal(cancelled.question.state, "cancelled"); assert.equal(cancelled.events[0]!.operator_override, 1);
 
     const changeScope = async (project: string) => {
-      await page.locator('.viewitem[data-view="git"]').click();
-      await page.locator('.viewitem[data-view="knowledge"]').click();
-      const filters = page.locator("#ctxForm");
-      await filters.locator('[name="project"]').fill(project);
-      await filters.locator('[name="team"]').fill("core");
-      await filters.getByLabel("View", { exact: true }).selectOption("questions");
-      await filters.getByRole("button", { name: "Apply", exact: true }).click();
+      await page.goto(origin + `/#p=${project}&t=core&v=questions`);
+      await page.waitForFunction((name:string) => document.querySelector<HTMLSelectElement>("#project-picker")?.value===name &&
+        document.querySelector<HTMLInputElement>("#ctxForm [name=project]")?.value===name,project);
     };
     const draft = async (question: string) => {
       await page.getByRole("button", { name: "New question", exact: true }).click();

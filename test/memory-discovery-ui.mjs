@@ -85,7 +85,6 @@ try {
   await results.getByText("Inside memo").waitFor();
   assert.doesNotMatch(await results.innerText(), /Bound memo|Draft memo|Outside|Other memo|Unassigned memo/);
   await page.locator("#ctxForm [name=repo_id]").fill("app");
-  await page.locator("#ctxForm [type=submit]").click();
   await results.getByText("No pinned entries match these filters.").waitFor();
   assert.doesNotMatch(await results.innerText(), /Inside memo|Bound memo/);
   await page.locator("[data-browse=brief]").click();

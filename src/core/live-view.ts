@@ -50,11 +50,28 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 */
 function mountLivePlans(panel,host) {
 const root=panel.shadowRoot||panel.attachShadow({mode:"open"});
+// The live view is a shadow tree, so its stylesheet cannot select the outer html.
+const v2=document.documentElement.matches('html[data-bus-v2="true"]');
+const embedded=v2 && panel.id==="plan-panel" && !!document.getElementById("project-picker");
+panel.toggleAttribute("data-plan-v2",v2);
+// Reflect the explicit choice without rebuilding the plan or interrupting a draft.
+function syncTheme(){
+  const theme=document.documentElement.dataset.theme;
+  if(theme==="light"||theme==="dark")panel.dataset.planTheme=theme;
+  else panel.removeAttribute("data-plan-theme");
+}
+const themeObserver=v2?new MutationObserver(syncTheme):null;
+if(themeObserver){
+  syncTheme();
+  themeObserver.observe(document.documentElement,{attributes:true,attributeFilter:["data-theme"]});
+}
 const paths=${JSON.stringify(icons)};
 const icon=(name,size=16)=>'<svg aria-hidden="true" width="'+size+'" height="'+size+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">'+paths[name]+'</svg>';
 const action=(id,title,glyph)=>'<button id="'+id+'" title="'+title+'" aria-label="'+title+'">'+icon(glyph,17)+'</button>';
 root.innerHTML='<link rel="stylesheet" href="/plans.css"><link rel="stylesheet" href="/ui-kit.css"><header><slot></slot><a id="home">'+icon("list-checks",19)+'Live plans</a><span class="divider">/</span><button id="location" aria-controls="picker" aria-expanded="false"></button><div class="tools"><span id="fresh" role="status"></span>'+action("refresh","Refresh plan","refresh-cw")+action("copy","Copy link","link")+'</div></header>'+
-  '<div id="scroll"><form id="picker" hidden><label>Project<input required name="project" maxlength="128"></label><label>Team<input name="team" placeholder="Unteamed" maxlength="128"></label><label>Repository<input name="repo_id" placeholder="All" maxlength="128"></label><button class="primary">Open</button></form>'+
+  '<div id="scroll"><form id="picker" hidden>'+
+  (embedded?'':'<label>Project<input required name="project" maxlength="128"></label><label>Team<input name="team" placeholder="Unteamed" maxlength="128"></label>')+
+  '<label>Repository<input name="repo_id" placeholder="All" maxlength="128"></label><button class="primary">Open</button></form>'+
   '<div id="notice" role="status"></div><div id="body"></div></div>';
 const menu=panel.querySelector("#plan-menu");
 if(menu)menu.innerHTML=icon("menu",19);
@@ -65,7 +82,18 @@ const status=s=>escape(s).replaceAll("_"," ");
 const scope={};
 for(const name of ["project","team","repo_id"]){
   const value=params.get(name);
-  if(value){scope[name]=value;el("picker").elements.namedItem(name).value=value}
+  if(value){
+    scope[name]=value;
+    const field=el("picker").elements.namedItem(name);
+    if(field)field.value=value;
+  }
+}
+if(embedded && (!scope.project || ["project","team"].some(k=>params.getAll(k).length>1 ||
+    scope[k]==="*" || scope[k]==="__null__" || (scope[k] && !scope[k].trim())))){
+  delete scope.project;
+  el("notice").textContent="Choose a project in the workspace header to see live plans.";
+  el("location").hidden=true;
+  root.querySelector(".divider").hidden=true;
 }
 const key=params.get("plan_key");
 const url=plan=>{const p=new URLSearchParams(scope);if(plan)p.set("plan_key",plan);if(host.workspace)p.set("workspace",host.workspace);return "/plans?"+p};
@@ -79,18 +107,28 @@ function openLink(e){
 el("home").onclick=openLink;
 const approval=new URL(host.approval,location.origin);
 for(const [k,v] of Object.entries(scope))approval.searchParams.set(k,v);
-el("home").href=url();
-const scopeLabel=scope.project?scope.project+" / "+(scope.team||"Unteamed")+" / "+(scope.repo_id||(key?"Project plan":"All repositories")):"Choose a project";
+if(!embedded || scope.project)el("home").href=url();
+const repoLabel=scope.repo_id||(key?"Project plan":"All repositories");
+const scopeLabel=embedded?repoLabel:scope.project?scope.project+" / "+(scope.team||"Unteamed")+" / "+repoLabel:"Choose a project";
 el("location").innerHTML='<span>'+escape(scopeLabel)+'</span>'+icon("chevron-down",14);
 el("location").title=scopeLabel;
-el("location").setAttribute("aria-label","Change project, team or repository: "+scopeLabel);
+el("location").setAttribute("aria-label",(embedded?"Change repository: ":"Change project, team or repository: ")+scopeLabel);
 function picker(open){
   el("picker").hidden=!open;
   el("location").setAttribute("aria-expanded",String(open));
 }
-picker(!scope.project);
+picker(!embedded && !scope.project);
 el("location").onclick=()=>{picker(el("picker").hidden);if(!el("picker").hidden)el("picker").querySelector("input").focus()};
-el("picker").onsubmit=e=>{e.preventDefault();for(const [k,v] of new FormData(e.target)){delete scope[k];if(v.trim())scope[k]=v.trim()}navigate(url())};
+el("picker").onsubmit=e=>{
+  e.preventDefault();
+  if(embedded && !scope.project)return;
+  const next=new URL(url(),location.origin).searchParams;
+  for(const [k,v] of new FormData(e.target)){
+    if(embedded && k!=="repo_id")continue;
+    if(v.trim())next.set(k,v.trim());else next.delete(k);
+  }
+  host.navigate(next);
+};
 el("refresh").onclick=()=>refresh();
 el("refresh").disabled=el("copy").disabled=!scope.project;
 el("copy").onclick=async()=>{
@@ -122,9 +160,9 @@ function reasons(t){
 const binding=(kind,id)=>status(data.verification?.[kind]?.find(r=>r.id===id)?.binding||"unknown");
 function detail(t){
   const d=data.detail;
-  if(!d||d.task.id!==t.id)return '<p>Loading evidence...</p>';
+  if(!d||d.task.id!==t.id)return '<p role="status">'+(v2?'Loading task details…':'Loading evidence...')+'</p>';
   return '<div class="evidence"><b>Task #'+t.id+'</b> · Updated '+time(t.updated_at)+
-    '<p>Reported state: '+status(t.state)+(t.phase?" · Phase: "+status(t.phase):"")+' · Owner: '+ownerName(t)+'</p>'+
+    '<p>'+(v2?'Reported status: ':'Reported state: ')+status(t.state)+(t.phase?" · Phase: "+status(t.phase):"")+' · Owner: '+ownerName(t)+'</p>'+
     '<p>'+escape(d.task.description||d.task.expected_output||"No description")+'</p>'+
     (d.task.result?'<p>'+escape(d.task.result)+'</p>':'')+
     '<p>Review: '+status(t.review_state)+(t.reviewed_by?" by "+escape(t.reviewed_by):"")+(t.review_required?(t.independent_review?" · Independent review required":" · Review required"):"")+' · '+(t.covered?"Covered by approval":"No matching approval shown")+'</p>'+
@@ -146,6 +184,7 @@ function task(t){
 }
 const tasksFor=phase=>phase.tasks.map(n=>data.tasks.find(t=>t.id===n)).filter(Boolean);
 const doneCount=phase=>tasksFor(phase).filter(t=>group(t)==="Done").length;
+const currentPhase=p=>v2&&p?.status==="archived"?-1:p?.phases?.findIndex(phase=>doneCount(phase)<phase.tasks.length)??-1;
 function matches(t){
   if(owner&&owner!==(assignee(t)?"agent:"+assignee(t):"none"))return false;
   if(filter==="Attention"?!needsAttention(t):filter!=="All"&&group(t)!==filter)return false;
@@ -153,13 +192,14 @@ function matches(t){
 }
 function rows(p){
   let html="";
+  const current=v2?currentPhase(p):-1;
   for(const [i,phase] of (p?.phases||[{title:"Active tasks",tasks:data.tasks.map(t=>t.id)}]).entries()){
     const all=tasksFor(phase);
     const shown=all.filter(matches);
     const missing=phase.tasks.filter(n=>p?.missing.includes(n)&&!owner&&["All","Attention"].includes(filter)&&("#"+n).includes(search.trim()));
     if(!shown.length&&!missing.length)continue;
     const done=doneCount(phase);
-    html+='<details class="phase" data-fold="'+i+'" open><summary data-focus="phase'+i+'">'+icon("chevron-down",15)+
+    html+='<details class="phase" data-fold="'+i+'" open><summary data-focus="phase'+i+'"'+(i===current?' aria-current="step"':'')+'>'+icon("chevron-down",15)+
       '<span class="index">'+String(i+1).padStart(2,"0")+'</span><strong>'+escape(phase.title)+'</strong>'+
       '<span class="fraction">'+done+' / '+phase.tasks.length+'</span></summary>'+shown.map(task).join("")+
       (missing.length?'<p class="red">Unavailable tasks: '+missing.map(n=>"#"+n).join(", ")+'</p>':'')+'</details>';
@@ -172,20 +212,32 @@ function event(e){
   const title=e.category==="knowledge"&&change==="plan"?"Plan revised":kind[e.category]||"Activity";
   const state=e.category==="task_change"||e.category==="test"?" · "+status(change):"";
   const ref=status(e.category)+" #"+e.ref+" · "+status(e.change);
+  const linked=v2&&data.tasks.some(t=>t.id===e.task_id);
   return '<li><span class="event-icon">'+icon(({task:"circle",task_change:"circle-dot",knowledge:"file-text",decision:"messages-square",test:"flask-conical",git:"git-branch",approval:"shield-check"})[e.category]||"history",14)+'</span>'+
-    '<div><strong>'+title+state+'</strong>'+(e.title?'<p>'+escape(e.title)+'</p>':'')+'<time title="'+ref+'">'+time(e.at)+'</time></div></li>';
+    '<div><strong>'+title+state+'</strong>'+(linked?
+      '<button class="event-task" data-focus="event'+e.seq+'" data-task="'+e.task_id+'">#'+e.task_id+' '+escape(e.title)+icon("chevron-right",14)+'</button>':
+      e.title?'<p>'+escape(e.title)+'</p>':'')+'<time title="'+ref+'">'+time(e.at)+'</time></div></li>';
+}
+function completedWork(){
+  if(!v2||!data.plan?.done)return "";
+  const completed=data.tasks.filter(t=>group(t)==="Done").sort((a,b)=>b.updated_at-a.updated_at);
+  return '<section class="completed"><h2>'+icon("circle-check")+'Completed work <span>'+completed.length+'</span></h2>'+
+    completed.slice(0,3).map(t=>'<button data-task="'+t.id+'" data-focus="done'+t.id+'"><span class="ref">#'+t.id+'</span>'+
+      '<span>'+escape(t.title)+'</span>'+icon("chevron-right",14)+'</button>').join("")+
+    (completed.length>3?'<button class="jump" data-completed data-focus="all-done">View all completed tasks'+icon("chevron-right",14)+'</button>':'')+'</section>';
 }
 function rail(){
   const questions=data.questions.map(q=>'<p>#'+q.id+' '+escape(q.question)+
     (q.task_id?(data.tasks.some(t=>t.id===q.task_id)?'<button class="jump" data-task="'+q.task_id+'">Task #'+q.task_id+icon("chevron-right",14)+'</button>':'<small>Task #'+q.task_id+' · Outside this list</small>'):"")+'</p>').join("");
   const decisions=data.decisions.map(d=>'<p>'+escape(d.decision)+'<small>#'+d.id+' · '+escape(d.by_agent)+' · '+status(d.provenance)+'</small></p>').join("");
   const phases=data.plan?.phases||[];
+  const current=v2?currentPhase(data.plan):-1;
   const index=phases.length<2?"":'<div class="outline"><h2>'+icon("list-checks")+'Phases</h2>'+phases.map((phase,i)=>{
     const tasks=tasksFor(phase),done=doneCount(phase);
     const tone=done===phase.tasks.length?"green":tasks.some(t=>group(t)==="Working")?"accent":"dim";
-    return '<button data-phase="'+i+'"><span class="'+tone+'">'+icon(tone==="green"?"circle-check":tone==="accent"?"circle-dot":"circle",15)+'</span><span>'+escape(phase.title)+'</span><span class="fraction">'+done+'/'+phase.tasks.length+'</span></button>';
+    return '<button data-phase="'+i+'"'+(i===current?' aria-current="step"':'')+'><span class="'+tone+'">'+icon(tone==="green"?"circle-check":tone==="accent"?"circle-dot":"circle",15)+'</span><span>'+escape(phase.title)+'</span><span class="fraction">'+done+'/'+phase.tasks.length+'</span></button>';
   }).join("")+'</div>';
-  return '<aside>'+index+(questions?'<h2 id="questions" tabindex="-1">'+icon("messages-square")+'Owner questions in scope</h2>'+questions:'')+
+  return '<aside>'+index+completedWork()+(questions?'<h2 id="questions" tabindex="-1">'+icon("messages-square")+(v2?'Questions for the owner':'Owner questions in scope')+'</h2>'+questions:'')+
     (decisions?'<h2>'+icon("book-open")+'Recent decisions</h2>'+decisions:'')+
     '<div class="activity"><h2>'+icon("history")+(checkpoint===null?"Recent changes":"Since last check")+'</h2>'+
     (data.events.length?'<button id="seen" data-focus="seen">'+icon("check",14)+(data.has_more?"Mark page seen and load more":"Mark seen")+'</button>':'')+'</div>'+
@@ -193,13 +245,13 @@ function rail(){
 }
 function overview(p){
   // The pulse has ordered phases, not an explicit milestone or a viewer identity.
-  const i=p?.phases?.findIndex(phase=>doneCount(phase)<phase.tasks.length)??-1;
+  const i=currentPhase(p);
   const phase=p?.phases?.[i];
   const count=data.tasks.filter(needsAttention).length+(p?.missing.length||0);
   const active=(phase?tasksFor(phase):data.tasks).find(t=>group(t)==="Working");
   let heading="";
   if(phase&&p.status!=="archived"){
-    heading='<b>Current milestone · First unfinished phase</b><button class="milestone" data-jump="'+i+'" data-focus="milestone">'+
+    heading='<b>'+(v2?'Current milestone · Phase '+(i+1)+' of '+p.phases.length:'Current milestone · First unfinished phase')+'</b><button class="milestone" title="First unfinished phase" data-jump="'+i+'" data-focus="milestone">'+
       escape(phase.title)+'<span class="fraction">'+doneCount(phase)+' / '+phase.tasks.length+'</span>'+icon("chevron-right")+'</button>';
   }else if(!p&&active){
     heading='<b>In progress</b><strong>'+escape(active.title)+'</strong>';
@@ -209,11 +261,12 @@ function overview(p){
   if(count||filter==="Attention"){
     actions+='<button data-filter="Attention" data-focus="attention" aria-pressed="'+(filter==="Attention")+'">'+
       icon("circle-alert",15)+'Needs attention · '+count+'</button>';
-  }else if(phase&&active&&p.status!=="archived"){
+  }
+  if(phase&&active&&p.status!=="archived"&&(v2||!actions)){
     actions+='<button data-task="'+active.id+'" data-focus="active">'+icon("circle-dot",15)+
       '<span>'+label(active)+' · #'+active.id+' · '+ownerName(active)+'</span>'+icon("chevron-right",14)+'</button>';
   }
-  if(questions)actions+='<button id="to-questions" data-focus="to-questions">'+icon("messages-square",15)+'Owner questions in scope · '+questions+'</button>';
+  if(questions)actions+='<button id="to-questions" data-focus="to-questions">'+icon("messages-square",15)+(v2?'Owner questions':'Owner questions in scope')+' · '+questions+'</button>';
   return '<section class="focus">'+icon(phase?"circle-dot":"list-checks",20)+'<div>'+heading+'<p>'+escape(data.next)+'</p>'+
     (actions?'<div class="actions">'+actions+'</div>':'')+'</div></section>';
 }
@@ -239,14 +292,15 @@ function render(reveal=false){
     (p?'<button id="follow" data-focus="follow" aria-pressed="'+following+'">'+icon(following?"bell-ring":"bell",15)+(following?"Following":"Follow plan")+'</button>':'')+'</div>';
   if(!key)html+='<h2>'+icon("clipboard-list")+'Live plans</h2>'+(data.plans.map(x=>'<a class="plan" href="'+escape(x.view_path)+'">'+icon("file-text",18)+'<strong>'+escape(x.title)+(x.repo_id?'<small>'+escape(x.repo_id)+'</small>':'')+'</strong><small>v'+x.version+' · '+time(x.created_at)+'</small>'+icon("chevron-right")+'</a>').join("")||'<p>No live plans in this scope.</p>');
   if(p){
+    const progress=p.done+' of '+p.total+' tasks complete';
     html+='<p class="summary">'+escape(p.summary)+'</p><div class="meta"><span>'+icon("user-round",14)+'By '+escape(p.by_agent)+'</span><span>v'+p.version+' · '+time(p.created_at)+'</span>'+
       '<a class="'+(p.approved&&p.status!=="archived"?"green":"amber")+'" href="'+escape(approval.href)+'">'+icon(p.approved&&p.status!=="archived"?"shield-check":"clock",14)+(p.status==="archived"?"Archived":p.approved?"Revision approved":"Not approved")+icon("arrow-up-right",13)+'</a>'+planSwitch()+'</div>'+
-      '<div class="completion"><strong>'+p.done+' of '+p.total+' tasks complete</strong><b>'+pct+'%</b></div>'+
+      '<div class="completion">'+(v2&&p.done?'<button data-completed data-focus="completion">'+icon("circle-check",15)+progress+icon("chevron-right",14)+'</button>':'<strong>'+progress+'</strong>')+'<b>'+pct+'%</b></div>'+
       '<progress aria-label="Completed tasks" value="'+p.done+'" max="'+Math.max(1,p.total)+'"></progress>';
   }
   if(!key||p){
     html+=overview(p);
-    html+='<div class="toolbar"><h2>'+icon("list-checks",18)+'Tasks</h2>'+ownerFilter()+'<label class="search">'+icon("search",15)+'<input id="search" data-focus="search" type="search" aria-label="Search tasks" placeholder="Search" value="'+escape(search)+'"></label>'+
+    html+='<div class="toolbar"><h2>'+icon("list-checks",18)+(v2&&p?'Linked tasks · '+p.total:'Tasks')+'</h2>'+ownerFilter()+'<label class="search">'+icon("search",15)+'<input id="search" data-focus="search" type="search" aria-label="Search tasks" placeholder="Search" value="'+escape(search)+'"></label>'+
       action("fold","Collapse all phases","chevrons-down-up")+'</div>';
     const groups=["All","Working","To do","Review","Blocked","Done"];
     if(filter==="Canceled"||data.tasks.some(t=>group(t)==="Canceled"))groups.push("Canceled");
@@ -301,6 +355,11 @@ el("body").onclick=e=>{
     return;
   }
   if(b?.id==="reset"){filter="All";search=owner="";render(true);el("search").focus();return}
+  if(b?.hasAttribute("data-completed")){
+    search=owner="";filter="Done";render(true);
+    const button=root.querySelector('nav [data-filter="Done"]');
+    button.focus({preventScroll:true});button.scrollIntoView({block:"start",inline:"nearest"});return;
+  }
   if(b?.dataset.filter){
     filter=b.dataset.filter==="Attention"&&filter==="Attention"?"All":b.dataset.filter;
     if(filter==="Attention")search=owner="";
@@ -339,6 +398,9 @@ async function refresh(){
     if(!r.ok)throw Error("Unavailable");
     const response=await r.json();
     if(ticket!==request)return;
+    if(embedded && ["project","team","repo_id"].some(k=>response.result?.scope?.[k] !== (scope[k]??null))){
+      throw Error("Plan scope changed");
+    }
     data=response.result;
     if(expanded&&!data.tasks.some(t=>t.id===expanded))expanded=null;
     const body=JSON.stringify(data);
@@ -347,13 +409,20 @@ async function refresh(){
   }catch{
     if(ticket!==request)return;
     el("body").replaceChildren();lastBody="";el("fresh").textContent="Offline";
-    el("notice").textContent="Could not load this scope. Check access and connection."
+    el("notice").textContent=v2?"Couldn’t load this plan. Check your access or connection, then refresh.":"Could not load this scope. Check access and connection."
   }finally{if(ticket===request){el("refresh").disabled=false;schedule()}}
 }
 function visibility(){if(document.hidden)clearTimeout(timer);else refresh()}
 document.addEventListener("visibilitychange",visibility);
 refresh();
-return ()=>{request++;clearTimeout(timer);document.removeEventListener("visibilitychange",visibility);root.replaceChildren()};
+return ()=>{
+  request++;clearTimeout(timer);
+  themeObserver?.disconnect();
+  panel.removeAttribute("data-plan-theme");
+  panel.removeAttribute("data-plan-v2");
+  document.removeEventListener("visibilitychange",visibility);
+  root.replaceChildren();
+};
 }
 `;
 
@@ -503,4 +572,85 @@ footer{font-size:12px;padding:22px 0;flex-wrap:wrap}footer a{color:var(--ink);fo
   .title{flex-wrap:wrap}.search{padding:0 6px}.search svg{display:none}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+
+:host([data-plan-v2]){
+  font-family:Manrope,system-ui,sans-serif;
+  --ink:var(--accent,var(--cyan));
+  --tint:color-mix(in srgb,var(--ink) 9%,var(--bg));
+}
+:host([data-plan-v2][data-plan-theme=light]){color-scheme:light}
+:host([data-plan-v2][data-plan-theme=dark]){color-scheme:dark}
+:host([data-plan-v2]) :is(select,input,button){color-scheme:inherit}
+:host([data-plan-v2]) :is(select,.search,#follow){background:var(--bg)}
+:host([data-plan-v2]) #follow[aria-pressed=true]{background:var(--tint)}
+:host([data-plan-v2]) .primary{background:var(--accent-fill,var(--ink));color:var(--on-accent,var(--bg))}
+:host([data-plan-v2]) :is(#picker input,.search input)::placeholder{color:var(--muted);opacity:1}
+:host([data-plan-v2]) .focus b{font-size:13px;font-weight:700}
+:host([data-plan-v2]) .actions button{background:var(--bg);min-height:36px}
+:host([data-plan-v2]) .actions [aria-pressed=true]{background:var(--tint)}
+:host([data-plan-v2]) .summary{color:var(--text-2,var(--muted));margin-bottom:14px}
+:host([data-plan-v2]) .task[open] summary{background:var(--tint)}
+:host([data-plan-v2]) .evidence{background:var(--fill);line-height:1.6}
+:host([data-plan-v2]) .evidence b{font-size:14px}
+:host([data-plan-v2]) .evidence p{color:var(--text-2,var(--muted))}
+:host([data-plan-v2]) .task summary{gap:10px}
+:host([data-plan-v2]) .toolbar h2{white-space:nowrap}
+:host([data-plan-v2]) .toolbar{flex-wrap:wrap}
+:host([data-plan-v2]) .toolbar .search{flex:0 1 172px}
+:host([data-plan-v2]) .plan strong{min-width:0}
+:host([data-plan-v2]) .plan>small{font-variant-numeric:tabular-nums}
+@media(prefers-reduced-motion:no-preference){
+  :host([data-plan-v2]) :is(button,summary,.plan){
+    transition:background-color 140ms,color 140ms,border-color 140ms;
+  }
+  :host([data-plan-v2]) :is(.plan,.milestone,.completed button)>svg:last-child{transition:transform 140ms}
+  :host([data-plan-v2]) :is(.plan,.milestone,.completed button):hover>svg:last-child{transform:translateX(2px)}
+  :host([data-plan-v2]) #picker:not([hidden]){animation:plan-picker-in 160ms ease-out}
+  @keyframes plan-picker-in{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
+}
+@media(prefers-reduced-motion:reduce){
+  :host([data-plan-v2]) button:active{scale:none}
+}
+:host([data-plan-v2]) h1{font:700 24px/1.3 Manrope,system-ui,sans-serif}
+:host([data-plan-v2]) .completion{margin:14px 0 6px}
+:host([data-plan-v2]) .completion button{padding:0;color:var(--ink);text-align:start}
+:host([data-plan-v2]) .completion button:hover{background:none;text-decoration:underline}
+:host([data-plan-v2]) .focus{align-items:flex-start;padding:14px 16px;margin:18px 0 24px;gap:12px}
+:host([data-plan-v2]) .milestone{font-size:17px;line-height:1.35;overflow-wrap:anywhere}
+:host([data-plan-v2]) .milestone .fraction{flex:none}
+:host([data-plan-v2]) :is(.outline button,.phase summary)[aria-current=step]{
+  background:var(--tint);color:var(--ink);border-radius:6px;font-weight:700
+}
+:host([data-plan-v2]) .phase>summary[aria-current=step]{padding-inline:9px}
+:host([data-plan-v2]) .outline button{padding-inline:8px}
+:host([data-plan-v2]) .completed{border-bottom:1px solid var(--line);padding-bottom:14px;margin-bottom:16px}
+:host([data-plan-v2]) .completed h2{margin-bottom:8px}
+:host([data-plan-v2]) .completed h2 svg{color:var(--green)}
+:host([data-plan-v2]) .completed h2 span{font-size:12px;color:var(--muted)}
+:host([data-plan-v2]) .completed button[data-task]{
+  display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:baseline;
+  width:100%;padding:8px 4px;text-align:start;color:var(--text);font-weight:550;overflow-wrap:anywhere
+}
+:host([data-plan-v2]) .completed button svg{align-self:center;color:var(--muted)}
+:host([data-plan-v2]) .event-task{
+  display:flex;min-height:30px;text-align:start;color:var(--ink);padding:4px 0;
+  overflow-wrap:anywhere;max-width:100%;font-weight:550
+}
+:host([data-plan-v2]) li>div{min-width:0}
+:host([data-plan-v2]) :is(.completed button,.event-task):hover{color:var(--ink);text-decoration:underline}
+:host([data-plan-v2]) .task[open] .evidence{border-inline-start:2px solid var(--ink)}
+:host([data-plan-v2]) .event-icon{border-radius:7px}
+@container(max-width:640px){
+  :host([data-plan-v2]) h1{font-size:21px}
+  :host([data-plan-v2]) .task summary{gap:4px 8px}
+  :host([data-plan-v2]) .toolbar h2{white-space:normal}
+  :host([data-plan-v2]) .actions button{min-height:40px}
+  :host([data-plan-v2]) .actions button span{min-width:0;overflow-wrap:anywhere}
+  :host([data-plan-v2]) .phase summary strong{min-width:0}
+  :host([data-plan-v2]) .completion button{min-height:38px}
+  :host([data-plan-v2]) .evidence{padding:12px 14px}
+  :host([data-plan-v2]) .focus{padding:12px;gap:8px}
+  :host([data-plan-v2]) .milestone{font-size:15px;gap:6px}
+  :host([data-plan-v2]) :is(.completed button,.event-task){min-height:40px}
+}
 `;

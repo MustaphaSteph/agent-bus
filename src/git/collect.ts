@@ -85,6 +85,30 @@ export function parseWorktrees(raw: string): string[] {
   return raw.split("\0").filter(part => part.startsWith("worktree ")).map(part => part.slice(9));
 }
 
+/** Check the batch in one read after slower worktree or provider inspections. */
+export function assertCurrentGitHeads(cwd: string, snapshots: readonly CollectedWorktree[]): void {
+  const changed = "Worktree HEAD changed or became unavailable during collection; retry the snapshot.";
+  if (snapshots.length === 1) {
+    const expected = snapshots[0]!.observation.head;
+    if (expected && git(resolve(cwd), ["rev-parse", "--verify", "HEAD^{commit}"]).trim() !== expected) {
+      throw new Error(changed);
+    }
+    return;
+  }
+  const heads = new Map<string, string>();
+  const listing = git(resolve(cwd), ["worktree", "list", "--porcelain", "-z"]);
+  for (const entry of listing.split("\0\0")) {
+    const [path, ...fields] = entry.split("\0");
+    const head = fields.find(field => field.startsWith("HEAD "))?.slice(5);
+    if (path?.startsWith("worktree ") && head) heads.set(id("worktree", resolve(path.slice(9))), head);
+  }
+  for (const { worktree_id, observation } of snapshots) {
+    if (observation.head && heads.get(worktree_id) !== observation.head) {
+      throw new Error(changed);
+    }
+  }
+}
+
 export function assertGitHubRepository(cwd: string, repository: string): void {
   const remote = git(resolve(cwd), ["remote", "get-url", "origin"]).trim();
   let identity: string | null = null;
@@ -135,7 +159,7 @@ export function collectGit(cwd: string, targetRef = "refs/remotes/origin/main", 
   const common = realpathSync(resolve(root, git(root, ["rev-parse", "--git-common-dir"]).trim()));
   const clone_id = id("clone", common);
   const paths = allWorktrees ? parseWorktrees(git(root, ["worktree", "list", "--porcelain", "-z"])) : [root];
-  return paths.map(path => {
+  const snapshots = paths.map((path): CollectedWorktree => {
     const errors: string[] = [];
     const read = (args: string[], required: boolean): string | null => {
       try { return git(path, args).trim(); }
@@ -186,4 +210,6 @@ export function collectGit(cwd: string, targetRef = "refs/remotes/origin/main", 
       },
     };
   });
+  if (snapshots.length > 1) assertCurrentGitHeads(root, snapshots);
+  return snapshots;
 }

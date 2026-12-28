@@ -55,6 +55,26 @@ export function gitAttentionPage(url:URL):{html:string}{
     page.section!==(input.section??"worktrees")||page.provenance!=="reported_only")throw new BusError("INVALID_INPUT","Recovery scope mismatch.");
   return {html:renderGitAttention(page,url.searchParams)};
 }
+
+function recoverySummary(item: GitAttentionResult["items"][number]): string {
+  const { observation: obs, delivery, task } = item;
+  const flags: string[] = [];
+  if (item.kind === "expired_reservation") flags.push("Reservation expired");
+  if (item.source_basis === "legacy_task_report" || item.source_basis === "missing") flags.push("Finish not proven");
+  if (obs?.unreadable || !obs?.head) flags.push("HEAD unknown");
+  else if (obs.stale !== false) flags.push(obs.stale ? "Stale at read" : "Age unknown");
+  if (item.reasons.includes("incomplete_snapshot")) flags.push("Partial snapshot");
+  if (obs?.dirty) flags.push("Uncommitted changes");
+  if (delivery.pushed?.outcome === "failed") flags.push("Push failed");
+  if (delivery.integrated?.outcome === "failed") flags.push("Integration failed");
+  const subject = [task && "Task #" + task.id, task?.holder, obs?.branch, obs?.head?.slice(0, 8)].filter(Boolean);
+  return `<div class="git-report-strip" hidden>
+    <strong>${esc(subject.join(" / ") || "No linked checkout")}</strong>
+    ${flags.map(flag => `<span>${esc(flag)}</span>`).join("")}
+    <small>Reported: push ${esc(delivery.pushed?.outcome ?? "unknown")} / integration ${esc(delivery.integrated?.outcome ?? "unknown")}</small>
+  </div>`;
+}
+
 export function renderGitAttention(page:GitAttentionResult,params:URLSearchParams):string{
   const scope={project:page.project,team:page.team,repo_id:page.repo_id};
   const rows=page.items.map(item=>{
@@ -72,6 +92,7 @@ export function renderGitAttention(page:GitAttentionResult,params:URLSearchParam
     const suggestions=item.next_steps.filter(s=>["refresh_observation","contact_reporter","request_recovery_review"].includes(s)).map(s=>
       s==="refresh_observation"?"Fresh observation suggested through the normal collector workflow.":s==="contact_reporter"?"Contact the reporter before intervening.":"A recovery review request requires explicit human or agent submission.");
     return `<article class="ctx-entry ctx-recovery-item"><h3>${esc(item.kind==="worktree"?"Worktree observation":item.kind==="completed_task"?"Task recorded completed":"Expired reservation")} #${esc(item.id)}</h3>
+      ${recoverySummary(item)}
       ${note(bases[item.source_basis]??"Source basis unknown")}
       <ul class="ctx-summary">${item.reasons.length?item.reasons.map(r=>`<li>${esc(reasons[r]??"Additional concern unavailable; inspect the source.")}</li>`).join(""):
         "<li>No listed concerns in this snapshot; not clearance.</li>"}</ul>

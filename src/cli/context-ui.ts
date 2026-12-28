@@ -178,7 +178,7 @@ export function renderKnowledgeSearch(result: KnowledgeSearchResult, continuatio
   const ranked = result.order === "relevance";
   const cursor = ranked ? result.next_rank_cursor : result.next_cursor;
   const entries = result.items.length ? renderKnowledgeItems(result.items)
-    : empty(result.required_chars ? "The next match exceeds the page budget." : continuation ? "No further matches. Apply to restart the search."
+    : empty(result.required_chars ? "The next match exceeds the page budget." : continuation ? "No further matches. Change a filter to start a new search."
       : view === "goals" ? "No goals match. Check the filters or create a new goal."
       : view === "changes" ? "No revisions recorded for this team and repository."
       : "No knowledge entries match. Check the team, clear filters or look under Archived.");
@@ -403,10 +403,11 @@ export function renderGitOverview(result: GitOverviewResult, owners: Map<number,
       ${note("Caller-reported snapshot; ignored files excluded. Task ownership is not file authorship.")}</article>`;
   }).join("");
   const conflicts = result.conflicts.map(conflict => `<li>${e(conflict.repo_id)} / <span class="mono">${e(conflict.path)}</span> / visible observations: ${e(conflict.observation_ids.join(", "))}${conflict.cross_team ? " / cross-team overlap (details withheld)" : ""}</li>`).join("");
-  return note(`Freshness threshold: ${Math.round(result.stale_after_ms / 1000)} seconds. ${result.observations.length} worktree observations${result.truncated ? "; results truncated" : ""}.`) +
+  return (observations ? note(`Git reports older than ${Math.round(result.stale_after_ms / 1000)} seconds are marked stale.${result.truncated ? " Results truncated." : ""}`) : "") +
     (conflicts ? `<section class="ctx-conflicts"><h3>Path overlap warnings</h3><ul>${conflicts}</ul></section>` : "") +
     (result.conflicts_truncated ? note("Overlap warnings truncated.") : "") +
-    (observations || empty(continuation ? "No further Git observations on this page." : "No Git observations in this scope. Current repository state is unknown. Check the team or clear the clone and worktree filters.")) +
+    (observations || (continuation ? empty("No further Git observations on this page.") :
+      '<div class="git-empty"><strong>No Git updates here yet</strong><p>Repository status is unknown. Check the team or clear the filters, or ask an agent to share a Git snapshot.</p></div>')) +
     (result.has_more && result.next_cursor ? `<div class="ctx-git-more"><button type="button" class="ctx-link" data-git-cursor="${e(result.next_cursor)}">Load more</button></div>` : "");
 }
 
@@ -627,7 +628,7 @@ export function contextCss(): string {
 .advanced summary{cursor:pointer;padding:6px 0}
 .advanced summary:hover{color:var(--accent)}
 .advanced>div{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),1fr));gap:10px}
-.ctx-toolbar .advanced:not(:has(:enabled)){display:none}
+.ctx-toolbar .advanced:not(:has(input:enabled,select:enabled)){display:none}
 @container (min-width:264px){.ctx-toolbar label:has([name=budget_chars]:enabled){grid-column:span 2}}
 #ctxScopeNotice{padding:10px 16px;color:var(--text);background:var(--panel-2);border-inline-start:3px solid var(--accent)}
 .ctx-toolbar label{display:grid;gap:4px;font-size:12px;color:var(--muted);min-width:0;overflow-wrap:anywhere}
@@ -947,6 +948,7 @@ function renderContextView(){
   contextUi.key=key;contextUi.request++;contextUi.busy=false;contextUi.goalDraft=null;contextUi.questionDraft=null;
   contextUi.resultScope=null;contextUi.detailScope=null;
   var git=ui.sel.view==='git';
+  var direct=document.documentElement.dataset.busV2==='true';
   var title={git:'Git tracking',decisions:'Decision log',questions:'Questions for owners',knowledge:'Saved knowledge'}[ui.sel.view];
   document.getElementById('mainHead').innerHTML='<div class="view-head"><h2 class="vt">'+title+'</h2>'+(git?'<span class="vsub">read-only</span>':
     '<button type="button" id="ctxNewGoal" class="ctx-command" onclick="contextGoalOpen(false)">${icons["list-checks"]}New goal</button>'+
@@ -1015,10 +1017,36 @@ function renderContextView(){
     }
   });
   var clear=document.getElementById('ctxClear');
+  var filterTimer,gitFilters;
+  if(direct){
+    // Keep the header scope in FormData for paging and evidence reads.
+    ['project','team'].forEach(function(k){
+      form.elements[k].readOnly=true;
+      form.elements[k].closest('label').hidden=true;
+    });
+    form.querySelector('[type=submit]').hidden=true;
+    if(!form.elements.project.value){
+      form.hidden=true;
+      document.querySelectorAll('#ctxNewGoal,#ctxNewQuestion').forEach(function(b){b.hidden=true;});
+      document.getElementById('ctxResults').textContent='Choose a project above to see '+title.toLowerCase()+'.';
+      return;
+    }
+  }
   if(git){
     clear=document.createElement('button');
     clear.type='button';clear.textContent='Clear filters';clear.title='Keep the project, team, repository and area';
     form.appendChild(clear);
+    if(direct){
+      gitFilters=document.createElement('button');
+      gitFilters.type='button';
+      gitFilters.setAttribute('aria-expanded','false');
+      gitFilters.onclick=function(){
+        gitFilters.setAttribute('aria-expanded',String(gitFilters.getAttribute('aria-expanded')!=='true'));
+        showGitFilters();
+      };
+      form.prepend(form.elements.mode.closest('label'),gitFilters);
+      showGitFilters();
+    }
   }else{
     var more=form.querySelector('.advanced');
     var extras=['path','commit','order'].map(function(k){return form.elements[k];});
@@ -1035,9 +1063,45 @@ function renderContextView(){
       if(field.tagName==='SELECT')field.selectedIndex=0;else field.value=field.defaultValue;
     });
     if(!git){requireKeywords();countFilters();updateRepositoryHint();}
+    if(direct){
+      form.elements.repo_id.value='';
+      if(git){form.elements.target_ref.value='';showGitFilters();}
+      else form.elements.area.value='';
+      invalidate();loadFilters();return;
+    }
     invalidate();contextLoad();
   };
-  form.onsubmit=function(ev){ev.preventDefault();contextLoad(null,true);};
+  form.onsubmit=function(ev){
+    ev.preventDefault();
+    if(direct)loadFilters();else contextLoad(null,true);
+  };
+  function showGitFilters(){
+    var overview=form.elements.mode.value==='git';
+    var expanded=!overview||gitFilters.getAttribute('aria-expanded')==='true';
+    var count=['repo_id','clone_id','worktree_id'].filter(function(k){return form.elements[k].value;}).length;
+    gitFilters.hidden=!overview;
+    form.classList.toggle('git-summary',overview&&!expanded);
+    gitFilters.textContent='Filters'+(count?' ('+count+')':'');
+    clear.hidden=!expanded;
+    clear.title='Clear filters';
+    form.elements.repo_id.closest('label').hidden=!expanded;
+    ['clone_id','worktree_id'].forEach(function(k){form.elements[k].closest('label').hidden=!overview||!expanded;});
+  }
+  function loadFilters(){
+    clearTimeout(filterTimer);
+    if(!form.isConnected||form.hidden||key!==contextUi.key)return;
+    var mode=form.elements.mode.value;
+    if(mode==='git-attention'&&(!form.elements.repo_id.value.trim()||!form.elements.target_ref.value.trim())){
+      results.textContent='Select an exact repository and target ref for recovery review.';return;
+    }
+    if(mode==='edit-reservations'&&!form.elements.repo_id.value.trim()){
+      results.textContent='Select a repository to view edit reservations.';return;
+    }
+    if(!form.checkValidity()){
+      results.textContent=form.querySelector(':invalid')?.validationMessage||'Check the highlighted filters.';return;
+    }
+    contextLoad();
+  }
   function updateRepositoryHint(){
     var mode=form.elements.mode.value;
     var exact=mode==='questions'||(mode==='brief'&&form.elements.brief_query.value.trim());
@@ -1048,17 +1112,24 @@ function renderContextView(){
     contextUi.request++;contextUi.busy=false;contextUi.goalDraft=null;contextUi.questionDraft=null;contextUi.resultScope=null;contextUi.detailScope=null;
     document.getElementById('ctxStamp').textContent='Not loaded';document.getElementById('ctxScopeNotice').hidden=true;
     var box=document.getElementById('ctxResults');
-    var message=form.elements.mode.value==='brief'?'':'Apply the selected scope.';
+    clearTimeout(filterTimer);
+    var message=direct?'Loading...':form.elements.mode.value==='brief'?'':'Apply the selected scope.';
     if(box.textContent!==message)box.textContent=message;
   }
   ['project','team','repo_id','area','query','brief_query','order','commit','decision_status','question_state','path','kind','status','clone_id','worktree_id','state','section','target_ref','stale_after_ms','limit','budget_chars'].forEach(function(k){
-    if(form.elements[k])form.elements[k].addEventListener('input',function(){
+    var field=form.elements[k];
+    if(field)field.addEventListener(direct&&field.tagName==='SELECT'?'change':'input',function(){
       if(k==='query'||k==='order')requireKeywords();
       if(form.elements.mode.value==='brief'){
         if(['project','team','repo_id'].includes(k))form.elements.brief_query.value='';
         updateRepositoryHint();
       }
       invalidate();
+      if(direct){
+        if(git)showGitFilters();
+        if(this.tagName==='SELECT')loadFilters();
+        else filterTimer=setTimeout(loadFilters,300);
+      }
     });
   });
   function configureMode(){
@@ -1092,7 +1163,7 @@ function renderContextView(){
   if(!git){
     configureMode();
     form.elements.mode.onchange=function(){invalidate();configureMode();contextLoad();};
-    ['kind','status','decision_status','question_state'].forEach(function(k){
+    if(!direct)['kind','status','decision_status','question_state'].forEach(function(k){
       form.elements[k].onchange=function(){if(form.elements.project.value&&form.checkValidity())contextLoad();};
     });
   }
@@ -1102,6 +1173,7 @@ function renderContextView(){
     ['section','target_ref','stale_after_ms','limit','budget_chars'].forEach(function(k){form.elements[k].disabled=!recovery;form.elements[k].closest('label').hidden=!recovery;});
     form.elements.target_ref.required=recovery;
     form.elements.repo_id.required=reservations||recovery;form.elements.repo_id.placeholder=reservations||recovery?'Required repository':'All repositories';
+    if(direct){showGitFilters();loadFilters();return;}
     if(recovery&&(!form.elements.repo_id.value||!form.elements.target_ref.value)){document.getElementById('ctxResults').textContent='Select an exact repository and target ref for recovery review.';return;}
     if(reservations&&!form.elements.repo_id.value){document.getElementById('ctxResults').textContent='Select a repository to view edit reservations.';return;}
     contextLoad();
@@ -1137,7 +1209,12 @@ function renderContextView(){
       first.focus();
     }
   };
-  if(form.elements.project.value)contextLoad();else results.innerHTML='<p class="ctx-empty">Choose a project to see '+(git?'Git reports':title.toLowerCase())+'. Select a team or leave Team blank for unteamed records only.</p>';
+  var resume=contextUi.resumeMode;
+  contextUi.resumeMode=null;
+  if(resume&&resume!==form.elements.mode.value&&Array.from(form.elements.mode.options).some(function(o){return o.value===resume;})){
+    form.elements.mode.value=resume;
+    form.elements.mode.onchange();
+  }else if(form.elements.project.value)contextLoad();else results.innerHTML='<p class="ctx-empty">Choose a project to see '+(git?'Git reports':title.toLowerCase())+'. Select a team or leave Team blank for unteamed records only.</p>';
 }
 function contextParams(){
   var form=document.getElementById('ctxForm'),p=new URLSearchParams();
@@ -1164,7 +1241,8 @@ function contextFetch(path,p,append){
         ()=>{panel.closest('li').textContent='Task #'+task.id+' unavailable in this scope.';});
     });
     contextUi.loadedAt=Date.now();contextUi.loadedClock=performance.now();contextUi.resultScope=p.toString();contextFreshness();
-    document.getElementById('ctxStamp').textContent='Loaded '+(path==='git'?box.querySelectorAll('.ctx-git').length+' worktrees at ':'')+new Date(contextUi.loadedAt).toLocaleTimeString();return true;
+    var worktrees=path==='git'?box.querySelectorAll('.ctx-git').length:0;
+    document.getElementById('ctxStamp').textContent='Loaded '+(path==='git'?worktrees+(worktrees===1?' worktree at ':' worktrees at '):'')+new Date(contextUi.loadedAt).toLocaleTimeString();return true;
   }).catch(function(error){if(seq===contextUi.request&&key===contextUi.key&&box.isConnected&&['knowledge','decisions','questions','git'].includes(ui.sel.view)){if(append){var message=document.createElement('p');message.className='ctx-load-error ctx-warning';message.textContent=error.message||String(error);box.appendChild(message);}else{document.getElementById('ctxForm').hidden=false;box.textContent=error.message||String(error);}document.getElementById('ctxStamp').textContent='Load failed';}return false;}).finally(function(){if(more)more.disabled=false;if(seq===contextUi.request)contextUi.busy=false;});
 }
 function contextGitMore(cursor,reservations){if(contextUi.busy||ui.sel.view!=='git'||!contextUi.resultScope)return;var p=new URLSearchParams(contextUi.resultScope);p.set(reservations?'before_id':'before_cursor',cursor);contextFetch(reservations?'edit-reservations':'git',p,true);}

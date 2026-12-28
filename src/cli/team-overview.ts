@@ -116,7 +116,7 @@ function overviewTarget(view,record){
   setView(view);
   if(view==='questions')ui.overviewQuestion=record;
 }
-function overviewAttention(rows,questions){
+function overviewAttention(rows,questions,limit=4){
   const issues=new Map();
   for(const row of rows){
     if(!issues.has(row.id))issues.set(row.id,{...row,labels:[]});
@@ -125,7 +125,7 @@ function overviewAttention(rows,questions){
   const board=ui.state.cockpit.board;
   const pending=questions.map((q,i)=>
     '<button class="issue" onclick="overviewTarget(\'questions\',ui.state.overview.questions['+i+'])"><span class="reason">Decision</span><span><strong>'+esc(q.question)+'</strong><small>'+esc([q.owner,q.team&&'#'+q.team,q.area].filter(Boolean).join(' · '))+'</small></span>'+glyph['chevron-right']+'</button>').join('');
-  const alerts=[...issues.values()].slice(0,4).map(r=>{
+  const alerts=[...issues.values()].slice(0,limit).map(r=>{
     const task=ui.state.tasks.find(t=>t.id===r.id)||board.active_tasks.find(t=>t.id===r.id)||board.blocked_tasks.find(t=>t.id===r.id);
     const stalled=r.labels.some(label=>['BLOCKED','STALE','OVERDUE','CHECK-IN','CONFLICT'].includes(label));
     const action=stalled&&task?.project?'<button class="ov-action" onclick="overviewAutonomy('+r.id+')">Autonomy'+glyph['arrow-up-right']+'</button>':'';

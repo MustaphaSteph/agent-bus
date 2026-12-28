@@ -30,6 +30,7 @@ body[data-view=people] .view-head>div:last-child,.setup-line{display:flex;align-
 .setup-member small{display:block;font-weight:400;color:var(--muted);font-size:12px}
 .team-setup summary{cursor:pointer;margin-top:12px;font-size:13px;color:var(--muted)}
 .team-setup [role=status]{font-size:13px;color:var(--muted)}
+.team-setup .setup-v2{display:none}
 @media(max-width:600px){
  .team-setup .setup-fields{grid-template-columns:minmax(0,1fr)}
  .team-setup :is(input,select){font-size:16px}
@@ -43,7 +44,7 @@ const setupMarkup = `<div class="team-setup">
     <div class="setup-line"><h3><span>1</span>Project and team</h3><button class="setup-link" id="setup-change">Change</button></div>
     <strong id="setup-scope"></strong>
     <form id="setup-form">
-      <p>Choose an existing team or name a new one. New names appear in the directory after the first registration.</p>
+      <p id="setup-team-help">Choose an existing team or name a new one. New names appear in the directory after the first registration.</p>
       <div class="setup-fields">
         <div><label>Project<select id="setup-project"></select></label><input id="new-project" aria-label="New project name" placeholder="e.g. studio" autocomplete="off"></div>
         <div><label>Team<select id="setup-team"></select></label><input id="new-team" aria-label="New team name" placeholder="e.g. core" autocomplete="off"></div>
@@ -53,28 +54,30 @@ const setupMarkup = `<div class="team-setup">
     </form>
   </section>
   <section aria-disabled="true">
-    <h3><span>2</span>Connect agents</h3>
+    <div class="setup-line"><h3><span>2</span>Connect agents</h3><strong class="setup-v2 setup-device">This device</strong></div>
     <div id="setup-invite" hidden>
-      <p>Paste one prompt per new agent session on this Local bus. Names must be unique across projects.</p>
+      <p id="setup-join-help">Paste one prompt per new agent session on this Local bus. Names must be unique across projects.</p>
       <div class="setup-fields">
         <label>Agent name<input id="setup-name" autocomplete="off"></label>
         <label>Area (optional)<input id="setup-area" placeholder="No area" list="setup-areas" autocomplete="off"><datalist id="setup-areas"></datalist></label>
-        <label>Auto-Wake from (optional)<input id="setup-wake" placeholder="Trusted sender name" list="setup-senders" autocomplete="off"><datalist id="setup-senders"></datalist></label>
-        <p>New direct messages from this sender may use model turns on this computer. Leave blank to register only.</p>
+        <label>Auto-Wake from (optional)<input id="setup-wake" placeholder="Trusted sender name" list="setup-senders" aria-describedby="setup-wake-note" autocomplete="off"><datalist id="setup-senders"></datalist></label>
+        <p id="setup-wake-note">New direct messages from this sender may use model turns on this computer. Leave blank to register only.</p>
         <label id="setup-reply-option" hidden><input type="checkbox" id="setup-replies">Allow session replies to this sender (Codex or Antigravity)</label>
       </div>
+      <p class="setup-v2" id="setup-policy"></p>
       <p id="setup-name-note" role="status"></p>
       <div class="setup-line">
         <button class="primary" id="setup-copy">Copy join prompt</button>
         <button class="setup-link" id="setup-next">New agent name</button>
+        <button class="setup-v2 setup-link" id="setup-jump">Verify registration</button>
       </div>
       <details id="setup-preview"><summary>Join prompt</summary><textarea readonly rows="6" aria-label="Join prompt"></textarea></details>
     </div>
   </section>
   <section aria-disabled="true">
-    <div class="setup-line"><h3><span>3</span>Activate and verify</h3><button class="setup-link" id="setup-refresh" hidden>Refresh directory</button></div>
+    <div class="setup-line"><h3 id="setup-verify-title" tabindex="-1"><span>3</span>Activate and verify</h3><button class="setup-link" id="setup-refresh" hidden>Refresh directory</button></div>
     <div id="setup-verify" hidden>
-      <p>Registration alone does not prove delivery. Activate a dedicated session to listen, or check a native receiving path separately.</p>
+      <p id="setup-verify-help">Registration alone does not prove delivery. Activate a dedicated session to listen, or check a native receiving path separately.</p>
       <p id="setup-count" role="status"></p>
       <p id="setup-unbound" hidden>Activation and native checks need a session ID. Connect a new session with its own ID and a unique name. Do not take over an existing name.</p>
       <div id="setup-roster"></div>
@@ -84,6 +87,10 @@ const setupMarkup = `<div class="team-setup">
         <button class="primary" id="activation-copy">Copy activation prompt</button>
       </div>
       <p role="status" id="setup-feedback"></p>
+      <div class="setup-v2 setup-return">
+        <button class="setup-link" id="setup-edit-agent">Back to agent</button>
+        <button class="primary" id="setup-open" hidden>Open project</button>
+      </div>
     </div>
   </section>
   <section aria-disabled="true">
@@ -105,6 +112,17 @@ function mountTeamSetup(){
   const body=byId('mainBody');
   body.innerHTML=setupMarkup;
   body.scrollTop=0;
+  if(document.documentElement.dataset.busV2==='true'){
+    byId('setup-team-help').textContent='Choose a team or enter a new name. New teams appear when the first agent joins.';
+    byId('setup-join-help').textContent='Give each agent a unique name across all projects. Paste its join prompt into a new chat on this device.';
+    byId('setup-wake-note').textContent='Leave blank to keep Auto-Wake off. Direct messages from this sender can start a turn and use credits.';
+    byId('setup-verify-help').textContent='An agent can join without listening. Activate a dedicated chat or check whether the agent can reply.';
+    byId('setup-unbound').textContent='To activate or test an agent without a session ID, start a new chat with its own ID and a new name.';
+    byId('setup-next').textContent='New name';
+    byId('setup-jump').textContent='Check who joined';
+    byId('setup-preview').querySelector('summary').textContent='Preview join prompt';
+    byId('setup-edit-agent').onclick=()=>byId('setup-name').focus();
+  }
   const project=byId('setup-project'),team=byId('setup-team'),p=byId('new-project'),t=byId('new-team');
   const form=byId('setup-form'),error=byId('setup-error');
   const selected=setupName(ui.sel.project)&&setupName(ui.sel.team);
@@ -164,6 +182,13 @@ function mountTeamSetup(){
   byId('setup-replies').onchange=()=>syncTeamSetup();
   byId('setup-refresh').innerHTML=glyph['refresh-cw']+'Refresh directory';
   byId('setup-refresh').onclick=()=>tick(true);
+  byId('setup-jump').onclick=()=>{
+    const title=byId('setup-verify-title');
+    title.focus({preventScroll:true});
+    title.scrollIntoView({block:'start'});
+    tick(true);
+  };
+  byId('setup-open').onclick=()=>setView('overview');
   byId('setup-roles').onclick=()=>showTeamRoles(peerGroups());
   byId('setup-copy').onclick=()=>copySetupPrompt(byId('setup-preview'));
   byId('activation-copy').onclick=async()=>{
@@ -224,6 +249,7 @@ function syncTeamSetup(failed){
   if(failed!==undefined)root.failed=failed;
   const ready=root.hidden&&!root.failed&&ui.state;
   const agents=ready?ui.state.agents:[];
+  byId('setup-open').hidden=!agents.length;
   const sections=byId('mainBody').querySelectorAll('.team-setup section');
   for(const [index,id] of ['setup-invite','setup-verify','setup-roles'].entries()){
     const locked=!root.hidden||index===2&&!agents.length;
@@ -252,6 +278,10 @@ function syncTeamSetup(failed){
   if(root.replyScope!==approval){root.replyScope=approval;byId('setup-replies').checked=false;}
   byId('setup-reply-option').hidden=!peer||!!warning;
   const prompt=warning?'':setupJoinPrompt(name,area,root.sessionId,peer,byId('setup-replies').checked);
+  const policy=byId('setup-policy');
+  const summaryText=!prompt?'':!peer?'Join only. Auto-Wake and session replies are off.':
+    'Auto-Wake from '+peer+' only. '+(byId('setup-replies').checked?'Session replies allowed to '+peer+' only.':'Session replies off.');
+  if(policy.textContent!==summaryText)policy.textContent=summaryText;
   if(field.value!==prompt||warning!==note.lastWarning){
     field.value=prompt;
     note.lastWarning=note.textContent=warning;
@@ -278,6 +308,7 @@ function syncTeamSetup(failed){
   for(const agent of ordered){
     const row=document.createElement('div');
     row.className='setup-line setup-member';
+    row.dataset.readiness=agent.paused?'paused':agent.listening?'listening':'registered';
     const status=agent.paused?'Paused':agent.listening?'Listening':agent.presence+' · not listening';
     const session=!!agent.session_id?.trim();
     row.innerHTML='<div>'+agentBadge(agent.name)+'<strong>'+esc(agent.name)+'<small>'+esc(agent.area||'No area')+' · '+esc(status)+(session?'':' · no session ID')+'</small></strong></div>';

@@ -1,6 +1,6 @@
 {
   "name": "@agent-bus-connect/cli",
-  "version": "0.53.0",
+  "version": "0.54.0",
   "homepage": "https://github.com/MustaphaSteph/agent-bus",
   "repository": {
     "type": "git",
@@ -134,6 +134,8 @@
   },
   "devDependencies": {
     "@floating-ui/dom": "^1.8.1",
+    "@fontsource-variable/manrope": "^6.0.0",
+    "@lobehub/icons-static-svg": "^1.107.0",
     "@radix-ui/react-dropdown-menu": "^2.3.1",
     "@radix-ui/react-popover": "^1.4.1",
     "@radix-ui/react-slot": "^1.5.4",

@@ -59,7 +59,7 @@ npm link
 ### Verify
 
 ```bash
-agent-bus --version                # 0.53.0
+agent-bus --version                # 0.54.0
 which agent-bus-mcp          # full path to the MCP server bin
 ```
 
