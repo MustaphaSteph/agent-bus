@@ -6,6 +6,7 @@ import {
   PROJECT_WILDCARD,
   TEAM_WILDCARD,
   messagesSince,
+  recentMessages,
   whois,
 } from "../bus.js";
 import { sleep } from "../util/time.js";
@@ -16,28 +17,54 @@ export interface WatchOptions extends ScopeOptions {
   intervalMs?: number;
   fromId?: number;
   strict?: boolean;
+  agent?: string;
+  json?: boolean;
 }
 
 export async function watch(opts: WatchOptions = {}): Promise<never> {
   const interval = opts.intervalMs ?? 250;
   let lastId = opts.fromId ?? mostRecentId(opts);
 
-  printHeader(opts);
+  if (opts.json === true) {
+    process.stdout.on("error", (error: NodeJS.ErrnoException) => {
+      if (error.code === "EPIPE") process.exit(0);
+      throw error;
+    });
+  } else {
+    printHeader(opts);
+  }
 
   for (;;) {
-    const raw = messagesSince(lastId, 200, opts.project, opts.area, opts.team);
+    const raw = messagesSince(lastId, 200, opts.project, opts.area, opts.team, opts.agent);
     for (const m of raw) lastId = m.id;
     const fresh = filterStrict(raw, opts);
     for (const m of fresh) {
-      console.log(formatMessage(m));
+      if (opts.json === true) writeJsonLine(m);
+      else console.log(formatMessage(m));
     }
     await sleep(interval);
   }
 }
 
-function mostRecentId(scope: ScopeOptions): number {
-  const recent = messagesSince(0, 1, scope.project, scope.area, scope.team).at(-1);
-  return recent ? recent.id - 1 : 0;
+function writeJsonLine(message: Message): void {
+  try {
+    process.stdout.write(`${JSON.stringify(message)}\n`);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EPIPE") process.exit(0);
+    throw error;
+  }
+}
+
+function mostRecentId(scope: WatchOptions): number {
+  // recentMessages returns the newest match last; messagesSince is exclusive.
+  const recent = recentMessages({
+    limit: 1,
+    project: scope.project,
+    area: scope.area,
+    team: scope.team,
+    agent: scope.agent,
+  }).at(-1);
+  return recent ? recent.id : 0;
 }
 
 function printHeader(scope: ScopeOptions): void {
