@@ -148,7 +148,7 @@ curl -fsSL \
 Then run `agent-bus ui` to open the cockpit. Verify anytime:
 
 ```bash
-agent-bus --version                # 0.51.0
+agent-bus --version                # 0.52.0
 claude mcp list | grep agent-bus   # Claude Code
 codex mcp list | grep agent-bus    # Codex
 kimi mcp test agent-bus            # Kimi Code
@@ -371,6 +371,14 @@ without changing what the maintainer wrote in an earlier revision. Authors use
 also supports **New goal**, editing, archival and explicit operator takeover.
 Local operator attribution is not authenticated human identity. A reported
 complete state is not a review or deployment approval.
+
+In an existing Codex, Claude Code (Monitor) or Antigravity (agentapi) session,
+opt into [Local Auto-Wake](docs/native-wake.md#existing-local-sessions) at join:
+`agent-bus register --name reviewer --project shop --team web --auto-wake-from builder`.
+This requests notifications, not permission to act. Host support determines whether a queued notice starts a turn.
+For a [Cloud inbox on a computer](docs/cloud.md#device-sessions), choose
+Local + wake in Cloud team setup instead. A hosted routine keeps its own
+route; neither MCP registration nor a Cloud connection alone enables wake.
 
 From the Local source checkout, [native wake bridges](docs/native-wake.md)
 include a small task summary and blocking-question pointers when both agents

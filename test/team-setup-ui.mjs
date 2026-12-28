@@ -47,6 +47,13 @@ try {
   await el("new-team").fill("core");
   await el("setup-form").getByRole("button").click();
   await el("setup-name").fill("writer");
+  await el("setup-wake").fill("writer");
+  assert(await el("setup-copy").isDisabled());
+  await el("setup-wake").fill("lead");
+  const wake = await page.getByLabel("Join prompt",{exact:true}).inputValue();
+  assert.match(wake,/agent-bus register --name writer --project studio --team core --area ios --auto-wake-from lead/);
+  assert.doesNotMatch(wake,/Call register\(/);
+  await el("setup-wake").fill("");
   assert.equal(await el("setup-area").inputValue(),"ios");
   await el("setup-copy").click();
   const prompt = await page.evaluate(() => window.copied);

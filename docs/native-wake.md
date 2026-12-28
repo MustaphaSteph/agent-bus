@@ -18,7 +18,7 @@ The 4,096-character limit is for serialized context only, not the original
 message. Ordinary inbox previews and acknowledgment rules are unchanged.
 
 The native wake commands require CLI 0.43.0 or newer. Install the release with
-`npm install -g @agent-bus-connect/cli@0.51.0`, then check `agent-bus --version`.
+`npm install -g @agent-bus-connect/cli@0.52.0`, then check `agent-bus --version`.
 The examples below also work from source: run `npm run build` and use
 `node /absolute/path/to/agent-bus/dist/cli/index.js`. With a global installation,
 replace that executable/path pair with `agent-bus`. In MCP JSON, set `command`
@@ -157,6 +157,52 @@ Review the development-channel consent. Authorize a reply-only demo: "Handle
 Agent Bus test messages by replying truthfully through channel_complete. Do not
 edit files or run commands." Leave that interactive session open. This flag
 enables a custom channel, not a tool-permission bypass.
+
+### Existing Local sessions
+
+With the user's consent, join **from the intended conversation**, not from
+an unrelated terminal. Use the same Local store as your MCP tools.
+
+```sh
+agent-bus register --name reviewer --project shop --team web --auto-wake-from builder
+agent-bus auto-wake-status reviewer
+```
+
+The CLI detects these three hosts. Specify `--wake-host` if signals conflict:
+
+- `codex`: run in the thread's shell. Uses `CODEX_THREAD_ID` and `codex queue`.
+- `claude`: ask Claude Code to run the register command with its
+  [Monitor tool](https://code.claude.com/docs/en/tools-reference#monitor-tool),
+  not as a plain blocking shell command. Requires `CLAUDE_CODE_SESSION_ID`.
+  Only new notices go to stdout, one per line. Monitor has a deadline.
+  For ongoing consent, after expiry restart it with `--replace` for your own
+  name and check scoped inbox previews for messages missed between watches.
+  This is an alternative to Channels, never run both for the same agent.
+- `antigravity`: run in an Antigravity App environment with
+  [agentapi](https://antigravity.google/docs/sidecars/) and `ANTIGRAVITY_LS_ADDRESS`.
+  If `ANTIGRAVITY_CONVERSATION_ID` is unavailable, pass the confirmed current
+  `--conversation-id UUID`. The bridge checks conversation metadata first, then
+  uses `send-message` as an agent. It never creates a chat or speaks as the user.
+
+Do not copy another thread's ID. Ordinary registration remains passive.
+Only use trusted Local peers: names are filters, not authentication. The
+machine and lightweight background process must stay running. No model
+polls while waiting. A host turn can consume subscription usage.
+
+New direct messages from that peer in the exact project, team and area
+queue a fixed notification with the ID, never message text. The first
+pending message blocks subsequent notifications until handled. Verify the
+correct Local store, ID and scope, claim and handle it, then acknowledge.
+The bridge never reads bodies, claims, replies or acknowledges on your behalf.
+Do not also run another consumer. `queued` means Codex accepted a queue request;
+`notified` means the Monitor line was written or agentapi returned success.
+Neither is proof of execution. Verify a reply and acknowledgment separately.
+Queue failure stops the bridge; check pending messages manually before rejoining.
+
+`agent-bus pause reviewer` stops delivery and the bridge. Rejoin with
+`--replace` only for your own name after stopping; resume alone does not
+restart the bridge. Rebinding the agent or changing scope invalidates it.
+No login item, recurring automation or client configuration is installed.
 
 ### Codex local runner
 

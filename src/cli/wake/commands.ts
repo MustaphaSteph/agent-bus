@@ -7,6 +7,7 @@ import { listenDeliveries, type Delivery } from "../delivery.js";
 import { createClaudeChannel } from "./channel.js";
 import { CodexWake } from "./codex.js";
 import { callLocalWake } from "./local.js";
+import { localWakeLocks } from "./locks.js";
 
 type Options = { agent: string; team?: string; project?: string; thread?: string; cwd?: string; sandbox?: "read-only" | "workspace-write" };
 export function registerLocalWakeCommands(program: Command): void {
@@ -35,9 +36,7 @@ export function registerLocalWakeCommands(program: Command): void {
       if (!Number.isSafeInteger(journal.cursor) || journal.cursor < 0 || !Array.isArray(journal.handled) || journal.handled.some(id => !Number.isSafeInteger(id) || id < 1)) throw new Error("Invalid wake checkpoint");
       // Fail closed on stale locks: never guess that another process no longer
       // owns a thread. An operator must inspect/remove a stale lock explicitly.
-      const locks = [path + ".lock"];
-      locks.push(join(dir, `local-${opts.agent}.lock`));
-      if (opts.thread) locks.push(join(dir, "codex-" + createHash("sha256").update(JSON.stringify([process.env.CODEX_HOME ?? "default", opts.thread])).digest("hex") + ".lock"));
+      const locks = [path + ".lock", ...localWakeLocks(dir, opts.agent, opts.thread)];
       const acquired: string[] = [];
       const save = () => { writeFileSync(checkpoint + ".tmp", JSON.stringify(journal), { mode: 0o600 }); renameSync(checkpoint + ".tmp", checkpoint); };
       const reply = async (message: Delivery, text: string) => {

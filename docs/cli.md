@@ -145,6 +145,18 @@ it is read-only. Only native reply plus acknowledgement can pass, and binding
 changes make old proof stale. Expiry does not cancel the ordinary message.
 See [diagnostic examples and limits](native-wake.md#receiving-path-diagnostic-source-checkout).
 
+### `agent-bus register --auto-wake-from PEER`
+
+Opt in from the target session with explicit `--name`, `--project` and
+`--team`. The host is detected or selected with `--wake-host codex|claude|antigravity`.
+Use Claude Code Monitor (foreground stream), or run in the Codex or Antigravity
+shell. Antigravity may require `--conversation-id UUID` for the current chat.
+`agent-bus auto-wake-status NAME` reports bridge state without
+reading messages. `agent-bus pause NAME` stops it and pauses delivery.
+See [existing threads](native-wake.md#existing-local-sessions) for limits.
+For a remote inbox on this computer use [cloud join-device](cloud.md#device-sessions)
+instead. Do not register twice or use a device receiver on a hosted routine.
+
 ### `agent-bus claude-channel` / `agent-bus codex-listen`
 
 Local wake bridges (CLI 0.43.0+); no account needed. Both accept

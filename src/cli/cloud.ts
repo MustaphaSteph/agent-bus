@@ -176,7 +176,7 @@ async function tokenTest(host: string, workspaceSlug: string, token: string): Pr
   return mcpJsonCall(host, workspaceSlug, token, "cloud_workspace", {});
 }
 
-async function mcpJsonCall(host: string, workspaceSlug: string, token: string, tool: string, input: unknown, signal?: AbortSignal): Promise<unknown> {
+export async function mcpJsonCall(host: string, workspaceSlug: string, token: string, tool: string, input: unknown, signal?: AbortSignal): Promise<unknown> {
   const response = await fetch(`${mcpUrl(host, workspaceSlug)}?json=1${tool === "inbox" && signal ? "&stream=1" : ""}`, {
     method: "POST",
     redirect: "error",

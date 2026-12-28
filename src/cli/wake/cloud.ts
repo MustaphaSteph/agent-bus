@@ -1,9 +1,12 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import { autoWakeStatus, joinWithAutoWake, type DeviceInbox } from "./auto-wake.js";
+import type { RegisterOptions, RegisteredAgent } from "../../bus.js";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, openSync, closeSync, unlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { Command } from "commander";
 import { busDir } from "../../util/paths.js";
-import { listenCloud, type CloudDelivery } from "../cloud-listen.js";
+import { CloudRequestError, listenCloud, type CloudDelivery } from "../cloud-listen.js";
 import { createClaudeChannel } from "./channel.js";
 import { CodexWake, CodexTurnFailure } from "./codex.js";
 import { ReceiverPresence } from "./receiver-presence.js";
@@ -11,9 +14,115 @@ import { ReceiverPresence } from "./receiver-presence.js";
 type Options = { agent: string; team?: string; project?: string; thread?: string; cwd?: string; sandbox?: "read-only" | "workspace-write"; presenceSession?: string };
 type Call = (host: string, workspace: string, token: string, tool: string, input: unknown, signal?: AbortSignal) => Promise<unknown>;
 
+// A device watch is notification-only. The connected session owns the actual
+// scoped claim, work and ack through MCP, never this background process.
+export async function watchDeviceInbox(remote: DeviceInbox, opts: RegisterOptions, peer: string,
+  controller: AbortController, call: Call, ready: (a:RegisteredAgent)=>void,
+  notify: (id:number)=>Promise<void>, handled: ()=>void, retrying: (offline:boolean)=>void) {
+  const { origin, workspace, session } = remote;
+  const bearer = process.env.AGENT_BUS_CLOUD_TOKEN!;
+  const { signal } = controller;
+  const invoke = (op:string, input:unknown, ms=5000) => call(origin, workspace, bearer, op, input,
+    AbortSignal.any([signal,AbortSignal.timeout(ms)]));
+  const connection = await invoke("cloud_workspace",{expected_workspace:workspace}) as {
+    workspace:string;workspace_id:string;role:string;delivery?:{device_watch_version:number;receiver_presence_version:number}
+  };
+  if (connection?.workspace !== workspace || (remote.workspaceId !== undefined && remote.workspaceId !== connection.workspace_id) ||
+      !["owner","manager","agent"].includes(connection.role) || connection.delivery?.device_watch_version !== 1 ||
+      connection.delivery.receiver_presence_version !== 1)
+    throw new Error("Verify Cloud workspace, role and device watch support. No fallback to Local.");
+  const scope = { project:opts.project, team:opts.team, area:opts.area ?? null };
+  const agent = opts.name;
+  const reg = await invoke("register",{...opts,...scope,session_id:session,device_receiver:true}) as RegisteredAgent & {device_after:number};
+  if (reg?.name !== agent || reg.session_id !== session || reg.project !== scope.project || reg.team !== scope.team ||
+      reg.area !== scope.area || !Number.isSafeInteger(reg.device_after) || reg.device_after < 0)
+    throw new Error("Cloud registration not confirmed. Inspect the workspace before retrying.");
+  let lost:Error | undefined;
+  const presence = new ReceiverPresence({host:origin,workspace,bearer,agent,session,signal,
+    lost:error=>{lost=error;controller.abort();}});
+  let cursor=reg.device_after, pending:number|undefined, retry=0;
+  try {
+    await presence.open();
+    ready(reg);
+    while (!signal.aborted) {
+      let result;
+      try {
+        result = await invoke("inbox",{agent,...scope,device_watch_from:peer,receiver_token:presence.current(),
+          limit:1,mark_delivered:false,since_id:cursor,waiting_for:pending,wait_s:25},35000) as
+          {device_watch_version:number;message_id?:number;settled?:number};
+      } catch (err) {
+        if (signal.aborted) break;
+        if (!(err instanceof TypeError || (err instanceof Error && err.name === "TimeoutError") ||
+            (err instanceof CloudRequestError && (err.status >= 500 || [408,429].includes(err.status))))) throw err;
+        retrying(true);
+        retry = Math.min(8000, retry ? retry*2 : 500);
+        await delay(retry,undefined,{signal});
+        continue;
+      }
+      presence.current();
+      if (result?.device_watch_version !== 1) throw new Error("Unexpected device watch response");
+      if (retry) { retrying(false); retry=0; }
+      if (result.settled !== undefined) {
+        if (pending !== result.settled || result.message_id !== undefined) throw new Error("Wrong device cursor");
+        cursor=pending; pending=undefined; handled();
+      } else if (result.message_id !== undefined) {
+        if (pending !== undefined || !Number.isSafeInteger(result.message_id) || result.message_id <= cursor)
+          throw new Error("Invalid notification ID");
+        pending=result.message_id;
+        await notify(pending);
+      }
+    }
+  } finally {
+    await presence.close();
+    if (lost) throw lost;
+  }
+}
+
 // Cloud native wake bridges: `agent-bus cloud claude-channel|codex-listen <workspace>`.
 // They wake sessions the user already runs; Agent Bus never starts agents itself.
 export function registerCloudWakeCommands(cloud: Command, host: () => string, call: Call): void {
+  const target = (workspace: string) => {
+    const origin = cloud.getOptionValueSource("host") === "default" ? process.env.AGENT_BUS_CLOUD_HOST : host();
+    if (!origin) throw new Error("Use cloud --host URL for the verified workspace.");
+    const url = new URL(origin);
+    if (url.origin !== origin.replace(/\/$/,"") || (url.protocol !== "https:" &&
+        !(url.protocol === "http:" && ["localhost","127.0.0.1","[::1]"].includes(url.hostname))))
+      throw new Error("Provide an HTTPS origin or local test server.");
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/.test(workspace)) throw new Error("Invalid workspace");
+    return { origin:url.origin, workspace };
+  };
+  cloud.command("join-device <workspace>")
+    .description("Join Cloud from this computer and notify this session on new direct messages")
+    .requiredOption("--name <name>").requiredOption("--project <name>").requiredOption("--team <name>")
+    .requiredOption("--auto-wake-from <sender>", "one approved sender; may use model turns")
+    .option("--area <name>").option("--role <role>").option("--capabilities <tags>")
+    .option("--wake-host <host>", "codex, claude (Monitor), or antigravity")
+    .option("--monitor", "Claude Code only: confirm this command is running in the Monitor tool")
+    .option("--conversation-id <uuid>", "current Antigravity conversation only")
+    .option("--workspace-id <id>", "expected workspace identity from the invitation")
+    .option("--session <uuid>", "Cloud invitation ID, not the host thread ID")
+    .option("--replace", "renew only the same invitation and credential")
+    .action(async (workspace, opts) => {
+      const remote = target(workspace);
+      if ((opts.wakeHost === "claude" || (!opts.wakeHost && process.env.CLAUDE_CODE_SESSION_ID)) && !opts.monitor)
+        throw new Error("Claude Code: do NOT use Bash or run_in_background. Run this command in the Monitor tool with --monitor appended. Nothing registered.");
+      if (opts.monitor && (!process.env.CLAUDE_CODE_SESSION_ID || (opts.wakeHost && opts.wakeHost !== "claude")))
+        throw new Error("--monitor requires this Claude Code session.");
+      if (!process.env.AGENT_BUS_CLOUD_TOKEN) throw new Error("Device wake needs AGENT_BUS_CLOUD_TOKEN in this shell, not in chat or arguments.");
+      if ([opts.name,opts.project,opts.team,opts.autoWakeFrom,...(opts.area === undefined ? [] : [opts.area])]
+        .some(v => !/^[a-zA-Z0-9_.-]{1,64}$/.test(v)) || opts.autoWakeFrom === opts.name ||
+          (opts.replace && !opts.session) || (opts.session !== undefined && !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(opts.session)))
+        throw new Error("Use exact scope, a different trusted sender, and the original invitation UUID for --replace.");
+      const result = await joinWithAutoWake({ name:opts.name, project:opts.project, team:opts.team, area:opts.area,
+        capabilities:opts.capabilities?.split(",").map((v:string)=>v.trim()).filter(Boolean), role:opts.role, replace:opts.replace },
+        opts.autoWakeFrom, opts.monitor ? "claude" : opts.wakeHost, opts.conversationId,
+        { ...remote, session:opts.session ?? randomUUID(), workspaceId:opts.workspaceId });
+      if (result) console.log("Device auto-wake armed for "+workspace+" / "+opts.name+". Check with cloud device-status.");
+    });
+  cloud.command("device-status <workspace>").requiredOption("--name <name>")
+    .description("Inspect or stop only this computer's Cloud receiver")
+    .option("--stop", "request shutdown without pausing the workspace agent")
+    .action((workspace,opts) => { console.log(JSON.stringify(autoWakeStatus(opts.name,target(workspace),opts.stop))); });
   for (const kind of ["claude-channel", "codex-listen"] as const) {
     const command = cloud.command(`${kind} <workspace>`)
       .description(kind === "claude-channel" ? "Claude Code stdio channel bridge; complete deliveries explicitly" : "Run deliveries on a dedicated, explicitly bound Codex App Server thread")

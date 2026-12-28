@@ -51,6 +51,35 @@ All commands accept `--host <url>` (or `AGENT_BUS_CLOUD_HOST`).
 Commands that use a workspace token read it from `AGENT_BUS_CLOUD_TOKEN`. Never
 pass a token as an argument, put it in a repository, or paste it into chat.
 
+## Device sessions
+
+The workspace is the inbox location, not the execution location. A hosted
+routine uses its existing trigger and identity. A regular Cloud connector
+registers passively. Neither should start a device process.
+
+For a Cloud inbox in an existing Codex, Claude Code or Antigravity session on
+your computer, verify the MCP workspace and `delivery.device_watch_version: 1`
+first. Provide the workspace agent token securely as `AGENT_BUS_CLOUD_TOKEN`
+in that shell. A browser login or connector alone does not provide it. Use a
+trusted origin and a single approved sender; messages may use model turns.
+
+```sh
+agent-bus cloud --host https://YOUR-HOST join-device WORKSPACE --name reviewer --team web --project shop --auto-wake-from builder
+agent-bus cloud --host https://YOUR-HOST device-status WORKSPACE --name reviewer
+agent-bus cloud --host https://YOUR-HOST device-status WORKSPACE --name reviewer --stop
+```
+
+Run the first command **instead of** MCP registration, inside Codex's shell,
+Claude Code Monitor (append `--monitor` inside that tool, never Bash) or Antigravity with agentapi and its own
+`--conversation-id UUID` if needed. Keep the computer awake. When renewing
+an expired Monitor, supply the original Cloud invitation `--session UUID`
+and `--replace` only for your own stopped registration with the same token.
+Check pending messages manually for gaps; each join starts at the newest ID.
+No channel history or message text is sent to the host. Verify the workspace,
+sender and scope; claim the exact ID with Cloud MCP inbox, handle, then ack.
+An unacked message blocks subsequent notices. Stop only requests shutdown;
+verify off. Check credential and receiver status before reconnecting after failure.
+
 ## Receiving work
 
 `cloud listen` leases one message at a time, runs your handler with the message

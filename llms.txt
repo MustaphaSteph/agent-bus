@@ -55,6 +55,15 @@ connects clients to a hosted Agent Bus Cloud workspace instead, and the
 see docs/cloud.md. Local and Cloud are separate stores. Native listener bridges
 `claude-channel` and `codex-listen` require exclusive inbox ownership, handle
 and reply before ack, and need a running supported host. See docs/native-wake.md.
+Existing Local sessions: only with user consent, register with --auto-wake-from
+PEER, an explicit project and team. Run inside Codex, Claude Code Monitor
+(renew on expiry), or Antigravity with agentapi and the exact conversation ID.
+No second listener. Other clients keep their current behavior.
+Queue acceptance is not a model reply. Check auto-wake-status NAME; pause NAME to stop.
+Cloud inbox on a device: verify cloud_workspace, then with sender approval use
+cloud --host ORIGIN join-device WORKSPACE --name NAME --project PROJECT --team TEAM
+--auto-wake-from PEER instead of MCP register. Check cloud device-status.
+Hosted sessions use their configured route only. Never mirror inboxes or expose tokens.
 Claude Code: if calls repeatedly require approval, report the exact tool once.
 The user can preview agent-bus claude-permissions --target plugin --allow listen
 (local/cloud for direct connections), or opt in during setup. Never self-grant

@@ -1162,6 +1162,62 @@ export function wakeBinding(agent: string): { binding_generation: number } {
   return { binding_generation: nativeWakeBinding(agent, true) };
 }
 
+// Capture the join boundary before registration emits any assignment notices.
+export function joinForAutoWake(opts: RegisterOptions, peer: string) {
+  validateName(peer);
+  if (!opts.project || !opts.team || opts.area === "*" || opts.team === "*" ||
+      peer === opts.name || !opts.session_id) {
+    throw new BusError("INVALID_INPUT", "Auto-wake needs a project, concrete team, session and a different sender");
+  }
+  const db = getDb();
+  return db.transaction(() => {
+    const after = db.prepare("SELECT coalesce(max(id),0) FROM messages").pluck().get() as number;
+    const agent = register(opts);
+    return { agent, peer, after, generation: nativeWakeBinding(agent.name) };
+  }).immediate();
+}
+
+// Notifications never acquire receipts. Leave the head pending until the actual
+// recipient handles it, including through a separate, already running MCP host.
+export async function watchAutoWake(
+  join: ReturnType<typeof joinForAutoWake>, signal: AbortSignal,
+  notify: (id: number) => Promise<void>, handled: () => void,
+) {
+  const { agent, peer, generation, after } = join;
+  const db = getDb();
+  const next = db.prepare(`SELECT id, claim_deadline FROM messages
+    WHERE to_agent=? AND status='pending' AND id>? AND from_agent=? AND channel IS NULL
+      AND project IS ? AND area IS ? AND team IS ? ORDER BY id LIMIT 1`);
+  let notified = 0, renewAt = 0;
+  try {
+    while (!signal.aborted) {
+      const seen = busVersion();
+      if (nativeWakeBinding(agent.name, true) !== generation) break;
+      const row = next.get(agent.name, after, peer, agent.project, agent.area, agent.team) as
+        { id: number; claim_deadline: number | null } | undefined;
+      if (notified && row?.id !== notified) {
+        notified = 0;
+        handled();
+      }
+      if (row && row.id !== notified && (row.claim_deadline ?? 0) < now()) {
+        if (nativeWakeBinding(agent.name) !== generation) break;
+        notified = row.id;
+        await notify(row.id);
+        continue;
+      }
+      if (now() >= renewAt) {
+        markAgentListening(agent.name, now() + LISTENING_HORIZON_MS);
+        renewAt = now() + PRESENCE_REFRESH_MS;
+      }
+      const expires = row?.claim_deadline && row.id !== notified ? row.claim_deadline + 1 : Infinity;
+      await busChange(seen, Math.min(renewAt, expires), { signal });
+    }
+  } finally {
+    db.prepare(`UPDATE agents SET listening_until=NULL WHERE name=? AND EXISTS
+      (SELECT 1 FROM wake_agent_bindings WHERE agent=? AND generation=?)`).run(agent.name, agent.name, generation);
+  }
+}
+
 function nativeWakeBinding(agent: string, allowPaused = false): number {
   const binding = getDb().prepare(`SELECT b.generation FROM wake_agent_bindings b JOIN agents a ON a.name=b.agent
     WHERE a.name=? AND (a.paused=0 OR ?=1) AND a.removed_at IS NULL`).get(agent, Number(allowPaused)) as { generation: number } | undefined;

@@ -77,6 +77,7 @@ import { registerCloudCommands } from "./cloud.js";
 import { registerAutonomy } from "./autonomy.js";
 import { registerAutonomyMerge } from "./autonomy-merge.js";
 import { registerLocalWakeCommands } from "./wake/commands.js";
+import { joinWithAutoWake, autoWakeStatus } from "./wake/auto-wake.js";
 import { registerProjectContextCommands } from "./project-context.js";
 import { registerHistoryCommands } from "./history.js";
 import { registerThreadDigest } from "./thread-digest.js";
@@ -1987,8 +1988,16 @@ program
   });
 
 program
+  .command("auto-wake-status <agent>")
+  .description("Show existing-session notification state without reading the inbox")
+  .action((agent: string) => { console.log(JSON.stringify(autoWakeStatus(agent))); });
+
+program
   .command("register")
-  .description("Manually register an agent name (mostly for testing)")
+  .description("Join Local, optionally notifying this existing session")
+  .option("--auto-wake-from <agent>", "Opt in to notifications from one trusted peer; may use model turns")
+  .option("--wake-host <host>", "codex, claude (run in Monitor), or antigravity; default: detect host")
+  .option("--conversation-id <uuid>", "Current Antigravity conversation when not supplied by host")
   .requiredOption("--name <name>")
   .option("--capabilities <list>", "comma-separated tags", "")
   .option("--role <role>", "agent role (pm, worker, verifier, reviewer, listener)")
@@ -1997,12 +2006,14 @@ program
   .option("--area <name>", "area scope")
   .option("--team <name>", "team scope")
   .option("--replace", "take over the name if already held")
-  .action((opts: { name: string; capabilities: string; role?: string; weight: string; project?: string; area?: string; team?: string; replace?: boolean }) => {
+  .action(async (opts: { name: string; capabilities: string; role?: string; weight: string; project?: string; area?: string; team?: string; replace?: boolean; autoWakeFrom?: string; wakeHost?: string; conversationId?: string }) => {
+    if ((opts.wakeHost !== undefined || opts.conversationId !== undefined) && !opts.autoWakeFrom)
+      throw new Error("Wake options require --auto-wake-from PEER");
     const caps = opts.capabilities
       .split(",")
       .map((s) => s.trim())
       .filter(Boolean);
-    const a = register({
+    const registration = {
       name: opts.name,
       capabilities: caps,
       replace: opts.replace,
@@ -2012,8 +2023,12 @@ program
       area: opts.area,
       team: opts.team,
       bus_version: packageVersion(),
-    });
+    };
+    const a = opts.autoWakeFrom === undefined ? register(registration)
+      : await joinWithAutoWake(registration, opts.autoWakeFrom, opts.wakeHost, opts.conversationId);
+    if (!a) return; // Monitor stdout is reserved for incoming notifications.
     console.log(`${kleur.green("registered")} ${a.name}`);
+    if (opts.autoWakeFrom) console.log(`Auto-wake armed for @${opts.autoWakeFrom}. Stop with agent-bus pause ${a.name}.`);
     if (a.scope_summary !== undefined) {
       const s = a.scope_summary;
       console.log(kleur.gray(`scope summary: handoffs=${s.pinned_handoffs} risks=${s.pinned_risks} open=${s.open_tasks} blocked=${s.blocked_tasks} recent_decisions=${s.recent_decisions_7d} recent_memories=${s.recent_memories_7d}`));
