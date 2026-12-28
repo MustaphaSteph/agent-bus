@@ -176,13 +176,14 @@ agent-bus watch --global         # every project and area
 agent-bus watch --project all    # every project
 agent-bus watch --area all       # all areas in current project
 agent-bus watch --team ui-design # exact team in current project/area
+agent-bus watch --agent reviewer # only messages to or from reviewer
 ```
 
 By default, `watch` is scoped to the current repo-derived project and
 the current configured area, and it hides legacy `{no-project}` traffic
 so demos and project work stay clean. Use `--global` when you
 intentionally want the whole local bus. It prints a scope banner when
-scoped. Ctrl+C to exit.
+scoped, then tails messages that arrive after it starts. Ctrl+C to exit.
 
 ### `agent-bus log`
 
@@ -194,6 +195,7 @@ agent-bus log -n 200           # last 200
 agent-bus log --project all    # global
 agent-bus log --area area-a     # specific configured area
 agent-bus log --team ui-design  # exact team
+agent-bus log --agent reviewer  # sender or recipient is reviewer
 ```
 
 ### `agent-bus send`
@@ -278,7 +280,10 @@ stream. Use `kanban`, `team-board`, or `done` when they want tracked
 work status. Sending a team chat message is still normal messaging; it
 does not create a task by itself. When `team-chat` sends a message, it
 prints the delivery summary and exits by default; add `--show-log` or
-`--watch` when you also want the conversation history.
+`--watch` when you also want the conversation history. `--watch` captures
+the tail cursor first, prints the snapshot up to that cursor, then tails
+later messages. A message that arrives during the snapshot is shown in
+the tail. `watch` itself does not filter by `--thread`.
 
 Use `--thread` when you only want one conversation, `--since-id` when a
 long chat is too noisy, and `--threads` when you need the latest active

@@ -6,6 +6,7 @@ import {
   PROJECT_WILDCARD,
   TEAM_WILDCARD,
   messagesSince,
+  recentMessages,
   whois,
 } from "../bus.js";
 import { sleep } from "../util/time.js";
@@ -16,6 +17,7 @@ export interface WatchOptions extends ScopeOptions {
   intervalMs?: number;
   fromId?: number;
   strict?: boolean;
+  agent?: string;
 }
 
 export async function watch(opts: WatchOptions = {}): Promise<never> {
@@ -25,7 +27,7 @@ export async function watch(opts: WatchOptions = {}): Promise<never> {
   printHeader(opts);
 
   for (;;) {
-    const raw = messagesSince(lastId, 200, opts.project, opts.area, opts.team);
+    const raw = messagesSince(lastId, 200, opts.project, opts.area, opts.team, opts.agent);
     for (const m of raw) lastId = m.id;
     const fresh = filterStrict(raw, opts);
     for (const m of fresh) {
@@ -35,9 +37,16 @@ export async function watch(opts: WatchOptions = {}): Promise<never> {
   }
 }
 
-function mostRecentId(scope: ScopeOptions): number {
-  const recent = messagesSince(0, 1, scope.project, scope.area, scope.team).at(-1);
-  return recent ? recent.id - 1 : 0;
+function mostRecentId(scope: WatchOptions): number {
+  // recentMessages returns the newest match last; messagesSince is exclusive.
+  const recent = recentMessages({
+    limit: 1,
+    project: scope.project,
+    area: scope.area,
+    team: scope.team,
+    agent: scope.agent,
+  }).at(-1);
+  return recent ? recent.id : 0;
 }
 
 function printHeader(scope: ScopeOptions): void {

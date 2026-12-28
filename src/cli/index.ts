@@ -248,12 +248,14 @@ program
   .option("--area <name>", "area scope from .agent-bus.json (use 'all' for every area)")
   .option("--team <name>", "team scope (use 'all' for every team)")
   .option("--global", "show every project and area")
-  .action(async (opts: { interval: string; project?: string; area?: string; team?: string; global?: boolean }) => {
+  .option("--agent <name>", "only messages sent or received by this agent")
+  .action(async (opts: { interval: string; project?: string; area?: string; team?: string; global?: boolean; agent?: string }) => {
     const scope = opts.global === true ? { project: "all", area: "all", team: "all" } : { project: opts.project, area: opts.area, team: opts.team };
     const resolved = resolveScopeOptions(scope.project, scope.area, scope.team);
     await watch({
       intervalMs: Number(opts.interval),
       strict: opts.global !== true,
+      agent: opts.agent,
       ...resolved,
     });
   });
@@ -265,11 +267,12 @@ program
   .option("--project <name>", "project scope (default current repo; use 'all' for global)")
   .option("--area <name>", "area scope from .agent-bus.json (use 'all' for every area)")
   .option("--team <name>", "team scope (use 'all' for every team)")
-  .action((opts: { last: string; project?: string; area?: string; team?: string }) => {
+  .option("--agent <name>", "only messages sent or received by this agent")
+  .action((opts: { last: string; project?: string; area?: string; team?: string; agent?: string }) => {
     const scope = resolveScopeOptions(opts.project, opts.area, opts.team);
     const banner = scopeBanner(scope);
     if (banner) console.log(banner);
-    const msgs = recentMessages({ limit: Number(opts.last), ...scope });
+    const msgs = recentMessages({ limit: Number(opts.last), ...scope, agent: opts.agent });
     if (msgs.length === 0) {
       console.log(kleur.gray("(no messages yet)"));
       return;

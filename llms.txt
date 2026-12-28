@@ -1377,7 +1377,9 @@ Use `send_team` for announcements and lightweight discussion. If you
 want each worker's assignment to show on the team board, use
 `delegate_team`; messages alone do not become board tasks.
 
-For a human terminal view of one team's discussion, use
+For a human terminal view of recent traffic, use `agent-bus log` or
+`agent-bus watch`. Add `--agent <name>` to keep only messages sent or
+received by that agent. For one team's discussion, use
 `agent-bus team-chat --team <team>` or
 `agent-bus team-chat --team <team> --watch`. For noisy chats, use
 `agent-bus team-chat --team <team> --since-id <id>`,

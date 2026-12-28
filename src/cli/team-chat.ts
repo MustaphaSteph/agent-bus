@@ -51,10 +51,15 @@ export async function teamChat(messageArg: string | undefined, opts: TeamChatOpt
     console.log(kleur.gray("---"));
   }
 
+  const sinceId = opts.sinceId ? Number(opts.sinceId) : undefined;
+  // Capture the watch cursor before the snapshot. A later newest-id query can
+  // skip a message that arrives after the snapshot and before watch starts.
+  const watchCursor = opts.watch === true ? watchFromId(scope, sinceId) : undefined;
+
   if (opts.threads === true) {
-    printThreadSummary(scope, Number(opts.last), opts.sinceId ? Number(opts.sinceId) : undefined);
+    printThreadSummary(scope, Number(opts.last), sinceId, watchCursor);
   } else {
-    printTeamChatLog(scope, Number(opts.last), opts.thread, opts.sinceId ? Number(opts.sinceId) : undefined);
+    printTeamChatLog(scope, Number(opts.last), opts.thread, sinceId, watchCursor);
   }
   if (opts.watch === true) {
     console.log(kleur.gray("--- watching team chat; Ctrl+C to stop ---"));
@@ -62,8 +67,21 @@ export async function teamChat(messageArg: string | undefined, opts: TeamChatOpt
       ...scope,
       intervalMs: Number(opts.interval),
       strict: true,
+      fromId: watchCursor,
     });
   }
+}
+
+function watchFromId(scope: ScopeOptions & { team: string }, sinceId?: number): number {
+  // watch() polls the team scope and does not filter by thread. Start after the
+  // newest message that poll would see, and honor --since-id when it is higher.
+  const newest = recentMessages({
+    limit: 1,
+    project: scope.project,
+    area: scope.area,
+    team: scope.team,
+  }).at(-1);
+  return Math.max(newest?.id ?? 0, sinceId ?? 0);
 }
 
 function resolveTeamChatScope(project: string | undefined, area: string | undefined, team: string): ScopeOptions & { team: string } {
@@ -74,11 +92,11 @@ function resolveTeamChatScope(project: string | undefined, area: string | undefi
   return { ...scope, team: scope.team };
 }
 
-function printTeamChatLog(scope: ScopeOptions & { team: string }, last: number, threadId?: string, sinceId?: number): void {
+function printTeamChatLog(scope: ScopeOptions & { team: string }, last: number, threadId?: string, sinceId?: number, untilId?: number): void {
   console.log(kleur.bold(`team chat ${scope.team}${threadId ? ` thread=${threadId}` : ""}`));
   const banner = scopeBanner(scope);
   if (banner) console.log(banner);
-  const messages = recentMessages({ limit: last, ...scope, thread_id: threadId, since_id: sinceId });
+  const messages = recentMessages({ limit: last, ...scope, thread_id: threadId, since_id: sinceId, until_id: untilId });
   if (messages.length === 0) {
     console.log(kleur.gray("(no team chat messages yet)"));
     return;
@@ -88,11 +106,11 @@ function printTeamChatLog(scope: ScopeOptions & { team: string }, last: number, 
   }
 }
 
-function printThreadSummary(scope: ScopeOptions & { team: string }, last: number, sinceId?: number): void {
+function printThreadSummary(scope: ScopeOptions & { team: string }, last: number, sinceId?: number, untilId?: number): void {
   console.log(kleur.bold(`team chat threads ${scope.team}`));
   const banner = scopeBanner(scope);
   if (banner) console.log(banner);
-  const messages = recentMessages({ limit: Math.max(last, 100), ...scope, since_id: sinceId });
+  const messages = recentMessages({ limit: Math.max(last, 100), ...scope, since_id: sinceId, until_id: untilId });
   if (messages.length === 0) {
     console.log(kleur.gray("(no team chat threads yet)"));
     return;
