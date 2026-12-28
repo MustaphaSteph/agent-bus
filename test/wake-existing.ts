@@ -146,10 +146,53 @@ try {
   assert.equal(lines.split("\n").length, 3);
   console.log("PASS Claude Monitor transport: silent startup, one event per line, manual handling, clean cancellation");
 
-  // Drive real CLI children against a loopback Cloud endpoint, never a real workspace.
   rmSync(join(dir,"reject"), {force:true});
+  delete (env as NodeJS.ProcessEnv).CODEX_SANDBOX;
+  const action = (notice:string, vars:NodeJS.ProcessEnv, ...commands:string[]) => {
+    const match = /node '([^']+)' ([a-f0-9-]{36}) read/.exec(notice);
+    assert.ok(match);
+    return promisify(execFile)(process.execPath, ["--import","tsx",match[1]!,match[2]!,...commands],
+      {env:{...env,...vars}, timeout:6000});
+  };
+  const scoped = ["--session-replies"];
+  assert.throws(() => run({CLAUDE_CODE_SESSION_ID:thread}, scoped), /requires Codex/);
+  assert.throws(() => run({CODEX_THREAD_ID:thread,CODEX_SANDBOX:"seatbelt"},scoped), /one-time/);
+  for (const vars of [{CODEX_THREAD_ID:thread}, antigravity]) {
+    assert.match(run(vars,scoped), /Auto-wake armed/);
+    const unrelated = send("other");
+    const messages = [send(),send()];
+    for (const [index, msg] of messages.entries()) {
+      await until(() => autoWakeStatus(agent).messageId === msg.id && ["queued","notified"].includes(autoWakeStatus(agent).state));
+      const notice = vars === antigravity ? JSON.parse(readFileSync(join(dir,"agentapi-call"),"utf8"))[2] : calls().at(-1)[4];
+      assert.doesNotMatch(notice,/LEAK|evil/);
+      await assert.rejects(action(notice,{CODEX_THREAD_ID:randomUUID()},"read"),/Wrong session/);
+      await assert.rejects(action(notice,vars,"reply","early"),/Read the notification first/);
+      assert.equal(bus.getMessage({message_id:msg.id}).message.claimed_at,null);
+      const read = await action(notice,vars,"read");
+      assert.equal(JSON.parse(read.stdout).id,msg.id);
+      assert.doesNotMatch(read.stdout,/claim_token/);
+      assert.equal(bus.getMessage({message_id:msg.id}).message.status,"pending");
+      const result = await action(notice,vars,...(index ? ["handled"] : ["reply","test answer"]));
+      assert.match(result.stdout,/acknowledged/i);
+      await until(()=>autoWakeStatus(agent).messageId !== msg.id);
+      await assert.rejects(action(notice,vars,"reply","duplicate"),/expired/);
+      assert.ok(bus.getMessage({message_id:msg.id}).message.delivered_at);
+    }
+    assert.equal(bus.getMessage({message_id:unrelated.id}).message.claimed_at,null);
+    assert.equal(autoWakeStatus(agent).state,"armed");
+    const unanswered = send();
+    await until(()=>autoWakeStatus(agent).messageId === unanswered.id);
+    bus.setPaused(agent,true);
+    await until(unlocked);
+    assert.equal(bus.getMessage({message_id:unanswered.id}).message.claimed_at,null);
+  }
+  console.log("PASS session replies: wrong thread, no early ack, scoped claim, reply, handled, replay and rearm");
+
+  // Drive real CLI children against a loopback Cloud endpoint, never a real workspace.
   const token = randomUUID();
   let polls = 0, closed = false, registrations = 0;
+  let sessionMode = false, replies = 0, acks = 0, claims = 0;
+  const receipt = randomUUID();
   const server = createServer(async (req,res) => {
     assert.equal(req.headers.authorization,"Bearer " + token);
     let body="";
@@ -160,14 +203,31 @@ try {
     if (action === "close") { closed=true; return sendJson({}); }
     if (action === "open") return sendJson({lease_token:"fixture",server_time:0,expires_at:90000});
     if (tool === "cloud_workspace") return sendJson({workspace:"demo",workspace_id:"one",role:"agent",
-      delivery:{device_watch_version:1,receiver_presence_version:1}});
+      delivery:{device_watch_version:1,receiver_presence_version:1,native_wake_receipt_version:1}});
     if (tool === "register") {
       registrations++;
       assert.equal(input.device_receiver,true);
       return sendJson({...input,device_after:17});
     }
+    if (sessionMode && tool === "reply") {
+      assert.deepEqual(input,{from:agent,message_id:18,claim_token:receipt,message:"resolved",idempotency_key:"wake:"+agent+":18"});
+      if (++replies === 1) return res.writeHead(503).end();
+      return sendJson({id:19,reply_to:18});
+    }
+    if (sessionMode && tool === "ack") {
+      assert.equal(replies,2);
+      assert.deepEqual(input,{agent,message_id:18,claim_token:receipt});
+      if (++acks === 1) return res.writeHead(503).end();
+      return sendJson({message_id:18});
+    }
     assert.equal(tool,"inbox");
     assert(req.url?.includes("stream=1"));
+    if (sessionMode && input.include_wake_context) {
+      assert.deepEqual(input,{agent,...scope,area:null,message_id:18,limit:1,wait_s:0,claim_s:300,include_wake_context:true,receiver_token:"fixture"});
+      claims++;
+      return sendJson({messages:[{id:18,from_agent:"peer",to_agent:agent,...scope,area:null,channel:null,
+        thread_id:"test",content:"question",claim_token:receipt,wake_receipt_version:1,wake_handled:false}]});
+    }
     assert.equal(input.mark_delivered,false);
     assert.equal(input.device_watch_from,"peer");
     assert.equal(input.receiver_token,"fixture");
@@ -187,7 +247,7 @@ try {
   const remote={origin:"http://127.0.0.1:"+address.port,workspace:"demo"};
   const device=(vars:NodeJS.ProcessEnv,id="one")=>promisify(execFile)(process.execPath,
     [...args.slice(0,3),"cloud","--host",remote.origin,"join-device","demo","--workspace-id",id,
-      "--name",agent,"--project","shop","--team","web","--auto-wake-from","peer"],
+      "--name",agent,"--project","shop","--team","web","--auto-wake-from","peer",...(sessionMode?scoped:[])],
     {env:{...env,...vars,AGENT_BUS_CLOUD_TOKEN:token},timeout:10000});
   try {
     const codex={CODEX_THREAD_ID:thread};
@@ -209,6 +269,24 @@ try {
       await until(()=>closed && autoWakeStatus(agent,remote).state==="off");
     }
     assert.equal(registrations,2);
+    sessionMode=true; closed=false; polls=0;
+    const count=calls().length;
+    await device(codex);
+    await until(()=>calls().length===count+1);
+    const notice=calls().at(-1)[4];
+    assert.equal(claims,0);
+    assert(!notice.includes(token) && !notice.includes(receipt));
+    const read=await action(notice,codex,"read");
+    assert.equal(JSON.parse(read.stdout).content,"question");
+    assert(!read.stdout.includes(receipt));
+    assert.equal(acks,0);
+    await action(notice,codex,"reply","resolved");
+    await until(()=>polls===4);
+    assert.deepEqual([claims,replies,acks,calls().length],[1,2,2,count+1]);
+    assert.equal(autoWakeStatus(agent,remote).state,"armed");
+    autoWakeStatus(agent,remote,true);
+    await until(()=>closed && autoWakeStatus(agent,remote).state==="off");
+    console.log("PASS Cloud session replies: explicit read, fenced receipt, retry same reply and ack without a second turn");
     console.log("PASS Cloud devices: hosted and workspace guards, Codex and Antigravity fixtures, reconnect, cursor and shutdown");
   } finally {
     autoWakeStatus(agent,remote,true);

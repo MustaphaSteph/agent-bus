@@ -10,26 +10,31 @@ import { CloudRequestError, listenCloud, type CloudDelivery } from "../cloud-lis
 import { createClaudeChannel } from "./channel.js";
 import { CodexWake, CodexTurnFailure } from "./codex.js";
 import { ReceiverPresence } from "./receiver-presence.js";
+import type { SessionReceipt } from "./session-replies.js";
 
 type Options = { agent: string; team?: string; project?: string; thread?: string; cwd?: string; sandbox?: "read-only" | "workspace-write"; presenceSession?: string };
 type Call = (host: string, workspace: string, token: string, tool: string, input: unknown, signal?: AbortSignal) => Promise<unknown>;
 
-// A device watch is notification-only. The connected session owns the actual
-// scoped claim, work and ack through MCP, never this background process.
+function transient(error: unknown) {
+  return error instanceof TypeError || (error instanceof Error && error.name === "TimeoutError") ||
+    (error instanceof CloudRequestError && (error.status >= 500 || [408,429].includes(error.status)));
+}
+
+// Watching never claims. Only an explicitly opted-in session read invokes claim.
 export async function watchDeviceInbox(remote: DeviceInbox, opts: RegisterOptions, peer: string,
   controller: AbortController, call: Call, ready: (a:RegisteredAgent)=>void,
-  notify: (id:number)=>Promise<void>, handled: ()=>void, retrying: (offline:boolean)=>void) {
+  notify: (id:number, claim:()=>Promise<SessionReceipt>)=>Promise<void>, handled: ()=>void, retrying: (offline:boolean)=>void, sessionReplies = false) {
   const { origin, workspace, session } = remote;
   const bearer = process.env.AGENT_BUS_CLOUD_TOKEN!;
   const { signal } = controller;
   const invoke = (op:string, input:unknown, ms=5000) => call(origin, workspace, bearer, op, input,
     AbortSignal.any([signal,AbortSignal.timeout(ms)]));
   const connection = await invoke("cloud_workspace",{expected_workspace:workspace}) as {
-    workspace:string;workspace_id:string;role:string;delivery?:{device_watch_version:number;receiver_presence_version:number}
+    workspace:string;workspace_id:string;role:string;delivery?:{device_watch_version:number;receiver_presence_version:number;native_wake_receipt_version?:number}
   };
   if (connection?.workspace !== workspace || (remote.workspaceId !== undefined && remote.workspaceId !== connection.workspace_id) ||
       !["owner","manager","agent"].includes(connection.role) || connection.delivery?.device_watch_version !== 1 ||
-      connection.delivery.receiver_presence_version !== 1)
+      connection.delivery.receiver_presence_version !== 1 || sessionReplies && connection.delivery.native_wake_receipt_version !== 1)
     throw new Error("Verify Cloud workspace, role and device watch support. No fallback to Local.");
   const scope = { project:opts.project, team:opts.team, area:opts.area ?? null };
   const agent = opts.name;
@@ -41,6 +46,35 @@ export async function watchDeviceInbox(remote: DeviceInbox, opts: RegisterOption
   const presence = new ReceiverPresence({host:origin,workspace,bearer,agent,session,signal,
     lost:error=>{lost=error;controller.abort();}});
   let cursor=reg.device_after, pending:number|undefined, retry=0;
+  // Only replay idempotent writes with the original receipt. Never start
+  // another host turn, change the reply, or renew a claim behind the agent.
+  const write = async (op: "reply" | "ack", input: unknown) => {
+    for (let attempt = 0; ; attempt++) {
+      presence.current();
+      try { return await invoke(op, input, 6000); }
+      catch (error) {
+        if (signal.aborted || !transient(error) || attempt >= 2) throw error;
+        await delay(300 * 2 ** attempt, undefined, {signal});
+      }
+    }
+  };
+  const claim = async (id: number): Promise<SessionReceipt> => {
+    if (!sessionReplies || pending !== id) throw new Error("Session read not authorized");
+    const { messages } = await invoke("inbox", { agent, ...scope, message_id:id, wait_s:0, limit:1, claim_s:300,
+      include_wake_context:true, receiver_token:presence.current() }, 15000) as {messages:(CloudDelivery & Omit<SessionReceipt,"complete">)[]};
+    const m = messages?.[0];
+    if (!m || messages.length !== 1 || m.wake_receipt_version !== 1 || !m.claim_token || m.id !== id)
+      throw new Error("Exact session claim unavailable");
+    const receipt = { message_id:id, claim_token:m.claim_token };
+    return { ...m, complete: async text => {
+      if (text !== undefined) {
+        const reply = await write("reply",{...receipt, from:agent, message:text, idempotency_key:"wake:"+agent+":"+id}) as { reply_to:number };
+        if (reply?.reply_to !== id) throw new Error("Unconfirmed session reply");
+      }
+      const ack = await write("ack",{...receipt,agent}) as { message_id:number };
+      if (ack?.message_id !== id) throw new Error("Unconfirmed session acknowledgement");
+    }};
+  };
   try {
     await presence.open();
     ready(reg);
@@ -52,8 +86,7 @@ export async function watchDeviceInbox(remote: DeviceInbox, opts: RegisterOption
           {device_watch_version:number;message_id?:number;settled?:number};
       } catch (err) {
         if (signal.aborted) break;
-        if (!(err instanceof TypeError || (err instanceof Error && err.name === "TimeoutError") ||
-            (err instanceof CloudRequestError && (err.status >= 500 || [408,429].includes(err.status))))) throw err;
+        if (!transient(err)) throw err;
         retrying(true);
         retry = Math.min(8000, retry ? retry*2 : 500);
         await delay(retry,undefined,{signal});
@@ -69,7 +102,8 @@ export async function watchDeviceInbox(remote: DeviceInbox, opts: RegisterOption
         if (pending !== undefined || !Number.isSafeInteger(result.message_id) || result.message_id <= cursor)
           throw new Error("Invalid notification ID");
         pending=result.message_id;
-        await notify(pending);
+        const id = pending;
+        await notify(id, () => claim(id));
       }
     }
   } finally {
@@ -95,6 +129,7 @@ export function registerCloudWakeCommands(cloud: Command, host: () => string, ca
     .description("Join Cloud from this computer and notify this session on new direct messages")
     .requiredOption("--name <name>").requiredOption("--project <name>").requiredOption("--team <name>")
     .requiredOption("--auto-wake-from <sender>", "one approved sender; may use model turns")
+    .option("--session-replies", "Allow this Codex or Antigravity session to handle and reply to that sender via the receiver")
     .option("--area <name>").option("--role <role>").option("--capabilities <tags>")
     .option("--wake-host <host>", "codex, claude (Monitor), or antigravity")
     .option("--monitor", "Claude Code only: confirm this command is running in the Monitor tool")
@@ -116,7 +151,7 @@ export function registerCloudWakeCommands(cloud: Command, host: () => string, ca
       const result = await joinWithAutoWake({ name:opts.name, project:opts.project, team:opts.team, area:opts.area,
         capabilities:opts.capabilities?.split(",").map((v:string)=>v.trim()).filter(Boolean), role:opts.role, replace:opts.replace },
         opts.autoWakeFrom, opts.monitor ? "claude" : opts.wakeHost, opts.conversationId,
-        { ...remote, session:opts.session ?? randomUUID(), workspaceId:opts.workspaceId });
+        { ...remote, session:opts.session ?? randomUUID(), workspaceId:opts.workspaceId }, opts.sessionReplies);
       if (result) console.log("Device auto-wake armed for "+workspace+" / "+opts.name+". Check with cloud device-status.");
     });
   cloud.command("device-status <workspace>").requiredOption("--name <name>")

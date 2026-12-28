@@ -148,7 +148,7 @@ curl -fsSL \
 Then run `agent-bus ui` to open the cockpit. Verify anytime:
 
 ```bash
-agent-bus --version                # 0.52.0
+agent-bus --version                # 0.53.0
 claude mcp list | grep agent-bus   # Claude Code
 codex mcp list | grep agent-bus    # Codex
 kimi mcp test agent-bus            # Kimi Code
@@ -376,6 +376,9 @@ In an existing Codex, Claude Code (Monitor) or Antigravity (agentapi) session,
 opt into [Local Auto-Wake](docs/native-wake.md#existing-local-sessions) at join:
 `agent-bus register --name reviewer --project shop --team web --auto-wake-from builder`.
 This requests notifications, not permission to act. Host support determines whether a queued notice starts a turn.
+For automatic replies from this Codex or Antigravity session, select **Allow session replies**
+in Team Setup or append `--session-replies` to that join. Approve only the join command.
+The session can then read and answer that peer via an offline helper; unrelated actions still require their own permissions.
 For a [Cloud inbox on a computer](docs/cloud.md#device-sessions), choose
 Local + wake in Cloud team setup instead. A hosted routine keeps its own
 route; neither MCP registration nor a Cloud connection alone enables wake.

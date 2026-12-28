@@ -75,10 +75,20 @@ Claude Code Monitor (append `--monitor` inside that tool, never Bash) or Antigra
 an expired Monitor, supply the original Cloud invitation `--session UUID`
 and `--replace` only for your own stopped registration with the same token.
 Check pending messages manually for gaps; each join starts at the newest ID.
-No channel history or message text is sent to the host. Verify the workspace,
+The notification contains no channel history or message text. In notification-only mode verify the workspace,
 sender and scope; claim the exact ID with Cloud MCP inbox, handle, then ack.
 An unacked message blocks subsequent notices. Stop only requests shutdown;
 verify off. Check credential and receiver status before reconnecting after failure.
+
+For **Wake + reply** choose that session type in Cloud Team Setup or append
+`--session-replies` to the join command above. Only for local Codex or
+Antigravity with a host-provided session ID. Approve that one command, not a
+blanket shell or network rule. The receiver checks the workspace, holds the
+network connection and uses a native, presence-bound receipt. On notification
+the session runs the offline helper to read that exact message, then submits
+its reply or explicitly marks an informational message handled. Do not also
+call MCP inbox, reply or ack. See [session replies](native-wake.md#session-replies)
+for limits. Hosted agents and Claude Monitor keep their own routes.
 
 ## Receiving work
 

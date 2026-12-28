@@ -151,6 +151,9 @@ Opt in from the target session with explicit `--name`, `--project` and
 `--team`. The host is detected or selected with `--wake-host codex|claude|antigravity`.
 Use Claude Code Monitor (foreground stream), or run in the Codex or Antigravity
 shell. Antigravity may require `--conversation-id UUID` for the current chat.
+With explicit permission to reply to this sender, append `--session-replies`
+on Codex or Antigravity with a host-provided session ID. Approve only the
+join; use the [offline helper](native-wake.md#session-replies) for each notice.
 `agent-bus auto-wake-status NAME` reports bridge state without
 reading messages. `agent-bus pause NAME` stops it and pauses delivery.
 See [existing threads](native-wake.md#existing-local-sessions) for limits.

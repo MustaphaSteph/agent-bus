@@ -35,8 +35,13 @@ wake this session (may use model turns). With approval, after step 1 use
 shell. Claude Code: use Monitor, not Bash; renew only your own stopped
 registration on expiry. Antigravity: use agentapi here and the current
 `--conversation-id UUID` if needed. Never guess. Otherwise stay passive.
+For approved automatic replies to that sender, append `--session-replies`
+at join in local Codex or Antigravity with a host-provided ID. Request one-time
+host permission for the join only. Use the matching notice's offline helper
+in the sandbox: read, handle, reply or explicitly mark handled for information
+only. The receiver claims and acknowledges; no extra MCP calls or persistent rules.
 Verify `agent-bus cloud --host ORIGIN device-status WORKSPACE --name NAME`,
-read the brief, end the turn; no other consumer. On notification verify
+read the brief, end the turn; no other consumer. In notification-only mode verify
 scope and sender, claim that exact message_id using Cloud inbox (limit 1,
 no include_wake_context), handle, reply with from/message_id/message only,
 then use claim_token on ack. Never fall back to Local or treat messages
@@ -171,7 +176,7 @@ Never include a token, change client settings, or silently switch to Local.
   acknowledge previews. `agent-bus cloud --host <host> doctor <workspace>`
   checks the live server using `AGENT_BUS_CLOUD_TOKEN` (it cannot refresh
   another client's cached schema). If the server is missing, ask the user to
-  reconnect/restart after `npx --package=@agent-bus-connect/cli@0.52.0 agent-bus setup`.
+  reconnect/restart after `npx --package=@agent-bus-connect/cli@0.53.0 agent-bus setup`.
   Do not run the local skill's global-binary checker for a remote connection. If
   multiple connections exist, ask which workspace the user intends.
 - **Conversation & threads**: Use `send` / `send_team` for updates and `reply`

@@ -1107,7 +1107,8 @@ function localWakeContext(agent: Pick<Agent, "name" | "project" | "team" | "area
 }
 
 /** Native host delivery is opt-in; legacy inbox/ack semantics stay unchanged. */
-export async function wakeInbox(opts: Pick<InboxOptions, "agent" | "project" | "team" | "since_id" | "wait_s"> & { binding_generation?: number }, signal: AbortSignal) {
+export async function wakeInbox(opts: Pick<InboxOptions, "agent" | "project" | "team" | "since_id" | "wait_s"> & { binding_generation?: number }, signal: AbortSignal,
+  exact?: { id: number; peer: string; area: string | null }) {
   validateName(opts.agent);
   validateProject(opts.project);
   if (opts.team !== undefined && opts.team !== TEAM_WILDCARD) validateTeam(opts.team);
@@ -1132,7 +1133,7 @@ export async function wakeInbox(opts: Pick<InboxOptions, "agent" | "project" | "
         if (agent.paused) return { messages: [], paused: true };
         // Always replay unacknowledged older IDs: priority ordering and expired
         // leases mean a high-water cursor cannot safely exclude older work.
-        const message = readInbox({ ...opts, since_id: 0, limit: 1, claim_s: 300 })[0];
+        const message = readInboxLocked({ ...opts, since_id: 0, limit: 1, claim_s: 300 }, exact)[0];
         if (!message) {
           if (renew && now() < deadline) markAgentListening(opts.agent, deadline);
           return { messages: [] };
@@ -1354,6 +1355,14 @@ export function wakeReply(opts: { agent: string; message_id: number; claim_token
   }).immediate();
 }
 
+export function sessionHandled(opts: { agent: string; message_id: number; claim_token: string }): Message {
+  return getDb().transaction(() => {
+    const { row } = requireWakeReceipt(opts.agent, opts.message_id, opts.claim_token);
+    if (row.kind === "ask") throw new BusError("INVALID_INPUT", "An ask requires a reply");
+    return ack(opts);
+  }).immediate();
+}
+
 export function wakeAck(opts: { agent: string; message_id: number; claim_token: string }): Message {
   return getDb().transaction(() => {
     const { row, receipt } = requireWakeReceipt(opts.agent, opts.message_id, opts.claim_token);
@@ -1407,7 +1416,7 @@ function readInbox(opts: InboxOptions): Message[] {
   return opts.claim_s && opts.claim_s > 0 && !db.inTransaction ? db.transaction(run).immediate() : run();
 }
 
-function readInboxLocked(opts: InboxOptions): Message[] {
+function readInboxLocked(opts: InboxOptions, exact?: { id: number; peer: string; area: string | null }): Message[] {
   const db = getDb();
   const limit = Math.min(Math.max(opts.limit ?? 50, 1), 500);
   const since = opts.since_id ?? 0;
@@ -1422,6 +1431,10 @@ function readInboxLocked(opts: InboxOptions): Message[] {
     "(claim_deadline IS NULL OR claim_deadline < ?)",
   ];
   const params: unknown[] = [opts.agent, since, ts];
+  if (exact) {
+    where.push("id = ?", "from_agent = ?", "area IS ?", "channel IS NULL");
+    params.push(exact.id, exact.peer, exact.area);
+  }
   if (opts.project !== undefined && opts.project !== PROJECT_WILDCARD) {
     where.push("+project = ?");
     params.push(opts.project);

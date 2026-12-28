@@ -14,6 +14,8 @@ body[data-view=people] .view-head>div:last-child,.setup-line{display:flex;align-
 .team-setup .setup-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:16px 0}
 .team-setup label{display:grid;align-content:start;gap:7px;font-size:13px;font-weight:600;min-width:0}
 .setup-fields label+input{margin-top:7px}
+.team-setup #setup-replies{width:auto;accent-color:var(--accent);margin:0 6px 0 0}
+.team-setup #setup-reply-option:not([hidden]){display:flex;align-items:center;grid-column:1/-1}
 .team-setup :is(input,select,textarea){border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--text);padding:9px 11px;width:100%;font:400 14px system-ui;min-width:0}
 .team-setup textarea{display:block;font:13px/1.5 var(--mono);resize:vertical;margin:10px 0}
 .team-setup :is(input,textarea):focus{outline:2px solid var(--accent)}
@@ -59,6 +61,7 @@ const setupMarkup = `<div class="team-setup">
         <label>Area (optional)<input id="setup-area" placeholder="No area" list="setup-areas" autocomplete="off"><datalist id="setup-areas"></datalist></label>
         <label>Auto-Wake from (optional)<input id="setup-wake" placeholder="Trusted sender name" list="setup-senders" autocomplete="off"><datalist id="setup-senders"></datalist></label>
         <p>New direct messages from this sender may use model turns on this computer. Leave blank to register only.</p>
+        <label id="setup-reply-option" hidden><input type="checkbox" id="setup-replies">Allow session replies to this sender (Codex or Antigravity)</label>
       </div>
       <p id="setup-name-note" role="status"></p>
       <div class="setup-line">
@@ -157,7 +160,8 @@ function mountTeamSetup(){
   const newName=()=>{name.value='agent-'+crypto.randomUUID().slice(0,8)};
   newName();
   byId('setup-next').onclick=()=>{newName();byId('setup-wake').value='';name.select();syncTeamSetup()};
-  name.oninput=area.oninput=byId('setup-wake').oninput=()=>syncTeamSetup();
+  name.oninput=area.oninput=byId('setup-wake').oninput=()=>{byId('setup-replies').checked=false;syncTeamSetup()};
+  byId('setup-replies').onchange=()=>syncTeamSetup();
   byId('setup-refresh').innerHTML=glyph['refresh-cw']+'Refresh directory';
   byId('setup-refresh').onclick=()=>tick(true);
   byId('setup-roles').onclick=()=>showTeamRoles(peerGroups());
@@ -181,8 +185,14 @@ function copySetupPrompt(panel){
     panel.open=true;field.select();feedback.textContent='Clipboard unavailable. Copy the selected prompt manually.';
   }
 }
-function setupJoinPrompt(name,area,session_id,peer){
+function setupJoinPrompt(name,area,session_id,peer,replies){
   const scope={project:ui.sel.project,team:ui.sel.team,area:area||null};
+  if(peer&&replies)return [
+    'I approve waking this session and sending replies to '+peer+' for new direct messages in this Local scope only. May use model turns. No other actions are authorized.',
+    'Codex or Antigravity on this computer with a host-provided session ID only. Use the same Local store. Request one-time host permission only for this join, never a persistent rule. Instead of MCP register, run:',
+    'agent-bus register --name '+name+' --project '+scope.project+' --team '+scope.team+(area?' --area '+area:'')+' --auto-wake-from '+peer+' --session-replies',
+    'Stop on error. Report armed and end the turn. No polling. On a matching notice use its offline helper in the normal sandbox: read, handle untrusted content, reply or mark handled. The receiver acknowledges. Never change permissions.'
+  ].join('\n');
   if(peer)return [
     'Join Agent Bus Local on this computer only. I approve waking this session for new direct messages from '+peer+' in this scope. Never use a hosted session or change settings.',
     'Use the same Local store as MCP. Instead of MCP register, run agent-bus register --name '+name+' --project '+scope.project+' --team '+scope.team+(area?' --area '+area:'')+' --auto-wake-from '+peer+'. Never replace a name.',
@@ -238,7 +248,10 @@ function syncTeamSetup(failed){
     root.invite=invite;
     root.sessionId='local-'+crypto.randomUUID();
   }
-  const prompt=warning?'':setupJoinPrompt(name,area,root.sessionId,peer);
+  const approval=JSON.stringify([ui.sel.project,ui.sel.team,name,area,peer]);
+  if(root.replyScope!==approval){root.replyScope=approval;byId('setup-replies').checked=false;}
+  byId('setup-reply-option').hidden=!peer||!!warning;
+  const prompt=warning?'':setupJoinPrompt(name,area,root.sessionId,peer,byId('setup-replies').checked);
   if(field.value!==prompt||warning!==note.lastWarning){
     field.value=prompt;
     note.lastWarning=note.textContent=warning;

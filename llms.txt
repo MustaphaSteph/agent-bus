@@ -64,6 +64,10 @@ Cloud inbox on a device: verify cloud_workspace, then with sender approval use
 cloud --host ORIGIN join-device WORKSPACE --name NAME --project PROJECT --team TEAM
 --auto-wake-from PEER instead of MCP register. Check cloud device-status.
 Hosted sessions use their configured route only. Never mirror inboxes or expose tokens.
+For approved replies to that sender in Codex or Antigravity on this computer,
+append --session-replies at either join. Request host permission once for join
+only. On notices use the offline helper to read, handle and reply in sandbox;
+the receiver claims and acknowledges. No second MCP consumer or persistent rules.
 Claude Code: if calls repeatedly require approval, report the exact tool once.
 The user can preview agent-bus claude-permissions --target plugin --allow listen
 (local/cloud for direct connections), or opt in during setup. Never self-grant

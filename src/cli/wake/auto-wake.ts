@@ -59,8 +59,12 @@ export function autoWakeStatus(name: string, remote?: Pick<DeviceInbox,"origin"|
   return { ...status, state: status.state === "failed" ? "failed" : "off" };
 }
 
-export async function joinWithAutoWake(opts: RegisterOptions, peer: string, requested?: string, conversation?: string, remote?: DeviceInbox): Promise<RegisteredAgent | null> {
+export async function joinWithAutoWake(opts: RegisterOptions, peer: string, requested?: string, conversation?: string, remote?: DeviceInbox, sessionReplies = false): Promise<RegisteredAgent | null> {
   const { host, thread } = wakeTarget(requested, conversation);
+  if (sessionReplies && (host === "claude" || host === "antigravity" && !process.env.ANTIGRAVITY_CONVERSATION_ID))
+    throw new Error("--session-replies requires Codex or Antigravity with a host-provided conversation ID.");
+  if (sessionReplies && host === "codex" && process.env.CODEX_SANDBOX)
+    throw new Error("Request one-time host approval for this join command only. No receiver registered.");
   const monitor = host === "claude";
   const worker = new URL(import.meta.url.endsWith(".ts") ? "./queue-worker.ts" : "./queue-worker.js", import.meta.url);
   return new Promise((resolve, reject) => {
@@ -92,6 +96,6 @@ export async function joinWithAutoWake(opts: RegisterOptions, peer: string, requ
       if (result.agent) resolve(result.agent);
       else reject(new Error(result.error ?? "Auto-wake failed"));
     });
-    child.send({ opts: { ...opts, session_id: thread }, peer, host, remote });
+    child.send({ opts: { ...opts, session_id: thread }, peer, host, remote, sessionReplies });
   });
 }

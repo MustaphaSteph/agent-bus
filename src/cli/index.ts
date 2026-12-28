@@ -1996,6 +1996,7 @@ program
   .command("register")
   .description("Join Local, optionally notifying this existing session")
   .option("--auto-wake-from <agent>", "Opt in to notifications from one trusted peer; may use model turns")
+  .option("--session-replies", "Allow this Codex or Antigravity session to handle and reply to that peer via the receiver")
   .option("--wake-host <host>", "codex, claude (run in Monitor), or antigravity; default: detect host")
   .option("--conversation-id <uuid>", "Current Antigravity conversation when not supplied by host")
   .requiredOption("--name <name>")
@@ -2006,8 +2007,8 @@ program
   .option("--area <name>", "area scope")
   .option("--team <name>", "team scope")
   .option("--replace", "take over the name if already held")
-  .action(async (opts: { name: string; capabilities: string; role?: string; weight: string; project?: string; area?: string; team?: string; replace?: boolean; autoWakeFrom?: string; wakeHost?: string; conversationId?: string }) => {
-    if ((opts.wakeHost !== undefined || opts.conversationId !== undefined) && !opts.autoWakeFrom)
+  .action(async (opts: { name: string; capabilities: string; role?: string; weight: string; project?: string; area?: string; team?: string; replace?: boolean; autoWakeFrom?: string; wakeHost?: string; conversationId?: string; sessionReplies?: boolean }) => {
+    if ((opts.wakeHost !== undefined || opts.conversationId !== undefined || opts.sessionReplies) && !opts.autoWakeFrom)
       throw new Error("Wake options require --auto-wake-from PEER");
     const caps = opts.capabilities
       .split(",")
@@ -2025,7 +2026,7 @@ program
       bus_version: packageVersion(),
     };
     const a = opts.autoWakeFrom === undefined ? register(registration)
-      : await joinWithAutoWake(registration, opts.autoWakeFrom, opts.wakeHost, opts.conversationId);
+      : await joinWithAutoWake(registration, opts.autoWakeFrom, opts.wakeHost, opts.conversationId, undefined, opts.sessionReplies);
     if (!a) return; // Monitor stdout is reserved for incoming notifications.
     console.log(`${kleur.green("registered")} ${a.name}`);
     if (opts.autoWakeFrom) console.log(`Auto-wake armed for @${opts.autoWakeFrom}. Stop with agent-bus pause ${a.name}.`);
