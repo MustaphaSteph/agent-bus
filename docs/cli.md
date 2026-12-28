@@ -176,13 +176,17 @@ agent-bus watch --global         # every project and area
 agent-bus watch --project all    # every project
 agent-bus watch --area all       # all areas in current project
 agent-bus watch --team ui-design # exact team in current project/area
+agent-bus watch --agent reviewer # only messages to or from reviewer
+agent-bus watch --json           # one JSON message object per line
 ```
 
 By default, `watch` is scoped to the current repo-derived project and
 the current configured area, and it hides legacy `{no-project}` traffic
 so demos and project work stay clean. Use `--global` when you
 intentionally want the whole local bus. It prints a scope banner when
-scoped. Ctrl+C to exit.
+scoped, then tails messages that arrive after it starts. `--json` writes
+one compact message object per line and prints no banner or header.
+Ctrl+C to exit.
 
 ### `agent-bus log`
 
@@ -194,6 +198,8 @@ agent-bus log -n 200           # last 200
 agent-bus log --project all    # global
 agent-bus log --area area-a     # specific configured area
 agent-bus log --team ui-design  # exact team
+agent-bus log --agent reviewer  # sender or recipient is reviewer
+agent-bus log --json            # JSON array, oldest first; [] when empty
 ```
 
 ### `agent-bus send`
@@ -278,7 +284,10 @@ stream. Use `kanban`, `team-board`, or `done` when they want tracked
 work status. Sending a team chat message is still normal messaging; it
 does not create a task by itself. When `team-chat` sends a message, it
 prints the delivery summary and exits by default; add `--show-log` or
-`--watch` when you also want the conversation history.
+`--watch` when you also want the conversation history. `--watch` captures
+the tail cursor first, prints the snapshot up to that cursor, then tails
+later messages. A message that arrives during the snapshot is shown in
+the tail. `watch` itself does not filter by `--thread`.
 
 Use `--thread` when you only want one conversation, `--since-id` when a
 long chat is too noisy, and `--threads` when you need the latest active
@@ -1078,6 +1087,14 @@ HH:MM:SS #<id> <from> → <to> <kind><thread chip>
 `↪#<n>` appears after the kind for `reply` rows, pointing at the
 original ask.
 
+`--json` skips that text format. `log --json` prints one JSON array of
+full message objects, oldest first, or `[]` when nothing matches.
+`watch --json` prints one compact JSON object per line as messages
+arrive. JSON output includes the stored content in full. Attachment
+objects expose `id`, `name`, `size`, and a cockpit `url` of
+`/api/human/attachments/<id>`. Review JSON before sharing it: message
+bodies can contain secrets.
+
 ### `agent-bus tasks`
 
 Format per task:
@@ -1109,6 +1126,28 @@ areas in the selected project, `--team all` for all teams in the
 selected project/area, or concrete names for specific scopes.
 CLI relay/admin commands (`inject`, `register`) default to null/global
 project and area instead of deriving from cwd.
+
+## Thread export
+
+`thread-export` writes one exact-scope thread as Markdown. `--project` is
+required. Omit `--team` or `--area` only to match SQL NULL. There is no
+wildcard or current-directory scope inference.
+
+```sh
+agent-bus thread-export t_review --project atlas --team core --area local
+agent-bus thread-export t_review --project atlas --team core --out thread.md
+agent-bus thread-export t_review --project atlas --team core --out thread.md --force
+```
+
+The file lists the thread id, scope, and message count, then each message
+in id order. Bodies are fenced so headings, HTML, and backticks stay
+literal. Work summaries and attachment names are included; attachment
+contents and filesystem paths are not. The export keeps the newest 1000
+matching rows. If that cap is hit, the file and stderr say older messages
+may be missing.
+
+`--out` refuses to overwrite an existing file unless `--force` is set.
+Review every export before sharing it. Message bodies can contain secrets.
 
 ## Thread digest
 

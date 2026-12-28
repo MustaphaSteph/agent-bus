@@ -80,6 +80,7 @@ import { registerLocalWakeCommands } from "./wake/commands.js";
 import { registerProjectContextCommands } from "./project-context.js";
 import { registerHistoryCommands } from "./history.js";
 import { registerThreadDigest } from "./thread-digest.js";
+import { registerThreadExport } from "./thread-export.js";
 import { registerWorkAttempts } from "./work-attempts.js";
 import { registerApprovedPlanCommands } from "./approved-plans.js";
 import { registerMemoryJobs } from "./memory-jobs.js";
@@ -118,6 +119,7 @@ registerLocalWakeCommands(program);
 registerProjectContextCommands(program);
 registerHistoryCommands(program);
 registerThreadDigest(program);
+registerThreadExport(program);
 registerWorkAttempts(program);
 registerApprovedPlanCommands(program);
 registerMemoryJobs(program);
@@ -248,12 +250,16 @@ program
   .option("--area <name>", "area scope from .agent-bus.json (use 'all' for every area)")
   .option("--team <name>", "team scope (use 'all' for every team)")
   .option("--global", "show every project and area")
-  .action(async (opts: { interval: string; project?: string; area?: string; team?: string; global?: boolean }) => {
+  .option("--agent <name>", "only messages sent or received by this agent")
+  .option("--json", "print raw JSON")
+  .action(async (opts: { interval: string; project?: string; area?: string; team?: string; global?: boolean; agent?: string; json?: boolean }) => {
     const scope = opts.global === true ? { project: "all", area: "all", team: "all" } : { project: opts.project, area: opts.area, team: opts.team };
     const resolved = resolveScopeOptions(scope.project, scope.area, scope.team);
     await watch({
       intervalMs: Number(opts.interval),
       strict: opts.global !== true,
+      agent: opts.agent,
+      json: opts.json === true,
       ...resolved,
     });
   });
@@ -265,11 +271,17 @@ program
   .option("--project <name>", "project scope (default current repo; use 'all' for global)")
   .option("--area <name>", "area scope from .agent-bus.json (use 'all' for every area)")
   .option("--team <name>", "team scope (use 'all' for every team)")
-  .action((opts: { last: string; project?: string; area?: string; team?: string }) => {
+  .option("--agent <name>", "only messages sent or received by this agent")
+  .option("--json", "print raw JSON")
+  .action((opts: { last: string; project?: string; area?: string; team?: string; agent?: string; json?: boolean }) => {
     const scope = resolveScopeOptions(opts.project, opts.area, opts.team);
+    const msgs = recentMessages({ limit: Number(opts.last), ...scope, agent: opts.agent });
+    if (opts.json === true) {
+      console.log(JSON.stringify(msgs));
+      return;
+    }
     const banner = scopeBanner(scope);
     if (banner) console.log(banner);
-    const msgs = recentMessages({ limit: Number(opts.last), ...scope });
     if (msgs.length === 0) {
       console.log(kleur.gray("(no messages yet)"));
       return;
