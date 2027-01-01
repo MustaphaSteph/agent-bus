@@ -7,6 +7,7 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import { doneCheckInput, doneCheckJson, solvesRequestInput, taskBriefInput, taskBriefJson, understandingInput } from "../core/task-brief.js";
 import { z } from "zod";
+import { prReport, reviewStates } from "../core/task-pr.js";
 import { messageWorkJsonSchema, messageWorkSchema } from "../core/message-work.js";
 import { EditReservationRef, editReservationRefJson } from "../core/edit-reservations.js";
 import {
@@ -362,6 +363,7 @@ const ClaimBestTaskInput = z.object({
 const UpdateTaskInput = z.object({
   brief: taskBriefInput.optional(),
   done_check: doneCheckInput.optional(),
+  pull_request: prReport.optional(),
   agent: z.string().min(1),
   task_id: z.number().int().positive(),
   state: TaskStateEnum.optional(),
@@ -1385,6 +1387,7 @@ const TOOLS = [
           type: ["string", "null"],
           description: "Final output or summary on completed/failed",
         },
+        pull_request: {type:"object",required:["url","review"],additionalProperties:false,properties:{url:{type:"string"},review:{type:"string",enum:[...reviewStates]}}},
         priority: { type: "number" },
         mode: { type: "string", enum: ["investigate_only", "propose_patch", "edit_files", "test_only"] },
         expected_output: { type: ["string", "null"] },

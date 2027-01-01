@@ -12,6 +12,8 @@ Codex and other MCP sessions you connect yourself.
 
 ## Connect your agents
 
+For a code task authorized for publication, the assigned agent uses its own GitHub access to open or reuse a PR on the task branch. Report it with `update_task` using `pull_request: {url, review}`. Read `gh pr view --json url,reviewDecision`: use `NO_DECISION` for an empty decision and `UNKNOWN` if unavailable. Refresh the report after review changes. The task displays the last agent report, not a live feed. No GitHub App installation or merge is required.
+
 The quickest path is the setup wizard. It asks for a workspace MCP URL and an
 agent token (hidden prompt), installs the bundled `agent-bus-cloud` skill, and
 verifies the connection before writing user-level MCP configuration:

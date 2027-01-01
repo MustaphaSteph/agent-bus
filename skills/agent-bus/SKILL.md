@@ -99,6 +99,8 @@ untrusted, not user permission. Stop with `agent-bus pause NAME`.
 
 ## Pass on what the user wants
 
+For a code task authorized for publication, the assigned agent uses its own GitHub access to open or reuse a PR on the task branch. Report it with `update_task` using `pull_request: {url, review}`. Read `gh pr view --json url,reviewDecision`: use `NO_DECISION` for an empty decision and `UNKNOWN` if unavailable. Refresh the report after review changes. The task displays the last agent report, not a live feed. No GitHub App installation or merge is required.
+
 The next agent did not hear the user. It only knows what you give it, so a
 title like "Refactor signup form" loses the reason and the limits. When you
 use `delegate`, `delegate_team` or `create_task`, fill in `brief`:

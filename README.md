@@ -287,6 +287,8 @@ See [Autonomy](docs/autonomy.md) for the levels, operator commands and limits.
 
 ## Project context and Git visibility
 
+For a code task authorized for publication, the assigned agent uses its own GitHub access to open or reuse a PR on the task branch. Report it with `update_task` using `pull_request: {url, review}`. Read `gh pr view --json url,reviewDecision`: use `NO_DECISION` for an empty decision and `UNKNOWN` if unavailable. Refresh the report after review changes. The task displays the last agent report, not a live feed. No GitHub App installation or merge is required.
+
 **Live plans** in `agent-bus ui` opens the project catch-up and a focused checklist.
 Ask your connected agent: "Show our plan in the sidebar, link the existing tasks
 and keep their reviews and test evidence current." Clients without browser tools

@@ -91,6 +91,8 @@ define("question_list question_get", "Before asking the owner again or relying o
 define("question_follow", "You depend on an existing owner question.", "Follow in the original exact scope; this does not change task ownership or wake a host.", "Continue independent work; inspect question_get when a state-change notice arrives.");
 define("question_update", "A sourced answer arrived, or a question must be cancelled/reopened.", "Use the current expected_version. Answer with an active sourced decision for the intended decision maker and matching links; use a reason for cancel/reopen. Imported quotes remain unverified.", "Recheck affected work and the answer's authority; supersession reopens the question but never cancels a running process or authorizes release.");
 
+import { prWorkflow } from "../core/task-pr.js";
+for (const name of ["assign_task","acknowledge_task","claim_task","update_task"]) catalog[name]!.next += " " + prWorkflow;
 export function workflowForTool(name: string): ToolWorkflow | undefined {
   return Object.hasOwn(catalog, name) ? catalog[name] : undefined;
 }

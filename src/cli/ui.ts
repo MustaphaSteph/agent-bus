@@ -1426,6 +1426,10 @@ const CLIENT_JS = [
       ' <strong>'+esc(owner||'Unassigned')+'</strong></span><span title="'+esc(new Date(t.updated_at).toLocaleString())+'">Updated '+ago(t.updated_at)+' ago</span></div>'+
       '<div class="task-actions">'+(owner?'':taskEditButton(t))+
       '<button type="button" class="promptbtn" onclick="copyTaskPrompt(this)" aria-live="polite">Copy agent prompt</button></div></section>';
+    if(t.pull_request){
+      const p=t.pull_request;
+      html+='<section class="task-text"><h3>GitHub pull request</h3><a href="'+esc(p.url)+'" target="_blank" rel="noopener noreferrer">'+esc(p.url.split('/').slice(3,5).join('/')+' #'+p.url.split('/').pop())+'</a><p>Review: '+esc(p.review.toLowerCase().replaceAll('_',' '))+' · Reported by '+esc(p.reported_by)+' · '+fmtTime(p.reported_at)+'</p></section>';
+    }
     if(t.stale)html+='<p class="task-warning">'+glyph['circle-alert']+
       '<span><strong>No recent agent check-in.</strong> Work may still be in progress.</span></p>';
     if(t.blocked_reason&&t.state==='blocked')html+='<p class="task-warning">'+glyph['circle-alert']+'<span>'+esc(t.blocked_reason)+'</span></p>';

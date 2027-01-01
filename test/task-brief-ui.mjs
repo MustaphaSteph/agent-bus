@@ -20,6 +20,23 @@ try {
     user_request: words, goal: "More visitors finish signup", done_when: ["Signup needs only an email", "Login page is unchanged"],
     limits: ["Do not edit login.js"], known: ["The form is in signup.js"], unsure: ["They may also want Google sign-in"] } });
   const plain = bus.createTask({ ...scope, requested_by: "lead", title: "Plain task", description: "No brief here" });
+  let pull_request = {url:"https://github.com/example/project/pull/2",review:"NO_DECISION"};
+  // Optional live probe: caller owns cleanup; never target a default branch.
+  if (process.env.BUS_PR_LIVE_REPO) {
+    const {execFileSync} = await import("node:child_process");
+    const repo=process.env.BUS_PR_LIVE_REPO, base=process.env.BUS_PR_TEST_BASE, head=process.env.BUS_PR_TEST_HEAD;
+    assert(/^task-pr-[a-f0-9-]+-base$/.test(base) && head===base.replace(/-base$/,"-work"));
+    const gh = (...args)=>execFileSync("gh",args,{encoding:"utf8"}).trim();
+    assert.notEqual(gh("api","repos/"+repo,"--jq",".default_branch"),base);
+    const existing=JSON.parse(gh("pr","list","--repo",repo,"--head",head,"--base",base,"--json","url"));
+    const url=existing[0]?.url || gh("pr","create","--repo",repo,"--base",base,"--head",head,
+      "--title","Agent-owned task PR proof","--body","Isolated task assignment smoke test. Do not merge.");
+    const observed=JSON.parse(gh("pr","view",url,"--json","url,reviewDecision"));
+    pull_request={url:observed.url,review:observed.reviewDecision || "NO_DECISION"};
+  }
+  assert.throws(()=>bus.updateTask({agent:"lead",task_id:task.id,pull_request}));
+  assert.throws(()=>bus.updateTask({agent:"builder",task_id:task.id,pull_request:{...pull_request,url:"javascript:alert(1)"}}));
+  bus.updateTask({agent:"builder",task_id:task.id,pull_request});
   server = createUiServer(); server.listen(0, "127.0.0.1"); await once(server, "listening");
   browser = await chromium.launch({ headless: true, channel: process.env.AGENT_BUS_BROWSER_CHANNEL });
   const errors = [];
@@ -33,6 +50,9 @@ try {
     return page;
   };
   let page = await open(1280, task.id), panel = page.locator("#drawer .task-brief");
+  assert.equal(await page.locator("#drawer a").filter({hasText:"#"+pull_request.url.split("/").pop()}).getAttribute("href"),pull_request.url);
+  assert.match(await page.locator("#drawer").innerText(), /Reported by builder/);
+  assert((await page.locator("#drawer").innerText()).includes("Review: "+pull_request.review.toLowerCase().replaceAll("_"," ")));
   assert((await panel.innerText()).includes(words), "the user's words are shown as text");
   assert.match(await panel.innerText(), /Waiting for builder to confirm/);
   assert.equal(await panel.getByText("Not checked yet").count(), 2);

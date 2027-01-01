@@ -1,4 +1,5 @@
 import { getDb } from "./db.js";
+import { prReport,prWorkflow,type PullRequest } from "./core/task-pr.js";
 import { compileBrief } from "./core/brief-compiler.js";
 import { collectBriefSources } from "./core/brief-sources.js";
 import { autonomyInput, verificationReceipt } from "./core/autonomy-input.js";
@@ -2832,6 +2833,7 @@ export type TaskState =
 export const TERMINAL_TASK_STATES: TaskState[] = ["completed", "failed", "canceled"];
 
 export interface Task {
+  pull_request?: PullRequest | null;
   id: number;
   title: string;
   description: string | null;
@@ -2884,6 +2886,7 @@ export interface Task {
 }
 
 interface TaskRow {
+  pull_request_json: string | null;
   id: number;
   title: string;
   description: string | null;
@@ -2981,6 +2984,7 @@ function toTask(row: TaskRow, lastSeenByAgent?: Map<string, number>): Task {
     deadline_at: row.deadline_at,
     checkin_at: row.checkin_at,
     final_answer: row.final_answer,
+    pull_request: row.pull_request_json ? JSON.parse(row.pull_request_json) : null,
     manager_reviewed: row.manager_reviewed === 1,
     file_scope: JSON.parse(row.file_scope) as string[],
     edit_scope: JSON.parse(row.edit_scope) as string[],
@@ -3459,6 +3463,7 @@ function notifyClaim(task: Task & {edit_guard?:TaskEditGuard}, agent: string) {
 }
 
 export interface UpdateTaskOptions {
+  pull_request?: z.input<typeof prReport>;
   agent: string;
   task_id: number;
   state?: TaskState;
@@ -3604,6 +3609,11 @@ function updateTaskInternal(opts: UpdateTaskOptions, hook: typeof runLocalHook):
   if (opts.checkin_at !== undefined) {
     sets.push("checkin_at = ?");
     params.push(opts.checkin_at);
+  }
+  if (opts.pull_request !== undefined) {
+    if (row.claimed_by !== opts.agent) throw new BusError("INVALID_INPUT","Only the task holder can report its PR");
+    sets.push("pull_request_json = ?");
+    params.push(JSON.stringify({...prReport.parse(opts.pull_request),reported_by:opts.agent,reported_at:Date.now()}));
   }
   if (opts.final_answer !== undefined) {
     sets.push("final_answer = ?");
@@ -4219,7 +4229,7 @@ function assignTaskInternal(opts: AssignTaskOptions, operatorHook?: typeof runLo
   if (!operatorHook) heartbeat(opts.to_agent);
   const task = toTask(getTaskRow(opts.task_id));
   assignmentNotice(task, opts.to_agent, `assigned task #${task.id}: ${task.title}. Please acknowledge with acknowledge_task.` +
-    (task.brief ? `${task.brief_state?.needs_understanding ? " Include understanding: what the user wants and what you will do." : ""}\n\n${briefText(task.brief)}` : ""), operatorHook);
+    (task.brief ? `${task.brief_state?.needs_understanding ? " Include understanding: what the user wants and what you will do." : ""}\n\n${briefText(task.brief)}` : "") + (task.mode === "edit_files" ? "\n\n"+prWorkflow : ""), operatorHook);
   (operatorHook ?? runLocalHook)("task.claimed", task);
   return task;
 }
